@@ -104,7 +104,7 @@
     let wsUrl = opts.wsUrl || (
       customHost
         ? 'wss://' + customHost + '/realtime/v1/websocket?' + (apiKey ? 'apikey=' + encodeURIComponent(apiKey) + '&' : '') + 'vsn=1.0.0'
-        : DEFAULT_WS_URL
+        : DEFAULT_WS_URL + '?room=mp:' + gameId + ':' + code
     );
 
     const players = {};

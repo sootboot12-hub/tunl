@@ -1,43 +1,49 @@
-# tunl Relay Proxy (Cloudflare Worker)
+# tunl Relay Edge Router & Durable Objects (Cloudflare Worker)
 
-Masks Supabase Realtime WebSockets and the `mp-gate` control plane behind **`tunl.ac`** while keeping the static site on GitHub Pages.
+Masks and routes `wss://tunl.ac/ws` and `https://tunl.ac/mp/*` behind **`tunl.ac`** while keeping the static site on GitHub Pages.
 
-## Endpoints
+Supports **3 relay backends** with zero client rebuilds:
 
-| Public URL | Upstream Target |
-|---|---|
-| `wss://tunl.ac/ws` | `wss://<SUPABASE_HOST>/realtime/v1/websocket?apikey=...&vsn=1.0.0` |
-| `https://tunl.ac/mp/v1/connect` | `https://<SUPABASE_HOST>/functions/v1/mp-gate/v1/connect` (rewrites `ws_url` → `wss://tunl.ac/ws`) |
-| `https://tunl.ac/mp/v1/heartbeat` | `https://<SUPABASE_HOST>/functions/v1/mp-gate/v1/heartbeat` |
-| `https://tunl.ac/mp/v1/stats` | `https://<SUPABASE_HOST>/functions/v1/mp-gate/v1/stats` |
-| `https://tunl.ac/mp/health` | Edge health check (`200 OK`) |
+| Mode | Cost | Backend | Best For |
+|---|---:|---|---|
+| **1. `proxy` (default)** | **$0/mo** | Proxies to Supabase Free (or `UPSTREAM_WS_URL` VPS) | Early launch / testing |
+| **2. `durable-object`** | **$5/mo** (CF Paid) | Native [`TunlRoom`](src/room-do.js) Durable Object (WebSocket Hibernation API, 20:1 WS ratio, $0 outbound) | Launch → ~150 CCU, zero servers |
+| **3. VPS Direct Cutover** | **$5–$10/mo** VPS | Points `TUNL_MP_WS_URL=wss://ws.tunl.ac/ws` at [`relay/`](../relay/README.md) (Rust binary on Lightsail Mumbai / Hetzner / Fly.io) | 150 → 10,000+ CCU & ~35 ms local Mumbai ping |
 
-The Worker injects the Supabase publishable `apikey` server-side and strips `sb-*` / `set-cookie` upstream headers so neither `*.supabase.co` nor the API key is exposed to browsers or game clients.
+## Deploy
 
-## Deploy (Option A — Wrangler CLI)
-
+### Mode 1 — Cloudflare Free Proxy (default)
 ```bash
-cd worker
-npx wrangler login
+# Works on Termux ARM64 without wrangler:
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs
+
+# Or via Wrangler CLI:
 npx wrangler deploy
 ```
 
-## Deploy (Option B — Cloudflare Dashboard, zero CLI)
-
-1. Open **Cloudflare Dashboard → Workers & Pages → Create Worker** (`tunl-relay-proxy`).
-2. Paste `worker/src/index.js` directly (zero npm dependencies) and click **Deploy**.
-3. Open your `tunl.ac` zone → **Workers Routes → Add route**, and bind both routes to `tunl-relay-proxy`:
-   - `tunl.ac/ws*`
-   - `tunl.ac/mp/*`
-
-## Verify Live Before Pushing Client Changes
-
+### Mode 2 — Cloudflare Durable Objects Native Relay ($5/mo CF Workers Paid)
+Eliminates Supabase Realtime completely using per-room sharded Durable Objects (`?room=mp:<game>:<room>`) with WebSocket Hibernation:
 ```bash
-curl -sS https://tunl.ac/mp/health
-curl -sS https://tunl.ac/mp/v1/stats
-curl -sS -X POST https://tunl.ac/mp/v1/connect \
-  -H "Content-Type: application/json" \
-  -d '{"game_id":"smoke-test","room_code":"TEST","player_id":"p_1","engine":"web"}'
+# Via Termux/Node (no wrangler required):
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --do
+
+# Or via Wrangler CLI:
+npx wrangler deploy --config wrangler.do.toml
 ```
 
-Verify that `/mp/v1/connect` returns `"ws_url":"wss://tunl.ac/ws"`, then push `main` to publish the updated `mp.js` on GitHub Pages with zero downtime.
+### Mode 3 — Cut Over All Shipped Games to Standalone Rust VPS Relay (`ws.tunl.ac`)
+After deploying [`relay/`](../relay/README.md) on a $5/mo Lightsail Mumbai / Hetzner / Fly.io instance:
+```bash
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
+TUNL_MP_WS_URL=wss://ws.tunl.ac/ws \
+UPSTREAM_WS_URL=https://ws.tunl.ac/ws \
+UPSTREAM_GATE_URL=https://ws.tunl.ac/mp \
+node deploy.mjs
+```
+
+## Test
+
+```bash
+node test.mjs
+LIVE_TEST=1 node test.mjs
+```

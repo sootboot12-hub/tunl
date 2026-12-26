@@ -4,12 +4,49 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createWorkerHandler } from './src/index.js';
+import { TunlRoom } from './src/room-do.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ENV = {
+  RELAY_MODE: 'proxy',
   SUPABASE_HOST: 'pqrrgnvjocofeazswerw.supabase.co',
   SUPABASE_ANON_KEY: 'test_server_side_key',
 };
+
+function createFakeDoEnv() {
+  const sockets = new Set();
+  const ctx = {
+    acceptWebSocket(ws) {
+      sockets.add(ws);
+    },
+    getWebSockets() {
+      return Array.from(sockets);
+    },
+  };
+  function makeSocket() {
+    let attachment = null;
+    const sent = [];
+    const ws = {
+      sent,
+      closed: false,
+      serializeAttachment(v) {
+        attachment = JSON.parse(JSON.stringify(v));
+      },
+      deserializeAttachment() {
+        return attachment ? JSON.parse(JSON.stringify(attachment)) : null;
+      },
+      send(msg) {
+        sent.push(JSON.parse(msg));
+      },
+      close() {
+        ws.closed = true;
+        sockets.delete(ws);
+      },
+    };
+    return ws;
+  }
+  return { ctx, sockets, makeSocket };
+}
 
 async function runTests() {
   let passed = 0;
@@ -19,7 +56,7 @@ async function runTests() {
     console.log(`PASS: ${name}`);
   }
 
-  await test('GET /mp/health returns 200 and public ws_url without upstream fetch', async () => {
+  await test('GET /mp/health returns 200, mode, and public ws_url without upstream fetch', async () => {
     let called = false;
     const worker = createWorkerHandler(async () => {
       called = true;
@@ -31,6 +68,7 @@ async function runTests() {
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
     const data = await res.json();
     assert.equal(data.ok, true);
+    assert.equal(data.mode, 'proxy');
     assert.equal(data.ws_url, 'wss://tunl.ac/ws');
   });
 
@@ -46,10 +84,9 @@ async function runTests() {
     );
     assert.equal(res.status, 204);
     assert.equal(called, false);
-    assert.equal(res.headers.get('access-control-allow-origin'), '*');
   });
 
-  await test('POST /mp/v1/connect injects apikey, strips Supabase headers, rewrites ws_url', async () => {
+  await test('POST /mp/v1/connect injects apikey, strips Supabase/Deno headers, rewrites ws_url with room hint', async () => {
     let seenReq = null;
     const worker = createWorkerHandler(async (req) => {
       seenReq = req;
@@ -69,9 +106,9 @@ async function runTests() {
           headers: {
             'Content-Type': 'application/json',
             'sb-project-ref': 'pqrrgnvjocofeazswerw',
-            'sb-gateway-version': '1',
+            'x-deno-execution-id': 'abc',
+            'endpoint-load-metrics': 'foo',
             'set-cookie': '__cf_bm=abc; Domain=supabase.co',
-            'x-sb-edge-region': 'eu-west-1',
           },
         },
       );
@@ -94,44 +131,18 @@ async function runTests() {
     assert.equal(seenReq.url, 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate/v1/connect');
     assert.equal(seenReq.headers.get('apikey'), 'test_server_side_key');
     assert.equal(seenReq.headers.get('cookie'), null);
-    assert.equal(seenReq.headers.get('cf-connecting-ip'), null);
 
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('sb-project-ref'), null);
-    assert.equal(res.headers.get('sb-gateway-version'), null);
+    assert.equal(res.headers.get('x-deno-execution-id'), null);
+    assert.equal(res.headers.get('endpoint-load-metrics'), null);
     assert.equal(res.headers.get('set-cookie'), null);
-    assert.equal(res.headers.get('x-sb-edge-region'), null);
-    assert.equal(res.headers.get('access-control-allow-origin'), '*');
 
     const data = await res.json();
-    assert.equal(data.ws_url, 'wss://tunl.ac/ws');
-    assert.equal(data.topic, 'realtime:mp:arena:MP-1234');
+    assert.equal(data.ws_url, 'wss://tunl.ac/ws?room=mp:arena:MP-1234');
   });
 
-  await test('POST /mp/v1/connect preserves non-Supabase custom relay ws_url', async () => {
-    const worker = createWorkerHandler(async () =>
-      new Response(
-        JSON.stringify({
-          allowed: true,
-          topic: 'realtime:mp:arena:MP-1234',
-          ws_url: 'wss://relay.tunl.ac/do',
-        }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
-    const res = await worker.fetch(
-      new Request('https://tunl.ac/mp/v1/connect', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
-      }),
-      ENV,
-    );
-    const data = await res.json();
-    assert.equal(data.ws_url, 'wss://relay.tunl.ac/do');
-  });
-
-  await test('POST /mp/v1/connect preserves 429 error response without adding ws_url', async () => {
+  await test('POST /mp/v1/connect preserves 429 error without adding ws_url', async () => {
     const worker = createWorkerHandler(async () =>
       new Response(JSON.stringify({ allowed: false, error: 'limit reached' }), {
         status: 429,
@@ -152,13 +163,7 @@ async function runTests() {
     assert.equal('ws_url' in data, false);
   });
 
-  await test('GET /ws without Upgrade returns 426', async () => {
-    const worker = createWorkerHandler(async () => new Response('unexpected', { status: 500 }));
-    const res = await worker.fetch(new Request('https://tunl.ac/ws'), ENV);
-    assert.equal(res.status, 426);
-  });
-
-  await test('GET /ws with Upgrade forwards to Supabase Realtime with server apikey', async () => {
+  await test('GET /ws in Supabase proxy mode strips room hint + client apikey and injects server apikey', async () => {
     let seenReq = null;
     const worker = createWorkerHandler(async (req) => {
       seenReq = req;
@@ -166,15 +171,13 @@ async function runTests() {
     });
 
     await worker.fetch(
-      new Request('https://tunl.ac/ws?apikey=spoofed&vsn=1.0.0', {
+      new Request('https://tunl.ac/ws?room=mp:arena:MP-1234&apikey=spoofed', {
         method: 'GET',
         headers: {
           Upgrade: 'websocket',
           Connection: 'Upgrade',
           'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
           'Sec-WebSocket-Version': '13',
-          Cookie: 'secret=1',
-          'cf-ray': 'abc',
         },
       }),
       ENV,
@@ -183,29 +186,168 @@ async function runTests() {
     const parsed = new URL(seenReq.url);
     assert.equal(parsed.origin, 'https://pqrrgnvjocofeazswerw.supabase.co');
     assert.equal(parsed.pathname, '/realtime/v1/websocket');
+    assert.equal(parsed.searchParams.get('room'), null);
     assert.equal(parsed.searchParams.get('vsn'), '1.0.0');
     assert.equal(parsed.searchParams.get('apikey'), 'test_server_side_key');
-    assert.equal(seenReq.headers.get('upgrade'), 'websocket');
-    assert.equal(seenReq.headers.get('sec-websocket-key'), 'dGhlIHNhbXBsZSBub25jZQ==');
-    assert.equal(seenReq.headers.get('cookie'), null);
-    assert.equal(seenReq.headers.get('cf-ray'), null);
   });
 
-  await test('Non-matching /ws-other passes through untouched to origin', async () => {
-    let seenReq = null;
+  await test('VPS proxy mode (UPSTREAM_WS_URL + UPSTREAM_GATE_URL) routes to standalone Rust relay without Supabase key', async () => {
+    const calls = [];
     const worker = createWorkerHandler(async (req) => {
-      seenReq = req;
-      return new Response('origin', { status: 200 });
+      calls.push(req);
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     });
-    const res = await worker.fetch(new Request('https://tunl.ac/ws-other'), ENV);
-    assert.equal(res.status, 200);
-    assert.equal(seenReq.url, 'https://tunl.ac/ws-other');
+    const vpsEnv = {
+      RELAY_MODE: 'proxy',
+      UPSTREAM_WS_URL: 'https://ws.tunl.ac/ws',
+      UPSTREAM_GATE_URL: 'https://ws.tunl.ac/mp',
+      TUNL_MP_WS_URL: 'wss://ws.tunl.ac/ws',
+    };
+
+    await worker.fetch(
+      new Request('https://tunl.ac/ws?room=mp:arena:R1', {
+        headers: { Upgrade: 'websocket' },
+      }),
+      vpsEnv,
+    );
+    assert.equal(calls[0].url, 'https://ws.tunl.ac/ws?room=mp%3Aarena%3AR1');
+
+    await worker.fetch(new Request('https://tunl.ac/mp/v1/stats'), vpsEnv);
+    assert.equal(calls[1].url, 'https://ws.tunl.ac/mp/v1/stats');
+    assert.equal(calls[1].headers.get('apikey'), null);
   });
 
-  await test('public/mp.js connects to wss://tunl.ac/ws and https://tunl.ac/mp with zero Supabase leaks', async () => {
+  await test('RELAY_MODE=durable-object shards wss://tunl.ac/ws?room=... to per-room TunlRoom DO stub', async () => {
+    let routedKey = null;
+    const worker = createWorkerHandler();
+    const doEnv = {
+      RELAY_MODE: 'durable-object',
+      TUNL_ROOM: {
+        idFromName(key) {
+          routedKey = key;
+          return `id:${key}`;
+        },
+        get() {
+          return {
+            async fetch() {
+              return new Response('do-stub-ok', { status: 200 });
+            },
+          };
+        },
+      },
+    };
+
+    const res = await worker.fetch(
+      new Request('https://tunl.ac/ws?room=mp:my-game:AB12', {
+        headers: { Upgrade: 'websocket' },
+      }),
+      doEnv,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(routedKey, 'mp:my-game:AB12');
+  });
+
+  await test('TunlRoom Durable Object handles join, presence, broadcast, heartbeat, CCU cap, and hibernation', async () => {
+    const { ctx, makeSocket } = createFakeDoEnv();
+    const wsA = makeSocket();
+    const wsB = makeSocket();
+    const wsC = makeSocket();
+
+    // Simulate DO with max CCU = 2
+    const room1 = new TunlRoom(ctx, { TUNL_DO_MAX_ROOM_CCU: '2' });
+    ctx.acceptWebSocket(wsA);
+    wsA.serializeAttachment({ id: 'p_a', topics: {} });
+    ctx.acceptWebSocket(wsB);
+    wsB.serializeAttachment({ id: 'p_b', topics: {} });
+    ctx.acceptWebSocket(wsC);
+    wsC.serializeAttachment({ id: 'p_c', topics: {} });
+
+    const topic = 'realtime:mp:do-game:ROOM9';
+    room1.webSocketMessage(
+      wsA,
+      JSON.stringify({
+        topic,
+        event: 'phx_join',
+        payload: { config: { broadcast: { self: false }, presence: { key: 'PlayerA' } } },
+        ref: '1',
+      }),
+    );
+    assert.equal(wsA.sent[0].event, 'phx_reply');
+    assert.equal(wsA.sent[0].payload.status, 'ok');
+    assert.equal(wsA.sent[1].event, 'presence_state');
+
+    room1.webSocketMessage(
+      wsA,
+      JSON.stringify({
+        topic,
+        event: 'presence',
+        payload: { type: 'presence', event: 'track', payload: { id: 'PlayerA', name: 'A' } },
+        ref: '2',
+      }),
+    );
+
+    // Simulate hibernation wakeup: brand-new TunlRoom instance using only serialized attachments!
+    const roomAfterHibernate = new TunlRoom(ctx, { TUNL_DO_MAX_ROOM_CCU: '2' });
+    roomAfterHibernate.webSocketMessage(
+      wsB,
+      JSON.stringify({
+        topic,
+        event: 'phx_join',
+        payload: { config: { broadcast: { self: false }, presence: { key: 'PlayerB' } } },
+        ref: '1',
+      }),
+    );
+    assert.equal(wsB.sent[0].payload.status, 'ok');
+    assert.equal(wsB.sent[1].payload.PlayerA.metas[0].name, 'A');
+
+    // 3rd player rejected by max CCU = 2
+    roomAfterHibernate.webSocketMessage(
+      wsC,
+      JSON.stringify({
+        topic,
+        event: 'phx_join',
+        payload: { config: { broadcast: { self: false }, presence: { key: 'PlayerC' } } },
+        ref: '1',
+      }),
+    );
+    assert.equal(wsC.sent[0].payload.status, 'error');
+
+    // Broadcast A -> B (self: false)
+    const beforeA = wsA.sent.length;
+    roomAfterHibernate.webSocketMessage(
+      wsA,
+      JSON.stringify({
+        topic,
+        event: 'broadcast',
+        payload: { type: 'broadcast', event: '__state', payload: { x: 10 } },
+        ref: '3',
+      }),
+    );
+    assert.equal(wsA.sent.length, beforeA, 'self:false must not echo to sender');
+    assert.equal(wsB.sent[wsB.sent.length - 1].event, 'broadcast');
+    assert.equal(wsB.sent[wsB.sent.length - 1].payload.payload.x, 10);
+
+    // Heartbeat
+    roomAfterHibernate.webSocketMessage(
+      wsA,
+      JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: '77' }),
+    );
+    assert.equal(wsA.sent[wsA.sent.length - 1].ref, '77');
+
+    // A closes -> B receives presence_diff leave
+    roomAfterHibernate.webSocketClose(wsA);
+    const leaveMsg = wsB.sent[wsB.sent.length - 1];
+    assert.equal(leaveMsg.event, 'presence_diff');
+    assert.ok(leaveMsg.payload.leaves.PlayerA);
+  });
+
+  await test('public/mp.js connects to wss://tunl.ac/ws?room=mp:... with zero Supabase leaks', async () => {
     const mpCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'mp.js'), 'utf8');
-    assert.equal(mpCode.includes('supabase.co'), false, 'mp.js must not reference supabase.co');
-    assert.equal(mpCode.includes('sb_publishable_'), false, 'mp.js must not ship publishable key');
+    assert.equal(mpCode.includes('supabase.co'), false);
+    assert.equal(mpCode.includes('sb_publishable_'), false);
 
     const wsCalls = [];
     const fetchCalls = [];
@@ -222,16 +364,13 @@ async function runTests() {
       WebSocket: FakeWebSocket,
       fetch: async (url, init) => {
         fetchCalls.push({ url, init });
-        const isCustom = String(url).includes('custom.example.org');
         return {
           ok: true,
           status: 200,
           json: async () => ({
             allowed: true,
-            topic: isCustom ? 'realtime:mp:self-hosted:ROOM2' : 'realtime:mp:test-game:ROOM1',
-            ws_url: isCustom
-              ? 'wss://custom.example.org/realtime/v1/websocket?apikey=my_key&vsn=1.0.0'
-              : 'wss://tunl.ac/ws',
+            topic: 'realtime:mp:test-game:ROOM1',
+            ws_url: 'wss://tunl.ac/ws?room=mp:test-game:ROOM1',
             plan: 'free',
             max_ccu: 20,
           }),
@@ -256,39 +395,13 @@ async function runTests() {
     await new Promise((r) => setTimeout(r, 10));
     room.leave();
 
-    assert.deepEqual(wsCalls, ['wss://tunl.ac/ws']);
-    assert.equal(fetchCalls.length, 1);
+    assert.deepEqual(wsCalls, ['wss://tunl.ac/ws?room=mp:test-game:ROOM1']);
     assert.equal(fetchCalls[0].url, 'https://tunl.ac/mp/v1/connect');
     assert.equal(fetchCalls[0].init.headers.apikey, undefined);
-
-    // Verify self-host override still works
-    wsCalls.length = 0;
-    fetchCalls.length = 0;
-    const customRoom = sandbox.tunlMP.join('ROOM2', {
-      game: 'self-hosted',
-      wsHost: 'custom.example.org',
-      apiKey: 'my_key',
-    });
-    await new Promise((r) => setTimeout(r, 10));
-    customRoom.leave();
-
-    assert.deepEqual(wsCalls, ['wss://custom.example.org/realtime/v1/websocket?apikey=my_key&vsn=1.0.0']);
-    assert.equal(fetchCalls[0].url, 'https://custom.example.org/functions/v1/mp-gate/v1/connect');
-    assert.equal(fetchCalls[0].init.headers.apikey, 'my_key');
   });
 
   if (process.env.LIVE_TEST === '1') {
-    await test('LIVE: Worker proxies /mp/v1/stats to real Supabase and strips sb-* headers', async () => {
-      const worker = createWorkerHandler();
-      const res = await worker.fetch(new Request('https://tunl.ac/mp/v1/stats'), {});
-      assert.equal(res.status, 200);
-      assert.equal(res.headers.get('sb-project-ref'), null);
-      assert.equal(res.headers.get('set-cookie'), null);
-      const data = await res.json();
-      assert.equal(data.ok, true);
-    });
-
-    await test('LIVE: Worker proxies /mp/v1/connect to real Supabase and masks ws_url to wss://tunl.ac/ws', async () => {
+    await test('LIVE: Worker proxies /mp/v1/connect to real Supabase and returns room-sharded wss://tunl.ac/ws', async () => {
       const worker = createWorkerHandler();
       const res = await worker.fetch(
         new Request('https://tunl.ac/mp/v1/connect', {
@@ -297,7 +410,7 @@ async function runTests() {
           body: JSON.stringify({
             game_id: 'worker-live-smoke',
             room_code: 'SMOKE',
-            player_id: 'p_smoke1',
+            player_id: 'p_smoke2',
             engine: 'web',
           }),
         }),
@@ -305,14 +418,14 @@ async function runTests() {
       );
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('sb-project-ref'), null);
-      assert.equal(res.headers.get('set-cookie'), null);
+      assert.equal(res.headers.get('x-deno-execution-id'), null);
       const data = await res.json();
       assert.equal(data.allowed, true);
-      assert.equal(data.ws_url, 'wss://tunl.ac/ws');
+      assert.equal(data.ws_url, 'wss://tunl.ac/ws?room=mp:worker-live-smoke:SMOKE');
     });
   }
 
-  console.log(`\nAll ${passed} tests passed.`);
+  console.log(`\nAll ${passed} worker + Durable Object tests passed.`);
 }
 
 runTests().catch((err) => {

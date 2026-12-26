@@ -47,10 +47,11 @@ function cleanRoom(raw: unknown): string {
   return s || 'LOBBY';
 }
 
-function resolveRelayWsUrl(): string {
+function resolveRelayWsUrl(gameId: string, roomCode: string): string {
   const custom = (Deno.env.get('TUNL_MP_WS_URL') ?? '').trim();
-  if (custom) return custom;
-  return DEFAULT_PUBLIC_WS_URL;
+  const base = custom || DEFAULT_PUBLIC_WS_URL;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}room=mp:${gameId}:${roomCode}`;
 }
 
 Deno.serve(async (req: Request) => {
@@ -126,7 +127,7 @@ Deno.serve(async (req: Request) => {
         game_id: gameId,
         room_code: roomCode,
         topic: `realtime:mp:${gameId}:${roomCode}`,
-        ws_url: resolveRelayWsUrl(),
+        ws_url: resolveRelayWsUrl(gameId, roomCode),
         active_ccu: Number(result.active_ccu ?? 1),
         max_ccu: Number(result.max_ccu ?? 20),
         plan: String(result.plan ?? 'free'),

@@ -136,20 +136,29 @@ supabase/
   mp_telemetry_migration.sql   # tunl.mp_games, tunl.mp_sessions & atomic RPCs
   functions/mp-gate/index.ts   # Control-plane Edge Function (/v1/connect, /v1/heartbeat, /v1/stats)
 worker/
-  src/index.js                 # Cloudflare Worker masking wss://tunl.ac/ws & https://tunl.ac/mp/*
-  wrangler.toml                # Route bindings for tunl.ac/ws* and tunl.ac/mp/*
+  src/index.js                 # Cloudflare Worker edge router (proxy / Durable Object / VPS cutover)
+  src/room-do.js               # Native Cloudflare Durable Object relay (WebSocket Hibernation API)
+  wrangler.toml                # Cloudflare Free proxy route bindings (tunl.ac/ws*, tunl.ac/mp/*)
+  wrangler.do.toml             # Cloudflare Paid Durable Objects config (zero Supabase Realtime)
+  deploy.mjs                   # Zero-dependency Cloudflare REST API deployer (works on Termux ARM64)
+relay/
+  src/main.rs                  # Standalone high-perf Rust WS + control-plane relay (10k+ CCU on $5 VPS)
+  Dockerfile                   # Multi-stage minimal container image
+  fly.toml                     # Fly.io Mumbai (bom) / multi-region deployment config
+  Caddyfile                    # Automatic Let's Encrypt HTTPS/WSS reverse proxy
+  deploy-vps.sh                # 1-command Ubuntu VPS installer (Lightsail Mumbai / Hetzner)
 ```
 
 ---
 
-## Self-Hosting & Local Development
+## Self-Hosting & Scaling Path
 
-1. Apply [`supabase/mp_telemetry_migration.sql`](supabase/mp_telemetry_migration.sql) to your Supabase project (creates isolated tables and RPCs inside the `tunl` schema).
-2. Deploy [`supabase/functions/mp-gate/index.ts`](supabase/functions/mp-gate/index.ts) as a Supabase Edge Function (`verify_jwt = false`). Optionally set `TUNL_MP_WS_URL` to route clients to your own WebSocket relay.
-3. Deploy the Cloudflare Worker proxy in [`worker/`](worker/README.md) (`cd worker && npx wrangler deploy`) to mask `wss://tunl.ac/ws` and `https://tunl.ac/mp/*` behind your domain.
-4. Run locally:
-   ```bash
-   npm install
-   npm start
-   ```
-   Open `http://localhost:3000` (or `/play/` for the live multiplayer arena demo).
+`tunl` scales seamlessly across 3 tiers with **zero changes to shipped games**:
+
+1. **Free Tier ($0/mo — Beta):** Cloudflare Worker proxy (`worker/`) masking Supabase Free (`wss://tunl.ac/ws` + `https://tunl.ac/mp/*`).
+2. **Serverless Edge ($5/mo — Launch → ~150 CCU):** Flip `worker/` to native Cloudflare Durable Objects (`node worker/deploy.mjs --do` or `wrangler deploy --config worker/wrangler.do.toml`) — replaces Supabase Realtime completely with WebSocket Hibernation and 20:1 WS message billing.
+3. **Standalone Rust Relay ($5–$10/mo VPS — 150 → 10,000+ CCU & ~35 ms local ping):** Deploy [`relay/`](relay/README.md) on AWS Lightsail Mumbai, Hetzner, or Fly.io (`bash relay/deploy-vps.sh`), then set `TUNL_MP_WS_URL=wss://ws.tunl.ac/ws`.
+
+### Local Development
+1. Run the static site: `npm install && npm start` (open `http://localhost:3000/play/`).
+2. Run the standalone Rust relay locally: `cd relay && cargo run --release` (`ws://127.0.0.1:8080/ws`, `http://127.0.0.1:8080/mp/v1/stats`).

@@ -1,10 +1,18 @@
-// tunl Relay Proxy — Cloudflare Worker
-// Masks Supabase Realtime WebSockets and mp-gate behind https://tunl.ac:
-//   - wss://tunl.ac/ws        -> Supabase Realtime WebSocket (apikey injected server-side)
-//   - https://tunl.ac/mp/*    -> Supabase Edge Function `mp-gate` (apikey injected server-side)
-//   - https://tunl.ac/mp/health -> Lightweight edge health check
-//
-// All other paths on tunl.ac stay on GitHub Pages untouched.
+// tunl Relay Edge Router — Cloudflare Worker
+// Supports 3 deployment modes with ZERO changes to shipped games:
+//   1. RELAY_MODE="proxy" (default, CF Free $0/mo):
+//        - Proxies wss://tunl.ac/ws -> UPSTREAM_WS_URL (standalone Rust VPS relay) or Supabase Realtime
+//        - Proxies https://tunl.ac/mp/* -> UPSTREAM_GATE_URL (standalone Rust VPS relay) or Supabase mp-gate
+//   2. RELAY_MODE="durable-object" (CF Workers Paid $5/mo, zero Supabase Realtime):
+//        - Routes wss://tunl.ac/ws?room=mp:<game>:<room> directly to per-room TunlRoom Durable Objects
+//          using the WebSocket Hibernation API (20:1 WS message ratio, $0 outbound fan-out)
+//   3. Hybrid VPS Direct Cutover:
+//        - Set TUNL_MP_WS_URL="wss://ws.tunl.ac/ws" so /mp/v1/connect directs clients straight to a
+//          DNS-only $5/mo regional Rust VPS (~35ms Mumbai / local ping, zero CF Free detour).
+
+import { TunlRoom } from './room-do.js';
+
+export { TunlRoom };
 
 const DEFAULT_SUPABASE_HOST = 'pqrrgnvjocofeazswerw.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
@@ -30,19 +38,30 @@ const HOP_BY_HOP_OR_LEAKY_RESPONSE_HEADERS = [
 ];
 
 function getConfig(env) {
+  const relayMode = String(env?.RELAY_MODE || 'proxy').trim().toLowerCase();
   const supabaseHost = String(env?.SUPABASE_HOST || DEFAULT_SUPABASE_HOST)
     .trim()
     .replace(/^https?:\/\//i, '')
     .replace(/\/+$/, '');
   const supabaseAnonKey = String(env?.SUPABASE_ANON_KEY || DEFAULT_SUPABASE_ANON_KEY).trim();
   const customWsUrl = String(env?.TUNL_MP_WS_URL || '').trim();
-  return { supabaseHost, supabaseAnonKey, customWsUrl };
+  const upstreamWsUrl = String(env?.UPSTREAM_WS_URL || '').trim();
+  const upstreamGateUrl = String(env?.UPSTREAM_GATE_URL || '').trim().replace(/\/+$/, '');
+  return {
+    relayMode,
+    supabaseHost,
+    supabaseAnonKey,
+    customWsUrl,
+    upstreamWsUrl,
+    upstreamGateUrl,
+  };
 }
 
-function buildPublicWsUrl(requestUrl, customWsUrl) {
-  if (customWsUrl) return customWsUrl;
-  const proto = requestUrl.protocol === 'http:' ? 'ws:' : 'wss:';
-  return `${proto}//${requestUrl.host}/ws`;
+function buildPublicWsUrl(requestUrl, customWsUrl, roomHint = '') {
+  const base = customWsUrl || `${requestUrl.protocol === 'http:' ? 'ws:' : 'wss:'}//${requestUrl.host}/ws`;
+  if (!roomHint) return base;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}room=${roomHint}`;
 }
 
 function stripUpstreamResponseHeaders(upstreamHeaders) {
@@ -77,12 +96,21 @@ function buildUpstreamHeaders(requestHeaders, { isWebSocket = false, apiKey = ''
   return headers;
 }
 
-async function handleWebSocket(request, url, config, fetchImpl) {
+function cleanRoomKey(raw) {
+  const s = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9:_-]/g, '')
+    .slice(0, 80);
+  return s || 'global-shard-0';
+}
+
+async function handleWebSocket(request, url, env, config, fetchImpl) {
   const upgrade = request.headers.get('Upgrade');
   if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
     return new Response(
       JSON.stringify({
         error: 'Expected WebSocket upgrade (connect with wss://tunl.ac/ws)',
+        mode: config.relayMode,
       }),
       {
         status: 426,
@@ -95,10 +123,34 @@ async function handleWebSocket(request, url, config, fetchImpl) {
     );
   }
 
+  // Mode 2: Native Cloudflare Durable Object room shard (zero Supabase Realtime!)
+  if (config.relayMode === 'durable-object' && env?.TUNL_ROOM) {
+    const roomKey = cleanRoomKey(url.searchParams.get('room'));
+    const stub = env.TUNL_ROOM.get(env.TUNL_ROOM.idFromName(roomKey));
+    return stub.fetch(request);
+  }
+
+  // Mode 1A: Proxy to standalone Rust relay (e.g. UPSTREAM_WS_URL=https://ws.tunl.ac/ws)
+  if (config.upstreamWsUrl) {
+    const upstream = new URL(config.upstreamWsUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:'));
+    for (const [k, v] of url.searchParams.entries()) {
+      if (k.toLowerCase() === 'apikey') continue;
+      upstream.searchParams.set(k, v);
+    }
+    const upstreamHeaders = buildUpstreamHeaders(request.headers, { isWebSocket: true });
+    return fetchImpl(
+      new Request(upstream.toString(), {
+        method: 'GET',
+        headers: upstreamHeaders,
+      }),
+    );
+  }
+
+  // Mode 1B: Default proxy to Supabase Realtime (apikey injected server-side, room hint stripped)
   const upstream = new URL(`https://${config.supabaseHost}/realtime/v1/websocket`);
-  // Preserve safe query params (e.g. vsn) while always injecting server-side apikey
   for (const [k, v] of url.searchParams.entries()) {
-    if (k.toLowerCase() === 'apikey') continue;
+    const lower = k.toLowerCase();
+    if (lower === 'apikey' || lower === 'room') continue;
     upstream.searchParams.set(k, v);
   }
   if (!upstream.searchParams.has('vsn')) {
@@ -123,7 +175,12 @@ async function handleMpGate(request, url, config, fetchImpl) {
   const subPath = url.pathname.slice('/mp'.length) || '/';
   if (request.method === 'GET' && (subPath === '/health' || subPath === '/health/')) {
     return new Response(
-      JSON.stringify({ ok: true, service: 'tunl-relay-proxy', ws_url: buildPublicWsUrl(url, config.customWsUrl) }),
+      JSON.stringify({
+        ok: true,
+        service: 'tunl-relay-proxy',
+        mode: config.relayMode,
+        ws_url: buildPublicWsUrl(url, config.customWsUrl),
+      }),
       {
         status: 200,
         headers: {
@@ -135,10 +192,14 @@ async function handleMpGate(request, url, config, fetchImpl) {
     );
   }
 
-  const upstream = new URL(`https://${config.supabaseHost}/functions/v1/mp-gate${subPath}${url.search}`);
+  const useCustomGate = Boolean(config.upstreamGateUrl);
+  const upstream = useCustomGate
+    ? new URL(`${config.upstreamGateUrl}${subPath}${url.search}`)
+    : new URL(`https://${config.supabaseHost}/functions/v1/mp-gate${subPath}${url.search}`);
+
   const upstreamHeaders = buildUpstreamHeaders(request.headers, {
     isWebSocket: false,
-    apiKey: config.supabaseAnonKey,
+    apiKey: useCustomGate ? '' : config.supabaseAnonKey,
   });
 
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
@@ -154,8 +215,7 @@ async function handleMpGate(request, url, config, fetchImpl) {
 
   const responseHeaders = stripUpstreamResponseHeaders(upstreamResp.headers);
 
-  // Rewrite ws_url on /v1/connect so clients stay on wss://tunl.ac/ws even if
-  // mp-gate returns a raw *.supabase.co URL. Preserve any non-Supabase custom relay URL.
+  // Rewrite ws_url on /v1/connect so clients stay on wss://tunl.ac/ws?room=... (or TUNL_MP_WS_URL)
   const isConnectRoute = subPath === '/v1/connect' || subPath === '/v1/connect/';
   const contentType = upstreamResp.headers.get('content-type') || '';
   if (isConnectRoute && contentType.includes('application/json')) {
@@ -163,13 +223,16 @@ async function handleMpGate(request, url, config, fetchImpl) {
     try {
       const data = JSON.parse(rawText);
       if (data && typeof data === 'object' && upstreamResp.ok && data.allowed !== false) {
+        const roomHint =
+          data.game_id && data.room_code ? `mp:${data.game_id}:${data.room_code}` : '';
         const returnedWs = typeof data.ws_url === 'string' ? data.ws_url : '';
         const pointsToSupabase =
           !returnedWs ||
           returnedWs.includes(config.supabaseHost) ||
           returnedWs.includes('.supabase.co');
-        if (pointsToSupabase) {
-          data.ws_url = buildPublicWsUrl(url, config.customWsUrl);
+        const pointsToBareTunl = returnedWs === 'wss://tunl.ac/ws' || returnedWs === 'wss://tunl.ac/ws/';
+        if (config.customWsUrl || pointsToSupabase || pointsToBareTunl) {
+          data.ws_url = buildPublicWsUrl(url, config.customWsUrl, roomHint);
         }
         responseHeaders.delete('content-length');
         responseHeaders.set('Content-Type', 'application/json; charset=utf-8');
@@ -204,7 +267,7 @@ export function createWorkerHandler(fetchImpl) {
 
       // WebSocket realtime endpoint: wss://tunl.ac/ws (or /ws/)
       if (url.pathname === '/ws' || url.pathname === '/ws/') {
-        return handleWebSocket(request, url, config, doFetch);
+        return handleWebSocket(request, url, env, config, doFetch);
       }
 
       // Control plane proxy: https://tunl.ac/mp/*
@@ -215,7 +278,12 @@ export function createWorkerHandler(fetchImpl) {
       // Worker health endpoint (useful on *.workers.dev before binding tunl.ac routes)
       if (url.pathname === '/health' && url.hostname.endsWith('.workers.dev')) {
         return new Response(
-          JSON.stringify({ ok: true, service: 'tunl-relay-proxy', ws_url: buildPublicWsUrl(url, config.customWsUrl) }),
+          JSON.stringify({
+            ok: true,
+            service: 'tunl-relay-proxy',
+            mode: config.relayMode,
+            ws_url: buildPublicWsUrl(url, config.customWsUrl),
+          }),
           {
             status: 200,
             headers: {
@@ -227,7 +295,7 @@ export function createWorkerHandler(fetchImpl) {
         );
       }
 
-      // Any other matched path (e.g., /ws-something if caught by tunl.ac/ws*) passes through to origin (GitHub Pages)
+      // Any other matched path passes through to origin (GitHub Pages)
       return doFetch(request);
     },
   };

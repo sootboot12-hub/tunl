@@ -1,0 +1,8 @@
+# Automatic Let's Encrypt HTTPS + WebSocket reverse proxy for ws.tunl.ac
+# Point DNS A record (DNS-only / grey cloud in Cloudflare) for ws.tunl.ac -> your VPS IP
+ws.tunl.ac {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}
