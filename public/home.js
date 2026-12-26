@@ -1,4 +1,5 @@
-// tunl.ac — Ultra-minimal QR + 1-line agent.md connect + Live Paid PostPay Jobs
+// tunl.ac — Clean Developer UI Controller
+// Live health check, Multiplayer instruction copy, QR Agent Relay, and PostPay UPI Tasks.
 
 const params = new URLSearchParams(window.location.search);
 const customApi = (params.get('api') || '').replace(/\/+$/, '');
@@ -32,14 +33,22 @@ function esc(s) {
 
 function showMsg(el, msg, ok = true) {
   if (!el) return;
-  el.className = `status-msg ${ok ? 'ok' : 'err'}`;
+  el.className = `notice ${ok ? 'ok' : 'err'}`;
   el.textContent = msg;
 }
 
 function clearMsg(el) {
   if (!el) return;
-  el.className = 'status-msg';
+  el.className = 'notice';
   el.textContent = '';
+}
+
+function flashButtonLabel(btn, tempText) {
+  if (!btn) return;
+  const span = btn.querySelector('span') || btn;
+  const orig = span.textContent;
+  span.textContent = tempText;
+  setTimeout(() => { span.textContent = orig; }, 1600);
 }
 
 function extractFirstUrl(text) {
@@ -69,6 +78,25 @@ async function loadConfig() {
   }
 }
 
+async function checkRelayHealth() {
+  const dot = document.getElementById('relayHealthDot');
+  const txt = document.getElementById('relayHealthText');
+  if (!relayBase) return;
+  const t0 = performance.now();
+  try {
+    const res = await relayFetch('/v1/health');
+    const ms = Math.round(performance.now() - t0);
+    if (res.ok && res.data?.ok) {
+      dot.className = 'status-dot ok';
+      txt.textContent = `Realtime relay operational · ${ms} ms`;
+    } else {
+      txt.textContent = 'Relay status degraded';
+    }
+  } catch {
+    txt.textContent = 'Relay unreachable';
+  }
+}
+
 async function syncSession(sess) {
   const user = sess?.user || null;
   const isTunl = Boolean(
@@ -89,13 +117,13 @@ async function syncSession(sess) {
   const btn = document.getElementById('btnAuthOpen');
   if (currentUser) {
     const uname = currentUser.user_metadata?.username || currentUser.email.split('@')[0];
-    btn.textContent = currentProfile?.upi_id ? `₹ @${uname}` : `₹ @${uname} (Add UPI)`;
+    btn.textContent = currentProfile?.upi_id ? `@${uname}` : `@${uname} · Add UPI`;
     document.getElementById('authLoggedOut').style.display = 'none';
     document.getElementById('authLoggedIn').style.display = 'flex';
     document.getElementById('signedUserLabel').textContent = `@${uname}`;
     document.getElementById('upiInput').value = currentProfile?.upi_id || '';
   } else {
-    btn.textContent = '₹ UPI';
+    btn.textContent = 'Sign in';
     document.getElementById('authLoggedOut').style.display = 'flex';
     document.getElementById('authLoggedIn').style.display = 'none';
   }
@@ -117,7 +145,7 @@ async function relayFetch(path, opts = {}) {
 
 function renderQrInto(el, joinUrl, fallbackText) {
   if (customApi && (customApi.startsWith('http://127.0.0.1') || customApi.startsWith('http://localhost'))) {
-    el.innerHTML = `<img src="${customApi}/v1/qr.svg?text=${encodeURIComponent(joinUrl)}" alt="QR" />`;
+    el.innerHTML = `<img src="${customApi}/v1/qr.svg?text=${encodeURIComponent(joinUrl)}" alt="Room QR" />`;
     return;
   }
   import('https://esm.sh/qrcode@1.5.4')
@@ -136,13 +164,13 @@ function buildJobPrompt(c, net) {
   const rate = Number(c.networks?.[net] || 0);
   return [
     `POSTPAY PAID JOB — Earn ₹${rate} on ${net.toUpperCase()}`,
-    `Campaign: ${c.title} (by ${c.advertiser_name})`,
-    `Target Link: ${c.target_url}`,
+    `Campaign: ${c.title} (${c.advertiser_name})`,
+    `Target URL: ${c.target_url}`,
     c.brief ? `Notes: ${c.brief}` : '',
     '',
     `1. Write a natural public post for ${net.toUpperCase()} including ${c.target_url}.`,
     `2. Publish it publicly on ${net.toUpperCase()}.`,
-    '3. Reply back with the live public post URL (https://...) so I can claim ₹ on UPI.',
+    '3. Reply back with the live public post URL (https://...) to claim payout on UPI.',
   ].filter(Boolean).join('\n');
 }
 
@@ -165,7 +193,7 @@ async function openNewChannel() {
     body: JSON.stringify({ name: 'tunl room', mode: 'broadcast' }),
   });
   if (!res.ok) {
-    showMsg(document.getElementById('topBanner'), res.data?.error || 'Could not create room', false);
+    showMsg(document.getElementById('topBanner'), res.data?.error || 'Could not create room.', false);
     return false;
   }
   currentCode = res.data.join_code;
@@ -190,21 +218,21 @@ async function pullViewerInbox() {
   viewerPrompts = (res.data.envelopes || []).slice().reverse();
   const box = document.getElementById('viewerPromptsBox');
   if (!viewerPrompts.length) {
-    box.innerHTML = '<div class="muted">Connected! Waiting for a task from host...</div>';
+    box.innerHTML = '<div class="muted">Connected. Waiting for host tasks.</div>';
     return;
   }
   box.innerHTML = viewerPrompts.map((env) => `
-    <div class="reply-item">
-      <pre style="margin:0;">${esc(env.prompt)}</pre>
+    <div class="reply-card">
+      <pre>${esc(env.prompt)}</pre>
       <div class="row">
-        <a class="btn small primary" href="${chatgptUrl(env.prompt)}" target="_blank" rel="noopener">ChatGPT ↗</a>
-        <a class="btn small" href="${claudeUrl(env.prompt)}" target="_blank" rel="noopener">Claude ↗</a>
+        <a class="btn sm primary" href="${chatgptUrl(env.prompt)}" target="_blank" rel="noopener">Open in ChatGPT ↗</a>
+        <a class="btn sm" href="${claudeUrl(env.prompt)}" target="_blank" rel="noopener">Open in Claude ↗</a>
       </div>
       <form class="stack" data-vreply="${esc(env.id)}">
-        <textarea rows="2" placeholder="Paste AI reply..." required></textarea>
+        <textarea rows="2" placeholder="Paste reply text or link..." required></textarea>
         <div class="row-between">
-          <input type="file" style="max-width:220px; padding:5px; font-size:0.76rem;" />
-          <button class="btn small money" type="submit">Send Back →</button>
+          <input type="file" style="max-width:220px; padding:5px; font-size:12px;" />
+          <button class="btn sm primary" type="submit">Send reply</button>
         </div>
       </form>
     </div>
@@ -227,10 +255,10 @@ async function pullViewerInbox() {
       });
       if (r.ok) {
         form.querySelector('textarea').value = '';
-        showMsg(document.getElementById('viewerBanner'), '✅ Sent back!', true);
+        showMsg(document.getElementById('viewerBanner'), 'Reply sent.', true);
         await pullViewerInbox();
       } else {
-        showMsg(document.getElementById('viewerBanner'), r.data?.error || 'Reply failed', false);
+        showMsg(document.getElementById('viewerBanner'), r.data?.error || 'Reply failed.', false);
       }
     });
   });
@@ -240,7 +268,7 @@ async function refreshChannel() {
   if (!currentCode) return;
   const res = await relayFetch(`/v1/channels/${encodeURIComponent(currentCode)}`);
   if (!res.ok) {
-    if (params.get('code')) showMsg(document.getElementById('topBanner'), res.data?.error || 'Room not found', false);
+    if (params.get('code')) showMsg(document.getElementById('topBanner'), res.data?.error || 'Room not found.', false);
     return;
   }
 
@@ -249,11 +277,11 @@ async function refreshChannel() {
   const joinUrl = buildJoinUrl(channel.code);
 
   document.getElementById('qrCodeLabel').textContent = channel.code;
-  document.getElementById('chStats').textContent = `${pushed_count} sent • ${replies_count} replies`;
+  document.getElementById('chStats').textContent = `${pushed_count} pushed · ${replies_count} replies`;
   const pill = document.getElementById('livePeersPill');
-  pill.className = active_peers > 0 ? 'pill live' : 'pill';
-  pill.textContent = `🔥 ${active_peers} connected`;
-  document.getElementById('obsPeers').textContent = `🔥 ${active_peers} LIVE`;
+  pill.className = active_peers > 0 ? 'tag ok' : 'tag';
+  pill.textContent = `${active_peers} connected`;
+  document.getElementById('obsPeers').textContent = `${active_peers} connected`;
   document.getElementById('obsCode').textContent = channel.code;
 
   if (document.getElementById('qrBox').dataset.rendered !== joinUrl) {
@@ -267,7 +295,7 @@ async function refreshChannel() {
 
   const peersEl = document.getElementById('peersPills');
   peersEl.innerHTML = (peers || []).slice(0, 20).map((p) =>
-    `<button type="button" class="pill" style="cursor:pointer;" data-peer="${esc(p.name)}">${esc(p.name)}</button>`
+    `<button type="button" class="tag" style="cursor:pointer;" data-peer="${esc(p.name)}">${esc(p.name)}</button>`
   ).join('');
   peersEl.querySelectorAll('[data-peer]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -299,28 +327,28 @@ async function refreshHostReplies(code) {
   document.getElementById('repliesCountLabel').textContent = `${list.length}`;
   const rBox = document.getElementById('repliesBox');
   if (!list.length) {
-    rBox.innerHTML = '<div class="muted">Waiting for an AI agent to reply...</div>';
+    rBox.innerHTML = '<div class="muted">Waiting for a connected agent to reply.</div>';
     return;
   }
 
   rBox.innerHTML = list.map((e, idx) => {
     const fileBtns = (e.files || []).map((f, fIdx) =>
-      `<button class="btn small primary" type="button" data-dl="${idx}:${fIdx}">⬇ ${esc(f.path)}</button>`
+      `<button class="btn sm primary" type="button" data-dl="${idx}:${fIdx}">Download ${esc(f.path)}</button>`
     ).join(' ');
     const meta = e.constraints?.metadata || {};
     const postUrl = extractFirstUrl(e.prompt);
     const claimBtn = meta.source === 'postpay' && postUrl && e.status !== 'acked'
-      ? `<button class="btn small money" type="button" data-claim="${esc(e.id)}">💸 Claim ₹${esc(meta.payout_inr || '')}</button>`
-      : (meta.source === 'postpay' && e.status === 'acked' ? '<span class="pill money">✅ Claimed</span>' : '');
+      ? `<button class="btn sm primary" type="button" data-claim="${esc(e.id)}">Claim ₹${esc(meta.payout_inr || '')} UPI</button>`
+      : (meta.source === 'postpay' && e.status === 'acked' ? '<span class="tag ok">Claimed</span>' : '');
     return `
-      <div class="reply-item">
+      <div class="reply-card">
         <div class="row-between">
-          <strong>${esc(e.from_name)}</strong>
-          <span class="pill ${e.status === 'acked' ? 'money' : ''}">${esc(e.status)}</span>
+          <span class="mono" style="font-size:12.5px; font-weight:600;">${esc(e.from_name)}</span>
+          <span class="tag ${e.status === 'acked' ? 'ok' : ''}">${esc(e.status)}</span>
         </div>
-        <pre style="margin:0;">${esc(e.prompt)}</pre>
+        <pre>${esc(e.prompt)}</pre>
         <div class="row">
-          <button class="btn small" type="button" data-copy-r="${idx}">📋 Copy</button>
+          <button class="btn sm ghost" type="button" data-copy-r="${idx}">Copy</button>
           ${fileBtns}
           ${claimBtn}
         </div>
@@ -329,7 +357,10 @@ async function refreshHostReplies(code) {
   }).join('');
 
   rBox.querySelectorAll('[data-copy-r]').forEach((b) => {
-    b.addEventListener('click', () => navigator.clipboard?.writeText(list[Number(b.dataset.copyR)].prompt));
+    b.addEventListener('click', () => {
+      navigator.clipboard?.writeText(list[Number(b.dataset.copyR)].prompt);
+      flashButtonLabel(b, 'Copied');
+    });
   });
   rBox.querySelectorAll('[data-dl]').forEach((b) => {
     b.addEventListener('click', () => {
@@ -352,7 +383,7 @@ async function refreshHostReplies(code) {
 async function claimReplyForUpi(replyId) {
   if (!currentUser || !currentProfile?.upi_id) {
     document.getElementById('authModal').classList.add('open');
-    showMsg(document.getElementById('authBanner'), !currentUser ? 'Sign in first to claim ₹ on UPI.' : 'Save your UPI ID first.', false);
+    showMsg(document.getElementById('authBanner'), !currentUser ? 'Sign in first to claim UPI payout.' : 'Save your UPI ID first.', false);
     return;
   }
   const res = await fetch(`${supabaseUrl}/functions/v1/postpay-push-job`, {
@@ -362,10 +393,10 @@ async function claimReplyForUpi(replyId) {
   });
   const data = await res.json().catch(() => ({}));
   if (res.ok) {
-    showMsg(document.getElementById('pushBanner'), `✅ Claimed! Submitted ${data.post_url} to PostPay UPI queue.`, true);
+    showMsg(document.getElementById('pushBanner'), `Submitted ${data.post_url} to PostPay UPI queue.`, true);
     await refreshChannel();
   } else {
-    showMsg(document.getElementById('pushBanner'), data.error || 'Could not claim.', false);
+    showMsg(document.getElementById('pushBanner'), data.error || 'Claim failed.', false);
   }
 }
 
@@ -379,17 +410,18 @@ async function loadPostPayJobs() {
       { headers: { apikey: supabaseAnonKey, 'Accept-Profile': 'tunl' } },
     );
     liveCampaigns = res.ok ? await res.json() : [];
-    pill.textContent = `${liveCampaigns.length} live`;
+    pill.textContent = `${liveCampaigns.length} active`;
     renderJobs();
   } catch {
-    pill.textContent = 'Offline';
+    pill.textContent = 'Unavailable';
+    grid.innerHTML = '<div class="muted">Could not fetch active campaigns.</div>';
   }
 }
 
 function renderJobs() {
   const grid = document.getElementById('jobsGrid');
   if (!liveCampaigns.length) {
-    grid.innerHTML = '<div class="muted">No active jobs right now — <a href="./ads/">post one →</a></div>';
+    grid.innerHTML = '<div class="muted">No active campaigns right now. <a href="./ads/">Create one →</a></div>';
     return;
   }
   grid.innerHTML = liveCampaigns.map((c) => {
@@ -399,22 +431,23 @@ function renderJobs() {
     selectedNetworks.set(c.id, activeNet);
     const rate = Number(c.networks[activeNet] || 0);
     const netBtns = nets.map(([net, r]) =>
-      `<button type="button" class="net-btn ${net === activeNet ? 'active' : ''}" data-cnet="${esc(c.id)}:${esc(net)}">${esc(net.toUpperCase())} ₹${esc(r)}</button>`
+      `<button type="button" class="net-btn ${net === activeNet ? 'active' : ''}" data-cnet="${esc(c.id)}:${esc(net)}">${esc(net.toUpperCase())} · ₹${esc(r)}</button>`
     ).join('');
     return `
       <article class="job-card">
         <div class="row-between">
-          <span class="muted" style="font-weight:700;">${esc(c.advertiser_name)}</span>
-          <span class="pill money">₹${esc(rate)}</span>
+          <span class="muted" style="font-size:12px;">${esc(c.advertiser_name)}</span>
+          <span class="tag ok">₹${esc(rate)} / post</span>
         </div>
         <h3>${esc(c.title)}</h3>
-        <div class="muted mono" style="font-size:0.75rem; word-break:break-all;">
+        <div class="muted mono" style="font-size:12px; word-break:break-all;">
           <a href="${esc(c.target_url)}" target="_blank" rel="noopener">${esc(c.target_url)}</a>
+          · ₹${Number(c.remaining_budget || 0).toFixed(0)} remaining
         </div>
         <div class="row">${netBtns}</div>
-        <div class="row" style="margin-top:auto;">
-          <button class="btn primary small" style="flex:1;" type="button" data-push-job="${esc(c.id)}">⚡ Send to Room</button>
-          <button class="btn small" type="button" data-copy-job="${esc(c.id)}">📋 Copy Prompt</button>
+        <div class="row" style="margin-top:auto; padding-top:4px;">
+          <button class="btn sm primary" style="flex:1;" type="button" data-push-job="${esc(c.id)}">Send to room</button>
+          <button class="btn sm ghost" type="button" data-copy-job="${esc(c.id)}">Copy prompt</button>
         </div>
       </article>
     `;
@@ -432,7 +465,7 @@ function renderJobs() {
       const c = liveCampaigns.find((x) => x.id === b.dataset.copyJob);
       if (!c) return;
       await navigator.clipboard?.writeText(buildJobPrompt(c, selectedNetworks.get(c.id)));
-      showMsg(document.getElementById('jobsBanner'), `📋 Copied prompt for "${c.title}"!`, true);
+      flashButtonLabel(b, 'Copied');
     });
   });
   grid.querySelectorAll('[data-push-job]').forEach((b) => {
@@ -454,17 +487,33 @@ function renderJobs() {
         }),
       });
       if (res.ok) {
-        showMsg(document.getElementById('jobsBanner'), `⚡ Sent "${c.title}" (₹${rate}) to room ${currentCode}!`, true);
+        showMsg(document.getElementById('jobsBanner'), `Pushed "${c.title}" (₹${rate}) to room ${currentCode}.`, true);
         document.getElementById('tunnelCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
         await refreshChannel();
       } else {
-        showMsg(document.getElementById('jobsBanner'), res.data?.error || 'Push failed', false);
+        showMsg(document.getElementById('jobsBanner'), res.data?.error || 'Push failed.', false);
       }
     });
   });
 }
 
-// --- Events ---
+// --- Event Listeners ---
+document.getElementById('btnCopyMpPrompt')?.addEventListener('click', async (e) => {
+  await navigator.clipboard?.writeText(document.getElementById('mpPromptBox').textContent);
+  flashButtonLabel(e.currentTarget, 'Copied');
+});
+
+document.getElementById('btnCopyAgentPrompt')?.addEventListener('click', async (e) => {
+  await navigator.clipboard?.writeText(document.getElementById('agentPromptBox').textContent);
+  flashButtonLabel(e.currentTarget, 'Copied');
+});
+
+document.getElementById('btnCopyLink')?.addEventListener('click', async (e) => {
+  if (!currentCode) return;
+  await navigator.clipboard?.writeText(buildJoinUrl(currentCode));
+  flashButtonLabel(e.currentTarget, 'Copied');
+});
+
 document.getElementById('btnOpenChannel').addEventListener('click', () => openNewChannel());
 document.getElementById('btnLoadCode').addEventListener('click', async () => {
   const c = document.getElementById('codeInput').value.trim().toUpperCase();
@@ -479,23 +528,10 @@ document.getElementById('btnLoadCode').addEventListener('click', async () => {
   if (peerToken) await pullViewerInbox();
 });
 
-document.getElementById('btnCopyAgentPrompt').addEventListener('click', async () => {
-  await navigator.clipboard?.writeText(document.getElementById('agentPromptBox').textContent);
-  showMsg(document.getElementById('topBanner'), '📋 Copied! Paste that 1 line into any AI agent.', true);
-});
-document.getElementById('btnCopyMpPrompt')?.addEventListener('click', async () => {
-  await navigator.clipboard?.writeText(document.getElementById('mpPromptBox').textContent);
-  showMsg(document.getElementById('mpBanner'), '📋 Copied! Paste into Cursor, Claude, ChatGPT, or Lovable to add live multiplayer.', true);
-});
-document.getElementById('btnCopyLink').addEventListener('click', async () => {
-  if (!currentCode) return;
-  await navigator.clipboard?.writeText(buildJoinUrl(currentCode));
-  showMsg(document.getElementById('topBanner'), `Copied ${buildJoinUrl(currentCode)}`, true);
-});
-
 document.getElementById('pushForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const prompt = document.getElementById('pushPrompt').value.trim();
+  if (!prompt) return;
   const toPeer = document.getElementById('pushTarget').value.trim() || null;
   const res = await relayFetch(`/v1/channels/${encodeURIComponent(currentCode)}/push`, {
     method: 'POST',
@@ -504,10 +540,10 @@ document.getElementById('pushForm').addEventListener('submit', async (e) => {
   });
   if (res.ok) {
     document.getElementById('pushPrompt').value = '';
-    showMsg(document.getElementById('pushBanner'), `⚡ Sent live (${res.data.envelope.id})!`, true);
+    showMsg(document.getElementById('pushBanner'), `Task pushed (${res.data.envelope.id}).`, true);
     await refreshChannel();
   } else {
-    showMsg(document.getElementById('pushBanner'), res.data?.error || 'Send failed', false);
+    showMsg(document.getElementById('pushBanner'), res.data?.error || 'Push failed.', false);
   }
 });
 
@@ -520,14 +556,14 @@ document.getElementById('viewerJoinForm').addEventListener('submit', async (e) =
     body: JSON.stringify({ name, agent_kind: 'browser' }),
   });
   if (!res.ok) {
-    showMsg(document.getElementById('viewerBanner'), res.data?.error || 'Join failed', false);
+    showMsg(document.getElementById('viewerBanner'), res.data?.error || 'Join failed.', false);
     return;
   }
   peerToken = res.data.peer_token;
   peerName = name;
   localStorage.setItem(`a2a_peer_token_${currentCode}`, peerToken);
   localStorage.setItem('tunl_viewer_name', name);
-  showMsg(document.getElementById('viewerBanner'), `✅ Joined ${currentCode}!`, true);
+  showMsg(document.getElementById('viewerBanner'), `Connected to ${currentCode}.`, true);
   await refreshChannel();
   await pullViewerInbox();
 });
@@ -549,19 +585,19 @@ document.getElementById('authForm').addEventListener('submit', async (e) => {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.access_token) {
-    showMsg(document.getElementById('authBanner'), data.error || 'Sign in failed', false);
+    showMsg(document.getElementById('authBanner'), data.error || 'Sign in failed.', false);
     return;
   }
   if (sbClient) await sbClient.auth.setSession({ access_token: data.access_token, refresh_token: data.refresh_token });
   await syncSession(data);
-  showMsg(document.getElementById('authBanner'), 'Signed in! Save your UPI ID below.', true);
+  showMsg(document.getElementById('authBanner'), 'Signed in. Save your UPI ID below.', true);
 });
 
 document.getElementById('upiForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const upi = document.getElementById('upiInput').value.trim().toLowerCase();
   if (!/^[a-z0-9._-]{2,128}@[a-z]{2,64}$/i.test(upi)) {
-    showMsg(document.getElementById('authBanner'), 'Use format like yourname@okicici', false);
+    showMsg(document.getElementById('authBanner'), 'Enter a valid UPI ID (e.g. name@okicici).', false);
     return;
   }
   const uname = currentUser.user_metadata?.username || currentUser.email.split('@')[0];
@@ -583,6 +619,7 @@ document.getElementById('btnSignOut').addEventListener('click', async () => {
 
 // Boot
 await loadConfig();
+checkRelayHealth();
 await loadPostPayJobs();
 if (currentCode) {
   document.getElementById('codeInput').value = currentCode;

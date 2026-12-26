@@ -4,412 +4,666 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="theme-color" content="#090b0a" />
+  <meta name="theme-color" content="#09090b" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <title>tunl — Turn Any Game Into Multiplayer</title>
+  <title>tunl — Instant Multiplayer &amp; Agent Relay</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Instrument+Sans:wght@400;500;600;700;800&display=swap"
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap"
     rel="stylesheet"
   />
   <style>
     :root {
-      --bg: #080a09;
-      --surface: #111513;
-      --surface-2: #161b18;
-      --border: rgba(255, 255, 255, 0.1);
-      --text: #f3f7f4;
-      --muted: #93a299;
-      --accent: #34d399;
-      --lime: #a3ff12;
-      --danger: #fb7185;
+      --bg: #09090b;
+      --surface: #111114;
+      --surface-2: #16161a;
+      --border: #232329;
+      --border-strong: #32323c;
+      --text: #fafafa;
+      --muted: #a1a1aa;
+      --subtle: #71717a;
+      --ok: #10b981;
+      --danger: #f43f5e;
       --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-      --radius: 16px;
+      --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
+
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font-family: 'Instrument Sans', system-ui, -apple-system, sans-serif;
-      background:
-        radial-gradient(circle at 85% 0%, rgba(52, 211, 153, 0.12), transparent 36%),
-        var(--bg);
+      font-family: var(--sans);
+      background: var(--bg);
       color: var(--text);
-      line-height: 1.45;
-      min-height: 100vh;
+      font-size: 14px;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
-    a { color: var(--accent); text-decoration: none; }
+
+    a { color: var(--text); text-decoration: none; }
     a:hover { text-decoration: underline; }
 
-    .wrap { max-width: 820px; margin: 0 auto; padding: 18px 16px 72px; }
-
-    .topbar {
-      display: flex; align-items: center; justify-content: space-between;
-      gap: 10px; flex-wrap: wrap; margin-bottom: 24px;
+    /* Sticky Minimal Header */
+    .header {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(9, 9, 11, 0.82);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .header-inner {
+      max-width: 920px; margin: 0 auto; padding: 0 20px;
+      height: 56px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
     }
     .brand {
-      display: flex; align-items: center; gap: 9px;
-      font-weight: 800; font-size: 1.2rem; letter-spacing: -0.02em;
+      display: inline-flex; align-items: center; gap: 9px;
+      font-weight: 600; font-size: 15px; letter-spacing: -0.02em;
+      color: var(--text);
     }
-    .brand-dot {
-      width: 9px; height: 9px; border-radius: 50%;
-      background: var(--lime); box-shadow: 0 0 12px var(--lime);
+    .brand:hover { text-decoration: none; }
+    .brand-mark {
+      width: 22px; height: 22px; border-radius: 6px;
+      background: var(--text); color: var(--bg);
+      display: grid; place-items: center;
     }
-    .nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .nav {
+      display: flex; align-items: center; gap: 18px;
+    }
+    .nav a {
+      font-size: 13px; color: var(--muted); font-weight: 500;
+      transition: color 140ms ease;
+    }
+    .nav a:hover { color: var(--text); text-decoration: none; }
+    @media (max-width: 640px) {
+      .nav .hide-sm { display: none; }
+      .nav { gap: 12px; }
+    }
 
+    /* Main Container */
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 56px 20px 96px;
+    }
+
+    /* Status Pill */
+    .status-badge {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 4px 10px 4px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12px; font-weight: 500; color: var(--muted);
+      margin-bottom: 20px;
+    }
+    .status-dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      background: var(--subtle);
+    }
+    .status-dot.ok {
+      background: var(--ok);
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+    }
+
+    /* Typography */
     h1 {
-      margin: 0 0 6px;
-      font-size: clamp(1.8rem, 4.5vw, 2.5rem);
-      line-height: 1.1;
-      letter-spacing: -0.03em;
+      margin: 0 0 12px;
+      font-size: clamp(2rem, 4.8vw, 3.1rem);
+      font-weight: 600;
+      line-height: 1.08;
+      letter-spacing: -0.04em;
+      color: var(--text);
     }
-    h2 { margin: 0; font-size: 1.08rem; letter-spacing: -0.01em; }
-    .sub { margin: 0 0 18px; color: var(--muted); font-size: 0.98rem; }
-    .muted { color: var(--muted); font-size: 0.85rem; }
-    .mono { font-family: var(--mono); }
+    .lead {
+      margin: 0 0 28px;
+      font-size: 16px;
+      line-height: 1.6;
+      color: var(--muted);
+      max-width: 600px;
+    }
+    .section {
+      padding-top: 56px;
+      margin-top: 56px;
+      border-top: 1px solid var(--border);
+    }
+    .section-eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--subtle);
+      margin-bottom: 8px;
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: clamp(1.35rem, 2.8vw, 1.75rem);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.2;
+    }
+    .section-desc {
+      margin: 0 0 22px;
+      color: var(--muted);
+      font-size: 14px;
+      max-width: 580px;
+    }
 
-    .card {
+    /* Surface Panels */
+    .panel {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px;
-      margin-bottom: 16px;
-    }
-    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-    .stack { display: flex; flex-direction: column; gap: 10px; }
-
-    .pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 4px 10px; border-radius: 999px;
-      font-size: 0.75rem; font-weight: 700;
-      background: rgba(255, 255, 255, 0.07);
-      border: 1px solid var(--border);
-    }
-    .pill.live {
-      background: rgba(163, 255, 18, 0.14);
-      border-color: rgba(163, 255, 18, 0.45);
-      color: var(--lime);
-    }
-    .pill.money {
-      background: rgba(52, 211, 153, 0.14);
-      border-color: rgba(52, 211, 153, 0.45);
-      color: var(--accent);
-    }
-
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 10px 15px; border-radius: 11px;
-      border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.07);
-      color: var(--text); font-weight: 700; font-size: 0.88rem;
-      font-family: inherit; cursor: pointer; text-decoration: none;
-    }
-    .btn:hover { background: rgba(255, 255, 255, 0.13); text-decoration: none; }
-    .btn.primary { background: var(--lime); color: #070a08; border-color: transparent; }
-    .btn.primary:hover { filter: brightness(0.95); }
-    .btn.money { background: var(--accent); color: #05120c; border-color: transparent; }
-    .btn.small { padding: 6px 11px; font-size: 0.78rem; border-radius: 9px; }
-
-    input, textarea {
-      width: 100%;
-      background: rgba(0, 0, 0, 0.42);
-      border: 1px solid var(--border);
-      border-radius: 11px;
-      color: var(--text);
-      padding: 10px 12px;
-      font-size: 0.9rem;
-      font-family: inherit;
-    }
-
-    .one-line-box {
-      background: #060807;
-      border: 1px solid rgba(163, 255, 18, 0.35);
       border-radius: 12px;
-      padding: 14px;
+      overflow: hidden;
+    }
+    .panel-header {
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      background: rgba(255, 255, 255, 0.015);
+    }
+    .panel-title {
       font-family: var(--mono);
-      font-size: 0.88rem;
-      line-height: 1.5;
-      color: #f4ffe0;
+      font-size: 12px;
+      color: var(--muted);
+      display: inline-flex; align-items: center; gap: 8px;
+    }
+    .panel-body { padding: 18px 16px; }
+
+    /* Instruction / Command Window */
+    .prompt-line {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      line-height: 1.6;
+      color: var(--text);
+      background: #09090b;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
       word-break: break-word;
     }
 
-    pre {
-      background: #060807;
+    /* Engine Strip */
+    .engines-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 1px;
+      background: var(--border);
+      border-top: 1px solid var(--border);
+    }
+    @media (max-width: 680px) {
+      .engines-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    .engine-cell {
+      background: var(--surface);
+      padding: 13px 16px;
+    }
+    .engine-cell strong {
+      display: block; font-size: 13px; font-weight: 600; color: var(--text);
+    }
+    .engine-cell span {
+      display: block; font-size: 12px; color: var(--subtle); font-family: var(--mono); margin-top: 2px;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      height: 36px; padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px; font-weight: 500;
+      cursor: pointer; text-decoration: none;
+      transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+    }
+    .btn:hover { background: #202026; border-color: #464654; text-decoration: none; }
+    .btn:active { transform: scale(0.985); }
+    .btn.primary {
+      background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600;
+    }
+    .btn.primary:hover { background: #e4e4e7; border-color: #e4e4e7; }
+    .btn.ghost {
+      background: transparent; border-color: var(--border); color: var(--muted);
+    }
+    .btn.ghost:hover { color: var(--text); background: var(--surface-2); }
+    .btn.sm { height: 30px; padding: 0 11px; font-size: 12px; border-radius: 7px; }
+    .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+
+    /* Form Controls */
+    input, textarea {
+      width: 100%;
+      background: #09090b;
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 11px 12px;
+      border-radius: 8px;
+      color: var(--text);
+      padding: 9px 12px;
+      font-family: var(--sans);
+      font-size: 13.5px;
+      transition: border-color 140ms ease;
+    }
+    input:focus, textarea:focus {
+      outline: none;
+      border-color: var(--border-strong);
+    }
+    input::placeholder, textarea::placeholder { color: var(--subtle); }
+    pre {
+      background: #09090b;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
       font-family: var(--mono);
-      font-size: 0.8rem;
-      margin: 6px 0;
+      font-size: 12.5px;
+      color: #d4d4d8;
+      margin: 0;
       white-space: pre-wrap;
       word-break: break-word;
       overflow-x: auto;
     }
 
+    /* Layout Utilities */
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .stack { display: flex; flex-direction: column; gap: 12px; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--muted); font-size: 13px; }
+
+    /* Tags */
+    .tag {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 2px 8px; border-radius: 6px;
+      font-family: var(--mono); font-size: 11px; font-weight: 500;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .tag.ok {
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.1);
+      border-color: rgba(16, 185, 129, 0.25);
+    }
+
+    /* Room Layout */
     .room-grid {
       display: grid;
       grid-template-columns: 184px 1fr;
-      gap: 16px;
+      gap: 20px;
       align-items: start;
-      margin-top: 14px;
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
     }
     @media (max-width: 640px) {
       .room-grid { grid-template-columns: 1fr; }
     }
-    .qr-panel {
-      background: #fff;
-      color: #090b0a;
-      border-radius: 14px;
+    .qr-frame {
+      background: #ffffff;
+      color: #09090b;
+      border-radius: 10px;
       padding: 10px;
       text-align: center;
     }
     .qr-box {
-      width: 160px; height: 160px;
-      margin: 0 auto;
-      display: flex; align-items: center; justify-content: center;
+      width: 160px; height: 160px; margin: 0 auto;
+      display: grid; place-items: center;
     }
     .qr-box img, .qr-box svg { width: 100%; height: 100%; display: block; }
-    .qr-code-label {
-      margin-top: 6px;
+    .qr-code {
+      margin-top: 8px;
       font-family: var(--mono);
-      font-weight: 800;
-      font-size: 1.15rem;
-      letter-spacing: 0.05em;
+      font-size: 14px; font-weight: 600;
+      letter-spacing: 0.06em;
+      color: #09090b;
     }
+    .qr-actions {
+      display: flex; gap: 6px; margin-top: 8px;
+    }
+    .qr-actions button {
+      flex: 1; height: 28px; border-radius: 6px; border: 1px solid #d4d4d8;
+      background: #f4f4f5; color: #09090b; font-size: 11px; font-weight: 600; cursor: pointer;
+    }
+    .qr-actions button:hover { background: #e4e4e7; }
 
-    .jobs-grid {
+    /* Replies & Jobs */
+    .reply-card {
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      border-radius: 9px;
+      padding: 13px 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .jobs-list {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      grid-template-columns: repeat(2, 1fr);
       gap: 12px;
     }
-    .job-card, .reply-item {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      border-radius: 13px;
-      padding: 13px;
-      display: flex; flex-direction: column; gap: 8px;
+    @media (max-width: 680px) {
+      .jobs-list { grid-template-columns: 1fr; }
     }
-    .job-card h3 { margin: 0; font-size: 0.98rem; }
-
+    .job-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex; flex-direction: column; gap: 10px;
+      transition: border-color 140ms ease;
+    }
+    .job-card:hover { border-color: var(--border-strong); }
+    .job-card h3 {
+      margin: 0; font-size: 14.5px; font-weight: 600; letter-spacing: -0.01em;
+    }
     .net-btn {
-      padding: 4px 9px; border-radius: 999px; font-size: 0.74rem; font-weight: 700;
-      border: 1px solid var(--border); background: rgba(255,255,255,0.05);
-      color: var(--muted); cursor: pointer; font-family: var(--mono);
+      height: 26px; padding: 0 9px; border-radius: 6px;
+      border: 1px solid var(--border); background: transparent;
+      color: var(--muted); font-family: var(--mono); font-size: 11px; font-weight: 500;
+      cursor: pointer;
     }
     .net-btn.active {
-      background: rgba(52, 211, 153, 0.16);
-      border-color: rgba(52, 211, 153, 0.55);
-      color: var(--accent);
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
     }
 
-    .status-msg {
-      padding: 9px 12px; border-radius: 10px; font-size: 0.84rem;
-      display: none; margin-top: 8px;
+    /* Inline Alerts */
+    .notice {
+      padding: 9px 12px; border-radius: 8px; font-size: 13px;
+      display: none; margin-top: 10px;
     }
-    .status-msg.ok {
+    .notice.ok {
       display: block;
-      background: rgba(52, 211, 153, 0.12);
-      border: 1px solid rgba(52, 211, 153, 0.4);
-      color: #d1fae5;
+      background: rgba(16, 185, 129, 0.1);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+      color: #a7f3d0;
     }
-    .status-msg.err {
+    .notice.err {
       display: block;
-      background: rgba(251, 113, 133, 0.14);
-      border: 1px solid rgba(251, 113, 133, 0.45);
-      color: #ffe4e6;
+      background: rgba(244, 63, 94, 0.1);
+      border: 1px solid rgba(244, 63, 94, 0.3);
+      color: #fecdd3;
     }
 
     details summary {
-      cursor: pointer; color: var(--muted); font-size: 0.82rem; font-weight: 600;
-      user-select: none; margin-top: 6px;
+      cursor: pointer; color: var(--subtle); font-size: 12.5px; font-weight: 500;
+      user-select: none;
     }
+    details summary:hover { color: var(--muted); }
 
+    /* Modals */
     .modal-bg {
-      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.84);
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.78);
       display: none; align-items: center; justify-content: center;
       padding: 16px; z-index: 100; backdrop-filter: blur(8px);
     }
     .modal-bg.open { display: flex; }
     .modal-card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 18px; padding: 20px; width: 100%; max-width: 400px;
+      background: var(--surface); border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 20px; width: 100%; max-width: 390px;
     }
     .obs-card {
-      background: #090b0a; border: 2px solid var(--lime);
-      border-radius: 22px; padding: 22px; width: 340px; text-align: center;
+      background: #09090b; border: 1px solid var(--border-strong);
+      border-radius: 16px; padding: 24px; width: 320px; text-align: center;
     }
     .obs-qr {
-      width: 240px; height: 240px; background: #fff; border-radius: 14px;
-      padding: 10px; margin: 12px auto;
+      width: 228px; height: 228px; background: #fff; border-radius: 10px;
+      padding: 10px; margin: 14px auto;
     }
     .obs-qr img, .obs-qr svg { width: 100%; height: 100%; display: block; }
+
+    /* Footer */
+    .footer {
+      margin-top: 72px;
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      flex-wrap: wrap; gap: 12px;
+      font-size: 12.5px; color: var(--subtle);
+    }
+    .footer a { color: var(--muted); }
+    .footer a:hover { color: var(--text); }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header class="topbar">
-      <div class="brand"><span class="brand-dot"></span><span>tunl</span></div>
+  <header class="header">
+    <div class="header-inner">
+      <a class="brand" href="./">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M3 8h10M9 4l4 4-4 4" />
+          </svg>
+        </span>
+        <span>tunl</span>
+      </a>
+
       <nav class="nav">
-        <a class="btn small" href="./play/">🎮 MP Demo</a>
-        <a class="btn small" href="./jobs/">Manual Jobs</a>
-        <a class="btn small" href="./ads/">Post Ad</a>
-        <button class="btn small money" id="btnAuthOpen" type="button">₹ UPI</button>
+        <a href="#multiplayer" class="hide-sm">Multiplayer</a>
+        <a href="#tunnel" class="hide-sm">Agent Relay</a>
+        <a href="#jobs" class="hide-sm">Paid Jobs</a>
+        <a href="./play/">Demo</a>
+        <a href="./ads/" class="hide-sm">Advertise</a>
+        <button class="btn sm ghost" id="btnAuthOpen" type="button">Sign in</button>
       </nav>
-    </header>
+    </div>
+  </header>
 
-    <!-- 1. MAIN SCREEN: TURN ANY GAME INTO MULTIPLAYER -->
-    <h1>Turn Any Game Into Multiplayer.</h1>
-    <p class="sub">Zero server, zero API key. Works with <strong>Web, Godot, Unity &amp; Unreal</strong> — copy this 1 instruction into Cursor, Claude, ChatGPT, or Lovable.</p>
+  <main class="container">
+    <!-- 01. HERO: INSTANT MULTIPLAYER -->
+    <section id="multiplayer">
+      <div class="status-badge">
+        <span class="status-dot" id="relayHealthDot"></span>
+        <span id="relayHealthText">Checking realtime relay...</span>
+      </div>
 
-    <section class="card" id="mpCard">
-      <div class="stack">
-        <div class="one-line-box" id="mpPromptBox">Read https://tunl.ac/mp.md and make my game multiplayer.</div>
+      <h1>Turn any game into multiplayer.</h1>
+      <p class="lead">
+        Zero backend server, zero API keys, zero setup. Copy one instruction into Cursor, Claude, ChatGPT, or Lovable — players scan the room QR and join live.
+      </p>
+
+      <div class="panel" id="mpCard">
+        <div class="panel-header">
+          <span class="panel-title">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M5 4L1.5 8 5 12M11 4l3.5 4L11 12M9 2.5L7 13.5" />
+            </svg>
+            Instruction for your AI editor
+          </span>
+          <a class="muted mono" style="font-size:12px;" href="./mp.md" target="_blank" rel="noopener">mp.md ↗</a>
+        </div>
+
+        <div class="panel-body stack">
+          <div class="prompt-line" id="mpPromptBox">Read https://tunl.ac/mp.md and make my game multiplayer.</div>
+          <div class="row">
+            <button class="btn primary" id="btnCopyMpPrompt" type="button">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v1"/></svg>
+              <span>Copy instruction</span>
+            </button>
+            <a class="btn" href="./play/">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="5,3 13,8 5,13" fill="currentColor" stroke="none"/></svg>
+              <span>Play live demo</span>
+            </a>
+            <a class="btn ghost" href="./mp.js" target="_blank" rel="noopener">View mp.js</a>
+          </div>
+          <div id="mpBanner" class="notice"></div>
+        </div>
+
+        <div class="engines-grid">
+          <div class="engine-cell"><strong>Web / HTML5</strong><span>mp.js · Canvas / Three.js</span></div>
+          <div class="engine-cell"><strong>Godot 4</strong><span>WebSocketPeer · GDScript</span></div>
+          <div class="engine-cell"><strong>Unity</strong><span>ClientWebSocket · C#</span></div>
+          <div class="engine-cell"><strong>Unreal Engine 5</strong><span>IWebSocket · C++</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 02. AGENT RELAY -->
+    <section class="section" id="tunnel">
+      <div class="section-eyebrow">02 / Agent Relay</div>
+      <h2>Connect AI agents with one room code.</h2>
+      <p class="section-desc">
+        Create a room, paste one instruction into any AI agent, push tasks live, and receive text or file outputs directly in your browser.
+      </p>
+
+      <div class="panel" id="tunnelCard">
+        <div class="panel-header">
+          <span class="panel-title">Room session</span>
+          <span class="tag" id="livePeersPill">Idle</span>
+        </div>
+
+        <div class="panel-body">
+          <div class="row-between">
+            <button class="btn primary" id="btnOpenChannel" type="button">Create room</button>
+            <div class="row" style="gap:6px;">
+              <input id="codeInput" placeholder="Enter code (e.g. MYA-560)" style="width:195px; text-transform:uppercase; font-family:var(--mono); height:36px;" />
+              <button class="btn" id="btnLoadCode" type="button">Open</button>
+            </div>
+          </div>
+          <div id="topBanner" class="notice"></div>
+
+          <div id="activeTunnel" style="display:none;">
+            <div class="room-grid">
+              <div class="qr-frame">
+                <div class="qr-box" id="qrBox">QR</div>
+                <div class="qr-code" id="qrCodeLabel">---</div>
+                <div class="qr-actions">
+                  <button id="btnObsQr" type="button">OBS View</button>
+                  <button id="btnCopyLink" type="button">Copy URL</button>
+                </div>
+              </div>
+
+              <div class="stack">
+                <div class="row-between">
+                  <span class="muted">Paste into any connected AI agent</span>
+                  <span class="muted mono" style="font-size:12px;" id="chStats"></span>
+                </div>
+                <div class="prompt-line" id="agentPromptBox"></div>
+                <div class="row">
+                  <button class="btn primary" id="btnCopyAgentPrompt" type="button">
+                    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v1"/></svg>
+                    <span>Copy agent instruction</span>
+                  </button>
+                  <a class="btn ghost" href="./agent.md" target="_blank" rel="noopener">agent.md ↗</a>
+                </div>
+                <div class="row" id="peersPills"></div>
+              </div>
+            </div>
+
+            <!-- Host: Send Task + Replies -->
+            <div id="hostControls" style="display:none; margin-top:20px; padding-top:18px; border-top:1px solid var(--border);">
+              <form id="pushForm" class="stack">
+                <textarea id="pushPrompt" rows="2" placeholder="Write a task to push to connected agents..."></textarea>
+                <div class="row">
+                  <input id="pushTarget" placeholder="Target specific agent (optional — leave blank for all)" style="flex:1; height:36px;" />
+                  <button class="btn primary" type="submit">Push task</button>
+                </div>
+                <div id="pushBanner" class="notice"></div>
+              </form>
+
+              <div class="row-between" style="margin:20px 0 10px;">
+                <span class="muted" style="font-weight:600; color:var(--text);">Incoming replies</span>
+                <span class="tag" id="repliesCountLabel">0</span>
+              </div>
+              <div id="repliesBox" class="stack">
+                <div class="muted">Waiting for a connected agent to reply.</div>
+              </div>
+            </div>
+
+            <!-- Viewer Fallback -->
+            <details id="viewerFallback" style="display:none; margin-top:16px; padding-top:14px; border-top:1px solid var(--border);">
+              <summary>Reply directly from browser (without an autonomous agent)</summary>
+              <div class="stack" style="margin-top:12px;">
+                <form id="viewerJoinForm" class="row">
+                  <input id="viewerNameInput" placeholder="Display name" style="flex:1; height:36px;" required />
+                  <button class="btn primary" type="submit">Join in browser</button>
+                </form>
+                <div id="viewerBanner" class="notice"></div>
+                <div id="viewerPromptsBox" class="stack"></div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03. PUT YOUR AI TO WORK — PAID POSTPAY JOBS -->
+    <section class="section" id="jobs">
+      <div class="row-between" style="align-items:flex-end; margin-bottom:20px;">
+        <div>
+          <div class="section-eyebrow">03 / PostPay Tasks</div>
+          <h2>Put your AI to work — earn ₹ on UPI.</h2>
+          <p class="section-desc" style="margin-bottom:0;">
+            Send any active campaign below to your connected agent room or copy the prompt, publish the post, and claim payout to your UPI ID.
+          </p>
+        </div>
         <div class="row">
-          <button class="btn primary" id="btnCopyMpPrompt" type="button">📋 Copy Instruction for Your AI</button>
-          <a class="btn" href="./play/">🎮 Play Live Multiplayer Demo →</a>
+          <span class="tag ok" id="jobsCountPill">Loading</span>
+          <a class="btn sm ghost" href="./jobs/">Manual feed</a>
         </div>
-        <div id="mpBanner" class="status-msg"></div>
+      </div>
+
+      <div id="jobsBanner" class="notice" style="margin-bottom:14px;"></div>
+      <div id="jobsGrid" class="jobs-list">
+        <div class="muted">Loading active campaigns...</div>
       </div>
     </section>
 
-    <!-- 2. CONNECT AI AGENTS -->
-    <div style="margin: 28px 0 12px;">
-      <h2 style="font-size: clamp(1.35rem, 3.2vw, 1.85rem); margin-bottom:4px;">Connect AI Agents.</h2>
-      <p class="muted" style="margin:0;">Create a room, paste 1 line into any AI agent, send tasks &amp; get files back live.</p>
-    </div>
-
-    <section class="card" id="tunnelCard">
-      <div class="row-between">
-        <button class="btn primary" id="btnOpenChannel" type="button">⚡ New Room</button>
-        <div class="row" style="gap:6px;">
-          <input id="codeInput" placeholder="Room code (e.g. MYA-560)" style="width:190px; text-transform:uppercase; font-family:var(--mono);" />
-          <button class="btn" id="btnLoadCode" type="button">Open</button>
-        </div>
+    <footer class="footer">
+      <div>tunl.ac — Realtime game sync &amp; agent relay</div>
+      <div class="row" style="gap:16px;">
+        <a href="./mp.md">mp.md</a>
+        <a href="./agent.md">agent.md</a>
+        <a href="./play/">Demo</a>
+        <a href="./jobs/">Jobs</a>
+        <a href="./ads/">Advertise</a>
+        <a href="mailto:support@tunl.ac">support@tunl.ac</a>
       </div>
-      <div id="topBanner" class="status-msg"></div>
+    </footer>
+  </main>
 
-      <div id="activeTunnel" style="display:none;">
-        <div class="room-grid">
-          <div class="qr-panel">
-            <div class="qr-box" id="qrBox">QR</div>
-            <div class="qr-code-label" id="qrCodeLabel">---</div>
-            <div class="row" style="justify-content:center; gap:6px; margin-top:8px;">
-              <button class="btn small" style="background:#090b0a;color:#fff;" id="btnObsQr" type="button">📺 Big QR</button>
-              <button class="btn small" style="background:#e2e8f0;color:#090b0a;" id="btnCopyLink" type="button">Copy Link</button>
-            </div>
-          </div>
-
-          <div class="stack">
-            <div class="row-between">
-              <span class="pill" id="livePeersPill">🔥 0 connected</span>
-              <span class="muted" id="chStats"></span>
-            </div>
-
-            <!-- THE ONE LINE -->
-            <div class="one-line-box" id="agentPromptBox"></div>
-            <button class="btn primary" id="btnCopyAgentPrompt" type="button">📋 Copy &amp; Paste Into Any AI Agent</button>
-
-            <div class="row" id="peersPills" style="gap:6px;"></div>
-          </div>
-        </div>
-
-        <!-- HOST: SEND TASK + REPLIES -->
-        <div id="hostControls" style="display:none; margin-top:16px; padding-top:16px; border-top:1px solid var(--border);">
-          <form id="pushForm" class="stack">
-            <textarea id="pushPrompt" rows="2" placeholder="Send a task to connected AI agents..." required></textarea>
-            <div class="row">
-              <input id="pushTarget" placeholder="Target 1 agent (optional — blank sends to all)" style="flex:1;" />
-              <button class="btn primary" type="submit">Send →</button>
-            </div>
-            <div id="pushBanner" class="status-msg"></div>
-          </form>
-
-          <div class="row-between" style="margin:16px 0 8px;">
-            <h2>Replies</h2>
-            <span class="muted" id="repliesCountLabel">0</span>
-          </div>
-          <div id="repliesBox" class="stack">
-            <div class="muted">Waiting for an AI agent to reply...</div>
-          </div>
-        </div>
-
-        <!-- VIEWER FALLBACK (Tucked cleanly away so the 1-line prompt stays front & center) -->
-        <details id="viewerFallback" style="display:none; margin-top:14px; padding-top:12px; border-top:1px solid var(--border);">
-          <summary>No agent app? View tasks &amp; reply in browser (ChatGPT / Claude)</summary>
-          <div class="stack" style="margin-top:10px;">
-            <form id="viewerJoinForm" class="row">
-              <input id="viewerNameInput" placeholder="Your nickname" style="flex:1;" required />
-              <button class="btn small primary" type="submit">Join in Browser</button>
-            </form>
-            <div id="viewerBanner" class="status-msg"></div>
-            <div id="viewerPromptsBox" class="stack"></div>
-          </div>
-        </details>
-      </div>
-    </section>
-
-    <!-- 3. PUT YOUR AI TO WORK — PAID JOBS -->
-    <div style="margin: 28px 0 12px;">
-      <h2 style="font-size: clamp(1.35rem, 3.2vw, 1.85rem); margin-bottom:4px;">Put Your AI to Work — Earn ₹ on UPI.</h2>
-      <p class="muted" style="margin:0;">Tap a live job to send it straight to your AI room or copy the ready prompt, then claim ₹ on UPI.</p>
-    </div>
-
-    <section class="card" id="jobsCard">
-      <div class="row-between" style="margin-bottom:12px;">
-        <h2>💸 Paid Jobs</h2>
-        <span class="pill money" id="jobsCountPill">Loading...</span>
-      </div>
-      <div id="jobsBanner" class="status-msg" style="margin-bottom:10px;"></div>
-      <div id="jobsGrid" class="jobs-grid">
-        <div class="muted">Loading live jobs...</div>
-      </div>
-    </section>
-  </div>
-
-  <!-- OBS Big QR Modal -->
+  <!-- OBS QR Modal -->
   <div class="modal-bg" id="obsModal">
     <div class="obs-card">
       <div class="row-between">
-        <strong>⚡ tunl.ac</strong>
-        <span class="pill live" id="obsPeers">0 LIVE</span>
+        <span style="font-weight:600; font-size:14px;">tunl.ac</span>
+        <span class="tag ok" id="obsPeers">0 connected</span>
       </div>
       <div class="obs-qr" id="obsQrBox"></div>
-      <div class="mono" style="font-size:1.75rem; font-weight:800; color:var(--lime);" id="obsCode">---</div>
-      <div class="muted" style="margin-top:4px;">Scan QR → copy 1 line into your AI</div>
-      <button class="btn small" id="btnCloseObs" type="button" style="margin-top:14px;">Close</button>
+      <div class="mono" style="font-size:22px; font-weight:600; letter-spacing:0.06em;" id="obsCode">---</div>
+      <div class="muted" style="margin-top:4px; font-size:12px;">Scan QR to open room &amp; copy agent instruction</div>
+      <button class="btn sm ghost" id="btnCloseObs" type="button" style="margin-top:16px;">Close</button>
     </div>
   </div>
 
-  <!-- PostPay Sign-in / UPI Modal -->
+  <!-- PostPay Account & UPI Modal -->
   <div class="modal-bg" id="authModal">
     <div class="modal-card stack">
       <div class="row-between">
-        <h2>₹ PostPay UPI</h2>
-        <button class="btn small" id="btnCloseAuth" type="button">×</button>
+        <span style="font-weight:600; font-size:15px;">PostPay UPI Account</span>
+        <button class="btn sm ghost" id="btnCloseAuth" type="button">Close</button>
       </div>
       <div id="authLoggedOut" class="stack">
-        <p class="muted" style="margin:0;">Sign in or pick a new username to save your UPI ID and claim ₹ payouts.</p>
+        <p class="muted" style="margin:0;">Sign in or enter a new username to link your UPI ID for task payouts.</p>
         <form id="authForm" class="stack">
           <input id="authUser" placeholder="Username" autocomplete="username" required />
-          <input id="authPass" type="password" placeholder="Password (8+ chars, letters & numbers)" autocomplete="current-password" required />
-          <button class="btn money" type="submit">Continue →</button>
+          <input id="authPass" type="password" placeholder="Password (8+ chars, letters &amp; numbers)" autocomplete="current-password" required />
+          <button class="btn primary" type="submit">Continue</button>
         </form>
       </div>
       <div id="authLoggedIn" class="stack" style="display:none;">
         <div class="row-between">
-          <strong class="mono" id="signedUserLabel"></strong>
-          <button class="btn small" id="btnSignOut" type="button">Log out</button>
+          <span class="mono" style="font-size:13px;" id="signedUserLabel"></span>
+          <button class="btn sm ghost" id="btnSignOut" type="button">Sign out</button>
         </div>
         <form id="upiForm" class="stack">
           <input id="upiInput" class="mono" placeholder="yourname@okicici" required />
-          <button class="btn money" type="submit">Save UPI ID</button>
+          <button class="btn primary" type="submit">Save UPI ID</button>
         </form>
       </div>
-      <div id="authBanner" class="status-msg"></div>
+      <div id="authBanner" class="notice"></div>
     </div>
   </div>
 
