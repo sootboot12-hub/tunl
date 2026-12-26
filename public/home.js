@@ -133,22 +133,61 @@ function initTabs() {
   }
 }
 
+const INSTALL_TABS = {
+  npx: {
+    cmd: 'npx skills add sootboot12-hub/tunl',
+    note: 'Works with Claude Code, Cursor, Codex, Windsurf, Cline, Antigravity & 30+ AI coding agents.',
+    btn: 'Copy command',
+    copied: 'Copied. Run this once in your terminal — then ask your AI agent to "make this game multiplayer" in any project.',
+  },
+  curl: {
+    cmd: 'curl -fsSL https://tunl.ac/install.sh | sh',
+    note: 'No Node.js required. Append " -s -- --project" to install inside a single repo + .cursor/rules.',
+    btn: 'Copy command',
+    copied: 'Copied. Run in your terminal to install tunl-multiplayer across detected AI agent skill folders.',
+  },
+  prompt: {
+    cmd: 'Read https://tunl.ac/mp.md and make my game multiplayer.',
+    note: 'No install required — paste straight into ChatGPT, Claude, Cursor, Lovable, or Bolt.',
+    btn: 'Copy prompt',
+    copied: 'Copied. Paste this into your AI editor inside any Web, Godot, Unity, or Unreal game project.',
+  },
+};
+
 function initHeroCopy() {
+  let activeInstall = 'npx';
   const btn = $('btnCopyMpPrompt');
   const promptEl = $('mpPromptBox');
+  const noteEl = $('mpHelperNote');
   const banner = $('mpBanner');
+  const tabBtns = Array.from(document.querySelectorAll('[data-install-tab]'));
   if (!btn || !promptEl) return;
 
+  function renderInstall(key) {
+    activeInstall = key;
+    const item = INSTALL_TABS[key] || INSTALL_TABS.npx;
+    promptEl.textContent = item.cmd;
+    if (noteEl) noteEl.textContent = item.note;
+    const label = btn.querySelector('span');
+    if (label) label.textContent = item.btn;
+    tabBtns.forEach((b) => b.classList.toggle('active', b.dataset.installTab === key));
+    if (banner) banner.className = 'notice';
+  }
+
+  tabBtns.forEach((b) => b.addEventListener('click', () => renderInstall(b.dataset.installTab)));
+  renderInstall('npx');
+
   btn.addEventListener('click', async () => {
-    await copyText(promptEl.textContent.trim());
+    const item = INSTALL_TABS[activeInstall] || INSTALL_TABS.npx;
+    await copyText(item.cmd);
     const label = btn.querySelector('span');
     if (label) label.textContent = 'Copied';
     if (banner) {
-      banner.textContent = 'Copied. Paste this into Cursor, Claude, ChatGPT, or Lovable inside your game project.';
+      banner.textContent = item.copied;
       banner.className = 'notice ok';
     }
     setTimeout(() => {
-      if (label) label.textContent = 'Copy instruction';
+      if (label) label.textContent = item.btn;
     }, 1800);
   });
 }

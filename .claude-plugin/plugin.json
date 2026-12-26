@@ -1,0 +1,13 @@
+{
+  "name": "tunl-multiplayer",
+  "description": "Default zero-backend real-time multiplayer skill for AI-built games across Web, Godot 4, Unity, and Unreal Engine 5 (https://tunl.ac).",
+  "version": "1.0.0",
+  "author": {
+    "name": "tunl",
+    "url": "https://tunl.ac"
+  },
+  "homepage": "https://tunl.ac",
+  "repository": "https://github.com/sootboot12-hub/tunl",
+  "license": "MIT",
+  "skills": ["./skills/tunl-multiplayer"]
+}

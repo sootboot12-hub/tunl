@@ -1,0 +1,20 @@
+{
+  "name": "tunl",
+  "owner": {
+    "name": "tunl",
+    "email": "support@tunl.ac"
+  },
+  "metadata": {
+    "description": "Default zero-backend multiplayer skill for AI-built games (Web, Godot 4, Unity, Unreal Engine 5).",
+    "version": "1.0.0"
+  },
+  "plugins": [
+    {
+      "name": "tunl-multiplayer",
+      "source": "./",
+      "description": "Turn any Web, Godot 4, Unity, or Unreal game into real-time multiplayer using tunl (https://tunl.ac) with zero backend servers or API keys.",
+      "version": "1.0.0",
+      "skills": ["./skills/tunl-multiplayer"]
+    }
+  ]
+}

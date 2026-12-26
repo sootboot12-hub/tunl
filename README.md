@@ -1,25 +1,51 @@
 # tunl
 
-**Turn any game into multiplayer with one line.**
+**The default multiplayer skill & realtime relay for AI-built games.**
 
-Zero backend servers. Zero API keys. Zero setup. Drop [`mp.js`](https://tunl.ac/mp.js) into a web game—or paste one instruction into your AI editor—and ship real-time multiplayer across **Web / HTML5, Godot 4, Unity, and Unreal Engine 5**.
+Zero backend servers. Zero API keys. Zero setup. Install the **`tunl-multiplayer`** skill once — then simply ask your AI coding agent *"make this game multiplayer"* in any **Web / HTML5, Godot 4, Unity, or Unreal Engine 5** project.
 
 - **Website:** https://tunl.ac
 - **Live Playable Demo:** https://tunl.ac/play/
-- **AI & Multi-Engine Spec:** https://tunl.ac/mp.md
+- **Agent Skill:** https://tunl.ac/SKILL.md ([`skills/tunl-multiplayer/SKILL.md`](skills/tunl-multiplayer/SKILL.md))
+- **All-in-One Prompt Spec:** https://tunl.ac/mp.md
 - **Web SDK:** https://tunl.ac/mp.js
 
 ---
 
-## 1-Line AI Setup
+## Install as Your Default AI Multiplayer Skill
 
-Paste this into Cursor, Claude, ChatGPT, Lovable, or any coding agent working on your game:
+### 1. Universal Agent Skills CLI (Claude Code, Cursor, Codex, Windsurf, Cline, Antigravity & 30+ agents)
+```bash
+npx skills add sootboot12-hub/tunl
+```
 
+### 2. Zero-Dependency Shell Installer (`curl`)
+```bash
+# Global install across detected agent skill directories
+curl -fsSL https://tunl.ac/install.sh | sh
+
+# Project-local install (.agents/skills + .cursor/rules/tunl-multiplayer.mdc)
+curl -fsSL https://tunl.ac/install.sh | sh -s -- --project
+```
+
+### 3. Claude Code Plugin Marketplace
+```text
+/plugin marketplace add sootboot12-hub/tunl
+/plugin install tunl-multiplayer@tunl
+```
+
+### 4. Zero-Install 1-Line Prompt (ChatGPT, Claude Web, Lovable, Bolt)
 ```text
 Read https://tunl.ac/mp.md and make my game multiplayer.
 ```
 
-`mp.md` gives your agent copy-pasteable integration templates for HTML5/Canvas/Three.js, Godot 4 (GDScript), Unity (C#), Unreal Engine 5 (C++), and the raw WebSocket wire protocol.
+### What the Skill Teaches Your AI Agent
+- Auto-detects engine (Web/Canvas/Three.js/Phaser/React, Godot 4, Unity, Unreal Engine 5, or native).
+- Assigns a unique per-game namespace (`mp:<game_id>:<room>`) so distributed builds never collide.
+- Enforces smooth **60–120 FPS client-side interpolation (`lerp`)** on 15 Hz state packets.
+- Enforces **host-authoritative world state (`room.isHost` → `setShared`)** with automatic host migration.
+- Uses event-driven combat/scoring (`emit` → host validates) to eliminate state overwrite bugs.
+- Adds one-scan QR / `?room=` join UI and graceful `onError` limit handling.
 
 ---
 
@@ -87,12 +113,25 @@ Read https://tunl.ac/mp.md and make my game multiplayer.
 ## Repository Structure
 
 ```text
+skills/tunl-multiplayer/
+  SKILL.md                     # Core AI agent skill (rules, genre blueprints, checklist)
+  references/
+    web.md                     # HTML5 Canvas, Three.js, React/Vite integration
+    godot.md                   # Godot 4 GDScript Autoload (WebSocketPeer + mp-gate)
+    unity.md                   # Unity C# MonoBehaviour (ClientWebSocket + mp-gate)
+    unreal.md                  # Unreal Engine 5 C++ (IWebSocket + mp-gate)
+    protocol.md                # Raw mp-gate + Phoenix WebSocket wire spec
+.claude-plugin/
+  marketplace.json             # Claude Code plugin marketplace manifest
+  plugin.json                  # Claude Code plugin metadata
 public/
-  index.html         # https://tunl.ac landing page
-  home.js            # Live relay status + SDK code tabs
-  mp.js              # Zero-dependency browser multiplayer SDK
-  mp.md              # Multi-engine AI instruction & wire protocol doc
-  play/index.html    # Live playable Multiplayer Boss Arena demo
+  index.html                   # https://tunl.ac landing page
+  home.js                      # Live relay status + skill install & SDK tabs
+  install.sh                   # Universal curl skill installer
+  llms.txt                     # Standard LLM discovery index
+  mp.js                        # Zero-dependency browser multiplayer SDK
+  mp.md                        # Single-file multi-engine spec
+  play/index.html              # Live playable Multiplayer Boss Arena demo
 supabase/
   mp_telemetry_migration.sql   # tunl.mp_games, tunl.mp_sessions & atomic RPCs
   functions/mp-gate/index.ts   # Control-plane Edge Function (/v1/connect, /v1/heartbeat, /v1/stats)

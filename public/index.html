@@ -378,7 +378,7 @@
       <nav class="nav">
         <a href="#sdk" class="hide-sm">SDK</a>
         <a href="#architecture" class="hide-sm">Architecture</a>
-        <a href="./mp.md">Docs</a>
+        <a href="./SKILL.md">SKILL.md</a>
         <a href="./play/">Live Demo</a>
         <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
       </nav>
@@ -395,32 +395,33 @@
 
       <h1>Turn any game into multiplayer.</h1>
       <p class="lead">
-        Zero backend servers, zero API keys, zero setup. Paste one line into Cursor, Claude, ChatGPT, or Lovable — or drop in <span class="mono" style="color:var(--text);">mp.js</span> — and players join live via room code or QR.
+        The default multiplayer skill for AI game dev. Install once across Claude Code, Cursor, Codex, or Antigravity — then tell your agent <span class="mono" style="color:var(--text);">"make this game multiplayer"</span> in any project.
       </p>
 
       <div class="panel">
         <div class="panel-header">
-          <span class="panel-title">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6">
-              <path d="M5 4L1.5 8 5 12M11 4l3.5 4L11 12M9 2.5L7 13.5" />
-            </svg>
-            Instruction for your AI editor
-          </span>
-          <a class="muted mono" style="font-size:12px;" href="./mp.md" target="_blank" rel="noopener">mp.md ↗</a>
+          <div class="tabs" role="tablist" aria-label="Install methods">
+            <button class="tab-btn active" type="button" data-install-tab="npx">Install Skill</button>
+            <button class="tab-btn" type="button" data-install-tab="curl">curl</button>
+            <button class="tab-btn" type="button" data-install-tab="prompt">1-Line Prompt</button>
+          </div>
+          <a class="muted mono" style="font-size:12px;" href="./SKILL.md" target="_blank" rel="noopener">SKILL.md ↗</a>
         </div>
 
         <div class="panel-body stack">
-          <div class="prompt-line" id="mpPromptBox">Read https://tunl.ac/mp.md and make my game multiplayer.</div>
+          <div class="prompt-line" id="mpPromptBox">npx skills add sootboot12-hub/tunl</div>
+          <div class="muted" id="mpHelperNote" style="font-size:12.5px;">Works with Claude Code, Cursor, Codex, Windsurf, Cline, Antigravity &amp; 30+ AI coding agents.</div>
           <div class="row">
             <button class="btn primary" id="btnCopyMpPrompt" type="button">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v1"/></svg>
-              <span>Copy instruction</span>
+              <span>Copy command</span>
             </button>
             <a class="btn" href="./play/">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="5,3 13,8 5,13" fill="currentColor" stroke="none"/></svg>
               <span>Play live demo</span>
             </a>
-            <a class="btn ghost" href="./mp.js" target="_blank" rel="noopener">View mp.js</a>
+            <a class="btn ghost" href="./mp.md" target="_blank" rel="noopener">mp.md</a>
+            <a class="btn ghost" href="./mp.js" target="_blank" rel="noopener">mp.js</a>
           </div>
           <div id="mpBanner" class="notice"></div>
         </div>
@@ -520,10 +521,12 @@
     </section>
 
     <footer class="footer">
-      <div>tunl.ac — Instant multiplayer infrastructure for games</div>
+      <div>tunl.ac — Default multiplayer skill &amp; relay for games</div>
       <div class="row" style="gap:16px;">
+        <a href="./SKILL.md">SKILL.md</a>
         <a href="./mp.md">mp.md</a>
         <a href="./mp.js">mp.js</a>
+        <a href="./llms.txt">llms.txt</a>
         <a href="./play/">Live Demo</a>
         <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
         <a href="mailto:support@tunl.ac">support@tunl.ac</a>

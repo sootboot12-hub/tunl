@@ -317,7 +317,7 @@ Socket->Connect();
 
 // Throttle state broadcasts to ~15 Hz (every 0.066s) and send phoenix heartbeat every 25s:
 // {"topic":"phoenix","event":"heartbeat","payload":{},"ref":"2"}
-// {"topic":"realtime:mp:MP-LIVE","event":"broadcast","payload":{"type":"broadcast","event":"__state","payload":{"id":"p_123","name":"UE5","state":{"x":100,"y":200,"z":50}}},"ref":"3"}
+// {"topic":"realtime:mp:my-ue-game:MP-LIVE","event":"broadcast","payload":{"type":"broadcast","event":"__state","payload":{"id":"p_123","name":"UE5","state":{"x":100,"y":200,"z":50}}},"ref":"3"}
 ```
 
 ---
@@ -332,12 +332,12 @@ Socket->Connect();
 - **Direct WebSocket URL:**
   `wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0`
 - **Topic:** `realtime:mp:<GAME_ID>:<ROOM_CODE>` (e.g. `realtime:mp:my-game:XQC-42`)
-- **Join:** `{"topic":"realtime:mp:<CODE>","event":"phx_join","payload":{"config":{"broadcast":{"self":false},"presence":{"key":"<MY_ID>"}}},"ref":"1"}`
+- **Join:** `{"topic":"realtime:mp:<GAME_ID>:<ROOM_CODE>","event":"phx_join","payload":{"config":{"broadcast":{"self":false},"presence":{"key":"<MY_ID>"}}},"ref":"1"}`
 - **Heartbeat (every 25s):** `{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"2"}`
 - **Broadcast Player State (~15 Hz max):**
-  `{"topic":"realtime:mp:<CODE>","event":"broadcast","payload":{"type":"broadcast","event":"__state","payload":{"id":"<MY_ID>","name":"<NAME>","state":{"x":100,"y":200}}},"ref":"3"}`
+  `{"topic":"realtime:mp:<GAME_ID>:<ROOM_CODE>","event":"broadcast","payload":{"type":"broadcast","event":"__state","payload":{"id":"<MY_ID>","name":"<NAME>","state":{"x":100,"y":200}}},"ref":"3"}`
 - **Broadcast Custom Event:**
-  `{"topic":"realtime:mp:<CODE>","event":"broadcast","payload":{"type":"broadcast","event":"shoot","payload":{"__from":"<MY_ID>","__fromName":"<NAME>","data":{"vx":400}}},"ref":"4"}`
+  `{"topic":"realtime:mp:<GAME_ID>:<ROOM_CODE>","event":"broadcast","payload":{"type":"broadcast","event":"shoot","payload":{"__from":"<MY_ID>","__fromName":"<NAME>","data":{"vx":400}}},"ref":"4"}`
 
 ### Best Practices (All Engines)
 1. **Throttle state sends to 10–15 Hz** and skip unchanged packets; lerp remote players smoothly every frame.

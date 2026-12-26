@@ -1,0 +1,22 @@
+# tunl — Default Multiplayer Skill & Realtime Relay for Games
+
+> Zero-backend, zero-API-key real-time multiplayer infrastructure for Web (HTML5 Canvas, Three.js, Phaser, React, Vite), Godot 4, Unity, and Unreal Engine 5 games.
+
+## Install as an AI Agent Skill (Recommended)
+- `npx skills add sootboot12-hub/tunl`
+- `curl -fsSL https://tunl.ac/install.sh | sh`
+- Claude Code plugin marketplace: `/plugin marketplace add sootboot12-hub/tunl`
+
+## Canonical Docs for AI Agents
+- [SKILL.md](https://tunl.ac/SKILL.md): Complete agent skill with engine routing, interpolation rules, host-authoritative state patterns, genre blueprints, and verification checklist.
+- [mp.md](https://tunl.ac/mp.md): Single-file all-in-one multi-engine quickstart (Web, Godot 4, Unity, Unreal Engine 5, raw wire protocol).
+- [mp.js](https://tunl.ac/mp.js): Zero-dependency browser SDK (`tunlMP.join(...)`).
+- [Web Reference](https://tunl.ac/skills/tunl-multiplayer/references/web.md)
+- [Godot 4 Reference](https://tunl.ac/skills/tunl-multiplayer/references/godot.md)
+- [Unity C# Reference](https://tunl.ac/skills/tunl-multiplayer/references/unity.md)
+- [Unreal C++ Reference](https://tunl.ac/skills/tunl-multiplayer/references/unreal.md)
+- [Wire Protocol Reference](https://tunl.ac/skills/tunl-multiplayer/references/protocol.md)
+
+## Live Demo & Source
+- Live Playable Demo: https://tunl.ac/play/
+- GitHub Repository: https://github.com/sootboot12-hub/tunl
