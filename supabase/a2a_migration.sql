@@ -58,6 +58,10 @@ create index if not exists idx_tunl_a2a_envelopes_parent
   on tunl.a2a_envelopes (parent_id);
 
 -- 4. Lock down tables via RLS (a2a-relay & postpay-push-job Edge Functions use service_role)
+grant usage on schema tunl to service_role;
+grant all on table tunl.a2a_channels, tunl.a2a_peers, tunl.a2a_envelopes to service_role;
+grant select on table tunl.a2a_channels to authenticated;
+
 alter table tunl.a2a_channels enable row level security;
 alter table tunl.a2a_peers enable row level security;
 alter table tunl.a2a_envelopes enable row level security;
