@@ -1,0 +1,14 @@
+name = "tunl-relay-proxy"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+# Attach ONLY the realtime WebSocket and mp-gate control-plane routes on tunl.ac.
+# Static files (/, /mp.js, /mp.md, /play/, /SKILL.md, etc.) stay on GitHub Pages.
+routes = [
+  { pattern = "tunl.ac/ws*", zone_name = "tunl.ac" },
+  { pattern = "tunl.ac/mp/*", zone_name = "tunl.ac" },
+]
+
+[vars]
+SUPABASE_HOST = "pqrrgnvjocofeazswerw.supabase.co"
+SUPABASE_ANON_KEY = "sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i"
