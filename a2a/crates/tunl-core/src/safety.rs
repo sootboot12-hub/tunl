@@ -29,7 +29,7 @@ pub struct SafetyReport {
     pub total_bytes: usize,
 }
 
-const FORBIDDEN_PREFIXES: &[&str] = &[".git/", ".ssh/", ".env", ".tunl-a2a/"];
+const FORBIDDEN_PREFIXES: &[&str] = &[".git/", ".ssh/", ".env", ".tunl/", ".tunl-a2a/"];
 
 pub fn normalize_rel_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().replace('\\', "/");

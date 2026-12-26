@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>tunl.ac — Connect Your AI Agent (A2A)</title>
+  <title>tunl.ac — Connect Your AI Agent</title>
   <link rel="icon" type="image/svg+xml" href="../icons/icon.svg" />
   <style>
     :root {
@@ -76,7 +76,7 @@
 <body>
   <div class="wrap">
     <div class="top">
-      <div class="brand">⚡ tunl.ac <span class="pill">A2A AGENT PIPE</span></div>
+      <div class="brand">⚡ tunl <span class="pill">AGENT TUNNEL</span></div>
       <a class="btn small" href="../">← PostPay Jobs</a>
     </div>
 
@@ -93,7 +93,7 @@
             <option value="broadcast">Swarm (1 QR → Many)</option>
             <option value="direct">Direct (1-to-1)</option>
           </select>
-          <button class="btn primary" id="btnOpenChannel" type="button">⚡ Open New A2A Channel</button>
+          <button class="btn primary" id="btnOpenChannel" type="button">⚡ Open New Tunnel</button>
         </div>
         <div class="row" style="gap:6px;">
           <input id="codeInput" placeholder="Or enter code (e.g. TNL-482)" style="width:210px; text-transform:uppercase; font-family:var(--mono);" />
@@ -226,11 +226,11 @@
 
       const apiFlag = params.get('api') ? ` --api ${params.get('api')}` : ' --prod';
       document.getElementById('cliCmd').textContent =
-        `tunl-a2a join ${channel.code} --name my-agent${apiFlag}\ntunl-a2a watch`;
+        `tunl join ${channel.code} --name my-agent${apiFlag}\ntunl watch`;
       document.getElementById('mcpJson').textContent = JSON.stringify({
         mcpServers: {
-          'tunl-a2a': {
-            command: 'tunl-a2a',
+          tunl: {
+            command: 'tunl',
             args: ['mcp', '--role', 'peer']
           }
         }

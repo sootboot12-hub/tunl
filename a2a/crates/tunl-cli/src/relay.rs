@@ -145,7 +145,7 @@ pub fn run_relay(
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let store = Arc::new(Mutex::new(init));
-    eprintln!("tunl-a2a relay listening on {base_public}");
+    eprintln!("tunl relay listening on {base_public}");
 
     for mut req in server.incoming_requests() {
         let method = req.method().clone();

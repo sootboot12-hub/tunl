@@ -29,7 +29,7 @@ pub struct PeerState {
 }
 
 pub fn state_dir(base: &Path) -> PathBuf {
-    base.join(".tunl-a2a")
+    base.join(".tunl")
 }
 
 pub fn save_host(base: &Path, st: &HostState) -> Result<(), String> {
@@ -43,7 +43,7 @@ pub fn load_host(base: &Path) -> Result<HostState, String> {
     let path = state_dir(base).join("host.json");
     let raw = fs::read_to_string(&path).map_err(|_| {
         format!(
-            "No host channel state at {}. Run `tunl-a2a open` first.",
+            "No host channel state at {}. Run `tunl open` first.",
             path.display()
         )
     })?;
@@ -61,7 +61,7 @@ pub fn load_peer(base: &Path) -> Result<PeerState, String> {
     let path = state_dir(base).join("peer.json");
     let raw = fs::read_to_string(&path).map_err(|_| {
         format!(
-            "No paired channel state at {}. Run `tunl-a2a join <CODE>` first.",
+            "No paired channel state at {}. Run `tunl join <CODE>` first.",
             path.display()
         )
     })?;

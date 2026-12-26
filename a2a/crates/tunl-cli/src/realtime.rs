@@ -32,7 +32,7 @@ fn handle_envelopes(
     exec: Option<&str>,
 ) -> Result<usize, String> {
     for env in envelopes {
-        let inbox_dir = dir.join(".tunl-a2a").join("inbox").join(&env.id);
+        let inbox_dir = dir.join(".tunl").join("inbox").join(&env.id);
         fs::create_dir_all(&inbox_dir).map_err(|e| e.to_string())?;
         let prompt_file = inbox_dir.join("PROMPT.md");
         fs::write(&prompt_file, &env.prompt).map_err(|e| e.to_string())?;

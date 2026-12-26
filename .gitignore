@@ -2,6 +2,8 @@ node_modules/
 .env
 *.log
 a2a/target/
+.tunl/
+.tunl-relay.json
 .tunl-a2a/
 .tunl-a2a-relay.json
 

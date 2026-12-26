@@ -18,13 +18,13 @@ use tunl_core::*;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "tunl-a2a",
+    name = "tunl",
     version,
     about = "Minimal agent-to-agent prompt & file push relay (CLI + MCP, zero VPN)."
 )]
 struct Cli {
     /// Relay API URL (defaults to local relay; pass --prod for tunl.ac Supabase)
-    #[arg(long, env = "TUNL_A2A_URL", default_value = DEFAULT_API_URL, global = true)]
+    #[arg(long, env = "TUNL_API_URL", default_value = DEFAULT_API_URL, global = true)]
     api: String,
 
     /// Use production tunl.ac Supabase Edge Function relay
@@ -72,7 +72,7 @@ enum Commands {
         dir: PathBuf,
     },
 
-    /// [Peer] Fetch prompts pushed from remote into .tunl-a2a/inbox/
+    /// [Peer] Fetch prompts pushed from remote into .tunl/inbox/
     Inbox {
         #[arg(long, default_value_t = false)]
         all: bool,
@@ -145,7 +145,7 @@ enum Commands {
         public_url: Option<String>,
         #[arg(long)]
         web_dir: Option<PathBuf>,
-        #[arg(long, default_value = ".tunl-a2a-relay.json")]
+        #[arg(long, default_value = ".tunl-relay.json")]
         state_file: PathBuf,
     },
 }
@@ -191,14 +191,14 @@ fn run(cli: Cli) -> Result<(), String> {
                 },
             )?;
             println!("==========================================");
-            println!("  A2A CHANNEL LIVE: {}", resp.join_code);
+            println!("  TUNL CHANNEL LIVE: {}", resp.join_code);
             println!("==========================================");
             if let Ok(qr_art) = render_terminal_qr(&resp.join_url) {
                 println!("{qr_art}");
             }
             println!("  Join URL  : {}", resp.join_url);
-            println!("  Join CLI  : tunl-a2a join {}", resp.join_code);
-            println!("  Host MCP  : tunl-a2a mcp --role host --dir {}", dir.display());
+            println!("  Join CLI  : tunl join {} --prod", resp.join_code);
+            println!("  Host MCP  : tunl mcp --role host --dir {}", dir.display());
             println!("==========================================");
             Ok(())
         }
@@ -234,8 +234,8 @@ fn run(cli: Cli) -> Result<(), String> {
                 "Paired as '{}' to channel {} ({}).",
                 resp.peer.name, code_up, resp.channel.name
             );
-            println!("  Listen live : tunl-a2a watch --dir {}", dir.display());
-            println!("  Peer MCP    : tunl-a2a mcp --role peer --dir {}", dir.display());
+            println!("  Listen live : tunl watch --dir {}", dir.display());
+            println!("  Peer MCP    : tunl mcp --role peer --dir {}", dir.display());
             Ok(())
         }
 
@@ -281,7 +281,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 return Ok(());
             }
             for env in resp.envelopes {
-                let inbox_dir = dir.join(".tunl-a2a").join("inbox").join(&env.id);
+                let inbox_dir = dir.join(".tunl").join("inbox").join(&env.id);
                 let saved = if env.files.is_empty() {
                     Vec::new()
                 } else {

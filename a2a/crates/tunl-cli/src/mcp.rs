@@ -82,7 +82,7 @@ fn peer_tools() -> Value {
     json!([
         {
             "name": "a2a_inbox",
-            "description": "Fetch prompts pushed by the paired remote host to this local agent. Any attached files are written safely inside .tunl-a2a/inbox/<envelope_id>/.",
+            "description": "Fetch prompts pushed by the paired remote host to this local agent. Any attached files are written safely inside .tunl/inbox/<envelope_id>/.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -287,7 +287,7 @@ fn call_peer(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                         if !env.files.is_empty() {
                             let inbox_dir = cfg
                                 .work_dir
-                                .join(".tunl-a2a")
+                                .join(".tunl")
                                 .join("inbox")
                                 .join(&env.id);
                             if let Ok(w) = write_files_safely(&inbox_dir, &env.files, &[]) {
@@ -377,7 +377,7 @@ pub fn run_mcp_stdio(cfg: McpConfig) -> Result<(), String> {
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": {} },
                     "serverInfo": {
-                        "name": match cfg.role { McpRole::Host => "tunl-a2a-host", McpRole::Peer => "tunl-a2a-peer" },
+                        "name": match cfg.role { McpRole::Host => "tunl-host", McpRole::Peer => "tunl-peer" },
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }
