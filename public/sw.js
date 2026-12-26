@@ -37,8 +37,14 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   // Never intercept cross-origin requests (Supabase, fonts, CDNs)
   if (url.origin !== self.location.origin) return;
-  // Never cache dynamic backend config or API responses
-  if (url.pathname.startsWith('/api/') || url.pathname.endsWith('/config.json')) return;
+  // Never cache dynamic backend config, relay endpoints, or API responses
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/mp/') ||
+    url.pathname === '/ws' ||
+    url.pathname.startsWith('/ws/') ||
+    url.pathname.endsWith('/config.json')
+  ) return;
 
   // Cache-first for static app icons
   if (url.pathname.includes('/icons/')) {

@@ -20,10 +20,8 @@ using UnityEngine.Networking;
 
 public class TunlMP : MonoBehaviour
 {
-    private const string GateUrl = "https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate";
-    private const string AnonKey = "sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i";
-    private const string DefaultWsUrl =
-        "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0";
+    private const string GateUrl = "https://tunl.ac/mp";
+    private const string DefaultWsUrl = "wss://tunl.ac/ws";
 
     public string gameId = "my-unity-game";
     public string roomCode = "MP-LIVE";
@@ -133,7 +131,6 @@ public class TunlMP : MonoBehaviour
         using var req = new UnityWebRequest(GateUrl + path, "POST");
         req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(body));
         req.downloadHandler = new DownloadHandlerBuffer();
-        req.SetRequestHeader("apikey", AnonKey);
         req.SetRequestHeader("Content-Type", "application/json");
         yield return req.SendWebRequest();
 

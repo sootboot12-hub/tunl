@@ -25,6 +25,8 @@ const HOP_BY_HOP_OR_LEAKY_RESPONSE_HEADERS = [
   'x-kong-upstream-latency',
   'x-kong-proxy-latency',
   'x-sb-edge-region',
+  'x-deno-execution-id',
+  'endpoint-load-metrics',
 ];
 
 function getConfig(env) {

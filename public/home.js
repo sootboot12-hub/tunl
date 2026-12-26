@@ -1,6 +1,4 @@
-const SUPABASE_URL = 'https://pqrrgnvjocofeazswerw.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
-const MP_GATE_URL = `${SUPABASE_URL}/functions/v1/mp-gate`;
+const MP_GATE_URL = 'https://tunl.ac/mp';
 
 const $ = (id) => document.getElementById(id);
 
@@ -32,10 +30,7 @@ var ws := WebSocketPeer.new()
 var topic := "realtime:mp:my-game:ROOM1"
 
 func _ready():
-  ws.connect_to_url(
-    "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket"
-    + "?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0"
-  )
+  ws.connect_to_url("wss://tunl.ac/ws")
 
 func send_state(pos: Vector2):
   ws.send_text(JSON.stringify({
@@ -47,18 +42,13 @@ func send_state(pos: Vector2):
   unity: `// Unity C# — built-in ClientWebSocket (full MonoBehaviour at https://tunl.ac/mp.md)
 using System.Net.WebSockets;
 
-var uri = new Uri(
-  "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket" +
-  "?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0"
-);
-await ws.ConnectAsync(uri, CancellationToken.None);
+await ws.ConnectAsync(new Uri("wss://tunl.ac/ws"), CancellationToken.None);
 await SendJson("{\\"topic\\":\\"realtime:mp:my-game:ROOM1\\",\\"event\\":\\"phx_join\\"," +
   "\\"payload\\":{\\"config\\":{\\"broadcast\\":{\\"self\\":false}}},\\"ref\\":\\"1\\"}");`,
 
   unreal: `// Unreal Engine 5 C++ — FWebSocketsModule (full class at https://tunl.ac/mp.md)
 TSharedPtr<IWebSocket> Socket = FWebSocketsModule::Get().CreateWebSocket(
-  TEXT("wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket"
-       "?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0")
+  TEXT("wss://tunl.ac/ws")
 );
 Socket->OnConnected().AddLambda([Socket]() {
   Socket->Send(TEXT("{\\"topic\\":\\"realtime:mp:my-game:ROOM1\\",\\"event\\":\\"phx_join\\","
@@ -88,7 +78,6 @@ async function checkRelayStatus() {
   const t0 = performance.now();
   try {
     const res = await fetch(`${MP_GATE_URL}/v1/stats`, {
-      headers: { apikey: SUPABASE_ANON_KEY },
       cache: 'no-store',
     });
     const ms = Math.round(performance.now() - t0);

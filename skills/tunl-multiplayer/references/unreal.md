@@ -22,10 +22,8 @@ PublicDependencyModuleNames.AddRange(new string[] {
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
-static const FString GateUrl = TEXT("https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate/v1/connect");
-static const FString AnonKey = TEXT("sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i");
-static const FString DefaultWsUrl =
-    TEXT("wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0");
+static const FString GateUrl = TEXT("https://tunl.ac/mp/v1/connect");
+static const FString DefaultWsUrl = TEXT("wss://tunl.ac/ws");
 
 void UTunlMPSubsystem::JoinRoom(const FString& GameId, const FString& RoomCode)
 {
@@ -40,7 +38,6 @@ void UTunlMPSubsystem::JoinRoom(const FString& GameId, const FString& RoomCode)
     TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
     Req->SetURL(GateUrl);
     Req->SetVerb(TEXT("POST"));
-    Req->SetHeader(TEXT("apikey"), AnonKey);
     Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
     Req->SetContentAsString(FString::Printf(
         TEXT("{\"game_id\":\"%s\",\"room_code\":\"%s\",\"player_id\":\"%s\",\"engine\":\"unreal\"}"),
@@ -94,6 +91,6 @@ void UTunlMPSubsystem::ConnectSocket()
 
 ## Timers & Interpolation
 - Send `{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"2"}` every **25s**.
-- Send `POST .../mp-gate/v1/heartbeat` every **45s** to keep live CCU fresh.
+- Send `POST https://tunl.ac/mp/v1/heartbeat` every **45s** to keep live CCU fresh.
 - Throttle `__state` broadcasts to **15 Hz** (`0.066s`).
 - Smooth remote actors in `Tick(DeltaTime)` using `FMath::VInterpTo(CurrentLoc, TargetLoc, DeltaTime, 14.0f)`.

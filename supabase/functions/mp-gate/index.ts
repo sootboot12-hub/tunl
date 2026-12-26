@@ -11,7 +11,7 @@ const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 };
 
-const DEFAULT_PUBLIC_ANON = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
+const DEFAULT_PUBLIC_WS_URL = 'wss://tunl.ac/ws';
 const ACTIVE_WINDOW_MS = 90_000;
 
 function jsonResp(body: unknown, status = 200): Response {
@@ -50,11 +50,7 @@ function cleanRoom(raw: unknown): string {
 function resolveRelayWsUrl(): string {
   const custom = (Deno.env.get('TUNL_MP_WS_URL') ?? '').trim();
   if (custom) return custom;
-  const sbUrl = (Deno.env.get('SUPABASE_URL') ?? 'https://pqrrgnvjocofeazswerw.supabase.co')
-    .replace(/^https?:\/\//, '')
-    .replace(/\/+$/, '');
-  const pubKey = (Deno.env.get('TUNL_PUBLIC_ANON_KEY') ?? DEFAULT_PUBLIC_ANON).trim();
-  return `wss://${sbUrl}/realtime/v1/websocket?apikey=${encodeURIComponent(pubKey)}&vsn=1.0.0`;
+  return DEFAULT_PUBLIC_WS_URL;
 }
 
 Deno.serve(async (req: Request) => {

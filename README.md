@@ -135,6 +135,9 @@ public/
 supabase/
   mp_telemetry_migration.sql   # tunl.mp_games, tunl.mp_sessions & atomic RPCs
   functions/mp-gate/index.ts   # Control-plane Edge Function (/v1/connect, /v1/heartbeat, /v1/stats)
+worker/
+  src/index.js                 # Cloudflare Worker masking wss://tunl.ac/ws & https://tunl.ac/mp/*
+  wrangler.toml                # Route bindings for tunl.ac/ws* and tunl.ac/mp/*
 ```
 
 ---
@@ -143,7 +146,8 @@ supabase/
 
 1. Apply [`supabase/mp_telemetry_migration.sql`](supabase/mp_telemetry_migration.sql) to your Supabase project (creates isolated tables and RPCs inside the `tunl` schema).
 2. Deploy [`supabase/functions/mp-gate/index.ts`](supabase/functions/mp-gate/index.ts) as a Supabase Edge Function (`verify_jwt = false`). Optionally set `TUNL_MP_WS_URL` to route clients to your own WebSocket relay.
-3. Run locally:
+3. Deploy the Cloudflare Worker proxy in [`worker/`](worker/README.md) (`cd worker && npx wrangler deploy`) to mask `wss://tunl.ac/ws` and `https://tunl.ac/mp/*` behind your domain.
+4. Run locally:
    ```bash
    npm install
    npm start

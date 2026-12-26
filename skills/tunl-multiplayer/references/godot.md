@@ -10,9 +10,8 @@ Uses Godot 4's built-in `WebSocketPeer` and `HTTPRequest` — zero addons or GDE
 ```gdscript
 extends Node
 
-const GATE_URL := "https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate"
-const ANON_KEY := "sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i"
-const DEFAULT_WS_URL := "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0"
+const GATE_URL := "https://tunl.ac/mp"
+const DEFAULT_WS_URL := "wss://tunl.ac/ws"
 
 signal connected(info: Dictionary)
 signal players_updated(players: Dictionary)
@@ -171,7 +170,7 @@ func _recompute_host() -> void:
 	is_host = list.size() == 0 or str(list[0].get("id", "")) == my_id
 
 func _call_gate(path: String) -> void:
-	var headers := PackedStringArray(["apikey: " + ANON_KEY, "Content-Type: application/json"])
+	var headers := PackedStringArray(["Content-Type: application/json"])
 	var body := JSON.stringify({ "game_id": game_id, "room_code": room_code, "player_id": my_id, "engine": "godot" })
 	_http.request(GATE_URL + path, headers, HTTPClient.METHOD_POST, body)
 

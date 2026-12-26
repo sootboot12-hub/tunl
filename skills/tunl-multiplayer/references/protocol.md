@@ -6,8 +6,7 @@ Use this protocol for Pygame, Bevy (Rust), Love2D, Raylib, Go, Swift, Kotlin, or
 
 ### Connect & Bootstrap
 ```http
-POST https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate/v1/connect
-apikey: sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i
+POST https://tunl.ac/mp/v1/connect
 Content-Type: application/json
 
 {"game_id":"your-game-slug","room_code":"MP-LIVE","player_id":"p_123456","engine":"custom"}
@@ -20,7 +19,7 @@ Response (`200 OK`):
   "game_id": "your-game-slug",
   "room_code": "MP-LIVE",
   "topic": "realtime:mp:your-game-slug:MP-LIVE",
-  "ws_url": "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0",
+  "ws_url": "wss://tunl.ac/ws",
   "active_ccu": 1,
   "max_ccu": 20,
   "plan": "free"
@@ -30,8 +29,7 @@ Response (`429 Too Many Requests`): `{ "allowed": false, "error": "Game '...' re
 
 ### Heartbeat (every 45s while connected)
 ```http
-POST https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate/v1/heartbeat
-apikey: sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i
+POST https://tunl.ac/mp/v1/heartbeat
 Content-Type: application/json
 
 {"game_id":"your-game-slug","room_code":"MP-LIVE","player_id":"p_123456","engine":"custom"}
@@ -39,7 +37,7 @@ Content-Type: application/json
 
 ## 2. WebSocket Realtime Protocol
 
-- **Default URL:** `wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0` (or the `ws_url` returned by `mp-gate`)
+- **Default URL:** `wss://tunl.ac/ws` (or the `ws_url` returned by `mp-gate`)
 - **Topic format:** `realtime:mp:<game_id>:<room_code>`
 
 ### Join Room

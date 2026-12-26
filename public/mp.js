@@ -5,8 +5,8 @@
 (function (global) {
   'use strict';
 
-  const DEFAULT_PROJECT_HOST = 'pqrrgnvjocofeazswerw.supabase.co';
-  const DEFAULT_API_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
+  const DEFAULT_WS_URL = 'wss://tunl.ac/ws';
+  const DEFAULT_GATE_URL = 'https://tunl.ac/mp';
   const PALETTE = ['#fafafa', '#22d3ee', '#10b981', '#f59e0b', '#a78bfa', '#f472b6', '#60a5fa', '#fb7185'];
 
   function randCode() {
@@ -88,13 +88,24 @@
     const myName = String(opts.name || ('Player-' + myId.slice(-4))).trim().slice(0, 24);
     const myColor = opts.color || pickColor(myId);
     const joinedAt = Date.now();
-    const wsHost = opts.wsHost || DEFAULT_PROJECT_HOST;
-    const apiKey = opts.apiKey || DEFAULT_API_KEY;
-    const gateBase = (opts.gateUrl || ('https://' + wsHost + '/functions/v1/mp-gate')).replace(/\/+$/, '');
+    const customHost = opts.wsHost
+      ? String(opts.wsHost).replace(/^https?:\/\/|^wss?:\/\//i, '').replace(/\/+$/, '')
+      : '';
+    const apiKey = opts.apiKey ? String(opts.apiKey) : '';
+    const gateBase = (
+      opts.gateUrl ||
+      (customHost ? 'https://' + customHost + '/functions/v1/mp-gate' : DEFAULT_GATE_URL)
+    ).replace(/\/+$/, '');
+    const gateHeaders = { 'Content-Type': 'application/json' };
+    if (apiKey) gateHeaders.apikey = apiKey;
     const minIntervalMs = Math.max(33, Math.round(1000 / Math.min(30, Math.max(1, Number(opts.maxHz || 15)))));
 
     let topic = 'realtime:mp:' + gameId + ':' + code;
-    let wsUrl = 'wss://' + wsHost + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0';
+    let wsUrl = opts.wsUrl || (
+      customHost
+        ? 'wss://' + customHost + '/realtime/v1/websocket?' + (apiKey ? 'apikey=' + encodeURIComponent(apiKey) + '&' : '') + 'vsn=1.0.0'
+        : DEFAULT_WS_URL
+    );
 
     const players = {};
     players[myId] = {
@@ -233,7 +244,7 @@
           : '';
         const res = await global.fetch(gateBase + '/v1/connect', {
           method: 'POST',
-          headers: { apikey: apiKey, 'Content-Type': 'application/json' },
+          headers: gateHeaders,
           body: JSON.stringify({
             game_id: gameId,
             room_code: code,
@@ -287,7 +298,7 @@
       if (closed || typeof global.fetch !== 'function' || opts.skipGate === true) return;
       global.fetch(gateBase + '/v1/heartbeat', {
         method: 'POST',
-        headers: { apikey: apiKey, 'Content-Type': 'application/json' },
+        headers: gateHeaders,
         body: JSON.stringify({ game_id: gameId, room_code: code, player_id: myId, engine: engine }),
       }).catch(function () {});
     }

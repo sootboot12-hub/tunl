@@ -1,0 +1,119 @@
+// Zero-dependency Cloudflare Workers REST API deployer (works on Termux ARM64 without wrangler)
+// Usage:
+//   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... [CLOUDFLARE_ZONE_ID=...] node deploy.mjs
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const API_BASE = 'https://api.cloudflare.com/client/v4';
+const TOKEN = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
+const ACCOUNT_ID = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+const ZONE_NAME = (process.env.CLOUDFLARE_ZONE_NAME || 'tunl.ac').trim();
+const SCRIPT_NAME = (process.env.WORKER_NAME || 'tunl-relay-proxy').trim();
+const SUPABASE_HOST = (process.env.SUPABASE_HOST || 'pqrrgnvjocofeazswerw.supabase.co').trim();
+const SUPABASE_ANON_KEY = (
+  process.env.SUPABASE_ANON_KEY || 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i'
+).trim();
+
+const ROUTE_PATTERNS = [`${ZONE_NAME}/ws*`, `${ZONE_NAME}/mp/*`];
+
+if (!TOKEN || !ACCOUNT_ID) {
+  console.error('Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID');
+  process.exit(1);
+}
+
+async function cfFetch(endpoint, init = {}) {
+  const headers = new Headers(init.headers || {});
+  headers.set('Authorization', `Bearer ${TOKEN}`);
+  const res = await fetch(`${API_BASE}${endpoint}`, { ...init, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || data.success === false) {
+    throw new Error(`Cloudflare API ${endpoint} failed (${res.status}): ${JSON.stringify(data.errors || data)}`);
+  }
+  return data.result;
+}
+
+async function uploadWorker() {
+  const scriptSource = fs.readFileSync(path.join(__dirname, 'src', 'index.js'), 'utf8');
+  const metadata = {
+    main_module: 'index.js',
+    compatibility_date: '2025-01-01',
+    bindings: [
+      { type: 'plain_text', name: 'SUPABASE_HOST', text: SUPABASE_HOST },
+      { type: 'plain_text', name: 'SUPABASE_ANON_KEY', text: SUPABASE_ANON_KEY },
+    ],
+  };
+
+  const form = new FormData();
+  form.append(
+    'metadata',
+    new Blob([JSON.stringify(metadata)], { type: 'application/json' }),
+  );
+  form.append(
+    'index.js',
+    new Blob([scriptSource], { type: 'application/javascript+module' }),
+    'index.js',
+  );
+
+  const result = await cfFetch(`/accounts/${ACCOUNT_ID}/workers/scripts/${SCRIPT_NAME}`, {
+    method: 'PUT',
+    body: form,
+  });
+  console.log(`Uploaded Worker "${SCRIPT_NAME}" (id=${result?.id || SCRIPT_NAME}, etag=${result?.etag || 'ok'})`);
+}
+
+async function resolveZoneId() {
+  const fromEnv = (process.env.CLOUDFLARE_ZONE_ID || '').trim();
+  if (fromEnv) return fromEnv;
+  const zones = await cfFetch(`/zones?name=${encodeURIComponent(ZONE_NAME)}`);
+  if (!Array.isArray(zones) || zones.length === 0) {
+    throw new Error(
+      `Could not find zone "${ZONE_NAME}" via API. Pass CLOUDFLARE_ZONE_ID explicitly.`,
+    );
+  }
+  return zones[0].id;
+}
+
+async function ensureRoutes(zoneId) {
+  const existing = await cfFetch(`/zones/${zoneId}/workers/routes`);
+  const byPattern = new Map((existing || []).map((r) => [r.pattern, r]));
+
+  for (const pattern of ROUTE_PATTERNS) {
+    const found = byPattern.get(pattern);
+    if (found) {
+      if (found.script === SCRIPT_NAME) {
+        console.log(`Route already bound: ${pattern} -> ${SCRIPT_NAME}`);
+      } else {
+        await cfFetch(`/zones/${zoneId}/workers/routes/${found.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pattern, script: SCRIPT_NAME }),
+        });
+        console.log(`Updated route: ${pattern} -> ${SCRIPT_NAME}`);
+      }
+    } else {
+      await cfFetch(`/zones/${zoneId}/workers/routes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pattern, script: SCRIPT_NAME }),
+      });
+      console.log(`Created route: ${pattern} -> ${SCRIPT_NAME}`);
+    }
+  }
+}
+
+async function main() {
+  await uploadWorker();
+  const zoneId = await resolveZoneId();
+  console.log(`Using zone ${ZONE_NAME} (${zoneId})`);
+  await ensureRoutes(zoneId);
+  console.log('Cloudflare Worker deployment complete!');
+}
+
+main().catch((err) => {
+  console.error(err.message);
+  process.exit(1);
+});

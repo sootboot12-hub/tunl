@@ -62,7 +62,7 @@ Uses Godot 4's built-in `WebSocketPeer` (zero addons). Attach as an Autoload `Tu
 ```gdscript
 extends Node
 
-const WS_URL := "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0"
+const WS_URL := "wss://tunl.ac/ws"
 
 signal players_updated(players: Dictionary)
 signal shared_updated(shared: Dictionary)
@@ -179,8 +179,7 @@ using UnityEngine;
 
 public class TunlMP : MonoBehaviour
 {
-    private const string WsUrl =
-        "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0";
+    private const string WsUrl = "wss://tunl.ac/ws";
 
     public string gameId = "my-unity-game";
     public string roomCode = "MP-LIVE";
@@ -292,7 +291,7 @@ public class TunlMP : MonoBehaviour
 #include "IWebSocket.h"
 
 // Connect to game "my-ue-game", room "MP-LIVE"
-FString Url = TEXT("wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0");
+FString Url = TEXT("wss://tunl.ac/ws");
 FString Topic = TEXT("realtime:mp:my-ue-game:MP-LIVE");
 FString MyId = FString::Printf(TEXT("p_%d"), FMath::RandRange(100000, 999999));
 
@@ -325,12 +324,11 @@ Socket->Connect();
 ## 5. Wire Protocol (Any Engine)
 
 - **Control Plane Bootstrap (optional, recommended for native builds so relay upgrades happen automatically):**
-  `POST https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate/v1/connect`
-  Header: `apikey: sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i`
+  `POST https://tunl.ac/mp/v1/connect`
   Body: `{"game_id":"my-game","room_code":"MP-LIVE","player_id":"p_123","engine":"godot"}`
-  Returns `{ "allowed": true, "topic": "realtime:mp:my-game:MP-LIVE", "ws_url": "wss://..." }`.
+  Returns `{ "allowed": true, "topic": "realtime:mp:my-game:MP-LIVE", "ws_url": "wss://tunl.ac/ws" }`.
 - **Direct WebSocket URL:**
-  `wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0`
+  `wss://tunl.ac/ws`
 - **Topic:** `realtime:mp:<GAME_ID>:<ROOM_CODE>` (e.g. `realtime:mp:my-game:XQC-42`)
 - **Join:** `{"topic":"realtime:mp:<GAME_ID>:<ROOM_CODE>","event":"phx_join","payload":{"config":{"broadcast":{"self":false},"presence":{"key":"<MY_ID>"}}},"ref":"1"}`
 - **Heartbeat (every 25s):** `{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"2"}`
