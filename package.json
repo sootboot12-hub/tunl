@@ -1,7 +1,12 @@
 {
-  "name": "postpay",
+  "name": "tunl",
   "version": "1.0.0",
-  "description": "Social post-to-earn marketplace for advertisers and posters with UPI payouts, powered by Supabase.",
+  "description": "Instant 1-line multiplayer infrastructure for any game — Web, Godot, Unity & Unreal.",
+  "homepage": "https://tunl.ac",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sootboot12-hub/tunl.git"
+  },
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

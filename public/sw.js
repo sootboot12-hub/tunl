@@ -1,17 +1,12 @@
-const CACHE_NAME = 'postpay-v1.0.6';
+const CACHE_NAME = 'tunl-v1.0.7';
 const APP_SHELL = [
   './',
   './index.html',
   './home.js',
-  './jobs/',
-  './jobs/index.html',
-  './styles.css',
-  './app.js',
-  './supabase-store.js',
-  './vendor/supabase.js',
-  './ads/',
-  './ads/index.html',
-  './ads/ads.js',
+  './mp.js',
+  './mp.md',
+  './play/',
+  './play/index.html',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',

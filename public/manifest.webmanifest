@@ -1,16 +1,16 @@
 {
   "id": "./",
-  "name": "PostPay — Post & Get Paid on UPI",
-  "short_name": "PostPay",
-  "description": "Post on social media and get paid directly on UPI.",
+  "name": "tunl — Multiplayer for Any Game",
+  "short_name": "tunl",
+  "description": "Instant 1-line multiplayer infrastructure for Web, Godot, Unity, and Unreal games.",
   "start_url": "./?source=pwa",
   "scope": "./",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "portrait",
-  "background_color": "#070908",
-  "theme_color": "#090b0a",
-  "categories": ["finance", "social"],
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "categories": ["games", "developer"],
   "icons": [
     {
       "src": "./icons/icon-192.png",
@@ -33,9 +33,9 @@
   ],
   "shortcuts": [
     {
-      "name": "Browse Jobs",
-      "short_name": "Jobs",
-      "url": "./?source=shortcut",
+      "name": "Play Live Demo",
+      "short_name": "Demo",
+      "url": "./play/",
       "icons": [
         {
           "src": "./icons/icon-192.png",
@@ -45,9 +45,9 @@
       ]
     },
     {
-      "name": "PostPay Ads",
-      "short_name": "Ads",
-      "url": "./ads/?source=shortcut",
+      "name": "Multiplayer Docs",
+      "short_name": "mp.md",
+      "url": "./mp.md",
       "icons": [
         {
           "src": "./icons/icon-192.png",
