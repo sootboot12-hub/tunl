@@ -660,7 +660,7 @@ function renderFeed() {
             <div class="job-slide-bottom">
               ${
                 isOwnAd
-                  ? `<a href="./ads/" class="btn-primary-xl btn-own-ad"><span>Your ad · Manage in Ads →</span></a>`
+                  ? `<a href="/ads/" class="btn-primary-xl btn-own-ad"><span>Your ad · Manage in Ads →</span></a>`
                   : `<button
                       type="button"
                       class="btn-primary-xl"
@@ -838,7 +838,7 @@ function openJobFlow(campaignId, networkId) {
 
   if (camp.advertiser_id && camp.advertiser_id === store.getUserId()) {
     showToast('You cannot submit posts to your own ad.', 'warn');
-    window.location.href = './ads/';
+    window.location.href = '/ads/';
     return;
   }
 
@@ -2738,7 +2738,7 @@ async function triggerPwaInstall() {
 
 function setupPwa() {
   if ('serviceWorker' in navigator) {
-    const regSw = () => navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+    const regSw = () => navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
     if (document.readyState === 'complete') regSw();
     else window.addEventListener('load', regSw, { once: true });
   }

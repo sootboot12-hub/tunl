@@ -307,7 +307,7 @@ Deno.serve(async (req: Request) => {
           channel: publicChannel(channel),
           host_secret: hostSecret,
           join_code: code,
-          join_url: `${publicWeb}/connect/?code=${code}`,
+          join_url: `${publicWeb}/?code=${code}`,
         },
         201,
       );

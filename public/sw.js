@@ -2,6 +2,9 @@ const CACHE_NAME = 'postpay-v1.0.6';
 const APP_SHELL = [
   './',
   './index.html',
+  './home.js',
+  './jobs/',
+  './jobs/index.html',
   './styles.css',
   './app.js',
   './supabase-store.js',
@@ -75,6 +78,9 @@ self.addEventListener('fetch', (event) => {
         if (req.mode === 'navigate') {
           if (url.pathname.startsWith('/ads')) {
             return (await caches.match('./ads/index.html')) || caches.match('./index.html');
+          }
+          if (url.pathname.startsWith('/jobs')) {
+            return (await caches.match('./jobs/index.html')) || caches.match('./index.html');
           }
           if (url.pathname.startsWith('/connect')) {
             return (await caches.match('./connect/index.html')) || caches.match('./index.html');

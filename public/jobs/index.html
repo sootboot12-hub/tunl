@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#090b0a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="PostPay" />
+  <link rel="manifest" href="../manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="../icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png" />
+  <title>PostPay — Post on Social, Get Paid on UPI</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Instrument+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="../styles.css?v=2" />
+</head>
+<body>
+  <div class="device-stage">
+    <div class="app-frame" id="app-frame">
+
+      <!-- =================================================================
+           TAB 1 (DEFAULT): TIKTOK-STYLE FULL-SCREEN VERTICAL JOB FEED
+      ================================================================== -->
+      <section id="tab-feed" class="app-screen screen-feed">
+        <!-- Floating minimal overlay header -->
+        <header class="feed-hud">
+          <div class="hud-brand">
+            <span class="brand-mark" aria-hidden="true">₹</span>
+            <span class="brand-name">PostPay</span>
+            <span class="premium-pill hidden" id="brand-premium-pill">PRO</span>
+            <span class="brand-version mono" id="app-version">v1.0.6</span>
+          </div>
+
+          <div class="hud-right">
+            <button type="button" class="hud-pill hud-install-pill hidden" id="btn-install-hud" aria-label="Install PostPay app">
+              <span>Install</span>
+            </button>
+            <button type="button" class="hud-pill hidden" id="btn-open-filter" aria-label="Filter by social app">
+              <span id="hud-filter-label">All apps</span>
+              <span class="hud-caret" aria-hidden="true">▾</span>
+            </button>
+            <span class="hud-counter mono hidden" id="hud-counter">1 / 1</span>
+          </div>
+        </header>
+
+        <!-- Invite Banner (floating pill when arriving via ?ref=CODE) -->
+        <button type="button" class="invite-pill hidden" id="invite-banner">
+          <span class="invite-pill-dot" aria-hidden="true"></span>
+          <span class="invite-pill-text" id="invite-banner-title">Invite applied — Unlock Premium free</span>
+          <span class="invite-pill-cta" id="btn-invite-claim">Unlock →</span>
+        </button>
+
+        <!-- Vertical Snap-Scroll Full-Screen Job Cards -->
+        <div class="tiktok-feed" id="tiktok-feed" aria-label="Available jobs"></div>
+
+        <!-- Right-edge TikTok story-style progress rail -->
+        <div class="feed-rail hidden" id="feed-rail" aria-hidden="true"></div>
+      </section>
+
+      <!-- =================================================================
+           TAB 2: WALLET (EARNINGS + MY POSTS + REFER 0.5%) — LOGIN REQUIRED
+      ================================================================== -->
+      <section id="tab-wallet" class="app-screen screen-scroll hidden">
+        <div id="wallet-login-gate" class="auth-gate">
+          <div class="auth-gate-badge mono">₹</div>
+          <h2>Your UPI wallet</h2>
+          <p class="flow-sub">Log in to track your posts, UPI payouts, and 0.5% referral earnings.</p>
+          <button type="button" class="btn-primary-xl" id="btn-wallet-gate-login">Continue →</button>
+        </div>
+
+        <div id="wallet-authed-content" class="stack-list hidden">
+          <header class="screen-header">
+            <h1>Wallet</h1>
+            <button type="button" class="pill-btn" id="btn-wallet-upi">
+              <span class="dot" id="wallet-upi-dot"></span>
+              <span id="wallet-upi-label">Add UPI</span>
+            </button>
+          </header>
+
+          <div class="wallet-hero">
+            <span class="wallet-hero-label">Total paid on UPI</span>
+            <div class="wallet-hero-amount mono" id="stat-paid">₹0</div>
+            <div class="wallet-hero-sub">
+              <span>Pending <strong class="mono text-amber" id="stat-pending">₹0</strong></span>
+              <span aria-hidden="true">·</span>
+              <span><strong class="mono" id="stat-count">0</strong> posts</span>
+            </div>
+          </div>
+
+          <div class="seg-tabs" role="tablist" data-tab-bar="wallet">
+            <span class="seg-tabs-indicator" aria-hidden="true"></span>
+            <button type="button" class="seg-tab active" data-wallet-tab="posts" id="wtab-posts" role="tab" aria-selected="true">
+              My posts
+            </button>
+            <button type="button" class="seg-tab" data-wallet-tab="refer" id="wtab-refer" role="tab" aria-selected="false">
+              Refer · <span class="mono text-money" id="pill-ref-earned">0.5%</span>
+            </button>
+          </div>
+
+          <!-- Wallet Sub-panel A: Paste Link & My Submitted Posts -->
+          <div id="wallet-panel-posts" class="stack-list">
+            <article class="surface-card" id="wallet-paste-card">
+              <div class="row-between">
+                <span class="card-kicker">Already posted?</span>
+                <span class="mono text-money" id="wallet-submit-pay"></span>
+              </div>
+              <h3 class="card-title">Paste link to post</h3>
+              <p class="card-hint">Just paste your public post link — we auto-detect the job.</p>
+
+              <form id="wallet-submit-form" class="form-stack" style="margin-top: 6px" novalidate>
+                <div class="field">
+                  <div class="label-between">
+                    <label for="wallet-post-url">Post link</label>
+                    <button type="button" class="quiet-link" id="btn-wallet-paste">Paste</button>
+                  </div>
+                  <input
+                    id="wallet-post-url"
+                    name="post_url"
+                    type="url"
+                    class="input-big"
+                    placeholder="https://reddit.com/... or x.com/..."
+                    autocomplete="off"
+                    inputmode="url"
+                  />
+                  <span class="card-hint" id="wallet-url-hint">Make sure the post is public.</span>
+                </div>
+
+                <div class="wallet-match-pill hidden" id="wallet-match-pill">
+                  <span class="net-inline" id="wallet-match-label"></span>
+                  <button type="button" class="quiet-link hidden" id="btn-wallet-switch-job">Switch</button>
+                </div>
+
+                <div class="wallet-pick-wrap hidden" id="wallet-pick-wrap">
+                  <span class="card-hint" id="wallet-pick-label">Tap which job this post is for:</span>
+                  <div class="wallet-pick-pills" id="wallet-pick-pills"></div>
+                </div>
+
+                <div class="field hidden" id="wallet-upi-inline-field">
+                  <label for="wallet-upi-inline">Your UPI ID</label>
+                  <input
+                    id="wallet-upi-inline"
+                    name="upi_id"
+                    type="text"
+                    class="input-big mono"
+                    placeholder="yourname@okicici"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                </div>
+
+                <button type="submit" class="btn-primary-xl" id="btn-wallet-submit-post">
+                  Paste link
+                </button>
+              </form>
+            </article>
+
+            <div id="poster-submissions-list" class="stack-list"></div>
+          </div>
+
+          <!-- Wallet Sub-panel B: Refer & Earn (0.5%) -->
+          <div id="wallet-panel-refer" class="stack-list hidden">
+            <div class="stat-strip">
+              <div class="stat-cell">
+                <span>Earned</span>
+                <strong class="mono text-money" id="ref-stat-earned">₹0</strong>
+              </div>
+              <div class="stat-cell">
+                <span>Pending</span>
+                <strong class="mono text-amber" id="ref-stat-pending">₹0</strong>
+              </div>
+              <div class="stat-cell">
+                <span>Invited</span>
+                <strong class="mono" id="ref-stat-invited">0</strong>
+              </div>
+            </div>
+
+            <article class="surface-card" id="ref-share-card">
+              <div class="card-kicker">0.5% lifetime bonus</div>
+              <h3 class="card-title">Invite friends, earn on every post</h3>
+              <p class="card-copy">
+                Friends unlock <strong>PostPay Premium</strong> free. You earn <strong>0.5%</strong> every time they get paid.
+              </p>
+
+              <div id="ref-link-ready" class="hidden">
+                <div class="ref-code-pill">
+                  <span class="mono" id="ref-invite-url"></span>
+                </div>
+                <button type="button" class="btn-primary-xl" id="btn-share-ref-link">
+                  Share invite link
+                </button>
+                <div class="quiet-links-row">
+                  <button type="button" class="quiet-link" id="btn-copy-ref-link">Copy link</button>
+                  <span aria-hidden="true">·</span>
+                  <button type="button" class="quiet-link" id="btn-copy-ref-code">
+                    Code <span class="mono" id="ref-code-val"></span>
+                  </button>
+                </div>
+              </div>
+
+              <div id="ref-link-needs-upi" class="stack-tight">
+                <p class="card-hint" id="ref-setup-text">Save your UPI ID to unlock your invite link.</p>
+                <button type="button" class="btn-primary-xl" id="btn-ref-set-upi">Add UPI ID</button>
+              </div>
+            </article>
+
+            <article class="surface-card" id="ref-premium-card">
+              <div id="ref-premium-active" class="hidden">
+                <div class="card-kicker">Account tier</div>
+                <h3 class="card-title">PostPay Premium <span class="premium-pill">Active</span></h3>
+                <p class="card-copy" id="ref-premium-perks">
+                  Priority payout badge &amp; unlimited fresh post drafts unlocked.
+                </p>
+              </div>
+
+              <div id="ref-claim-wrap">
+                <div class="card-kicker">Have an invite code?</div>
+                <p class="card-copy">Enter a friend's code to unlock Premium free.</p>
+                <form id="claim-ref-form" class="stack-tight" novalidate>
+                  <input
+                    id="claim-ref-input"
+                    type="text"
+                    class="input-big mono"
+                    maxlength="16"
+                    placeholder="PP-XXXXXX"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button type="submit" class="btn-primary-xl" id="btn-claim-ref">Unlock Premium</button>
+                </form>
+              </div>
+            </article>
+
+            <div id="ref-earnings-list" class="stack-list"></div>
+          </div>
+
+          <div class="support-foot">
+            <span>Need help with a payout?</span>
+            <a href="mailto:support@tunl.ac" class="support-link mono">support@tunl.ac</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 3: ME (UPI SETTINGS & ACCOUNT) — LOGIN REQUIRED FOR UPI
+      ================================================================== -->
+      <section id="tab-me" class="app-screen screen-scroll hidden">
+        <div id="me-guest-box" class="auth-gate">
+          <div class="auth-gate-badge" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28"><path fill="currentColor" d="M12 12a4.5 4.5 0 1 0-4.5-4.5A4.5 4.5 0 0 0 12 12Zm0 2.25c-4.14 0-7.5 2.02-7.5 4.5V20h15v-1.25c0-2.48-3.36-4.5-7.5-4.5Z"/></svg>
+          </div>
+          <h2>Sign in to PostPay</h2>
+          <p class="flow-sub">Create a free account to start posting jobs and get paid on UPI.</p>
+          <button type="button" class="btn-primary-xl" id="btn-me-auth">Continue →</button>
+          <button type="button" class="btn-secondary-sm hidden" id="btn-guest-install">Install PostPay app</button>
+          <div class="support-foot">
+            <a href="../ads/" class="support-link">Advertise on PostPay →</a>
+            <span aria-hidden="true">·</span>
+            <a href="../" class="support-link">Connect AI Agent →</a>
+            <span aria-hidden="true">·</span>
+            <a href="mailto:support@tunl.ac" class="support-link mono">support@tunl.ac</a>
+            <span aria-hidden="true">·</span>
+            <span class="mono" id="me-version-guest">v1.0.6</span>
+          </div>
+        </div>
+
+        <div id="me-authed-content" class="stack-list hidden">
+          <header class="screen-header">
+            <h1>Profile</h1>
+            <span class="card-hint mono" id="me-version">v1.0.6</span>
+          </header>
+
+          <!-- Account Status Card -->
+          <article class="surface-card" id="me-account-card">
+            <div id="me-signed-box" class="stack-tight">
+              <div class="row-between">
+                <div>
+                  <div class="card-kicker">Signed in</div>
+                  <strong class="mono" id="me-email"></strong>
+                </div>
+                <span class="premium-pill hidden" id="me-premium-pill">Premium</span>
+              </div>
+              <div class="row-between hidden" id="me-ref-row">
+                <span class="card-hint">Invite code: <strong class="mono" id="me-ref-code"></strong></span>
+                <button type="button" class="quiet-link" id="btn-me-copy-ref">Copy</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- UPI Payout Card -->
+          <article class="surface-card" id="upi-card">
+            <div class="card-kicker">UPI payouts</div>
+            <h3 class="card-title" id="upi-card-heading">Where we send your ₹</h3>
+            <p class="card-hint" id="upi-bar-text">Not set yet</p>
+
+            <form id="upi-form" class="form-stack" style="margin-top: 14px" novalidate>
+              <div class="field">
+                <label for="upi-id">UPI ID</label>
+                <input
+                  id="upi-id"
+                  name="upi_id"
+                  type="text"
+                  class="input-big mono"
+                  required
+                  placeholder="yourname@okicici"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+
+              <div class="scroll-chips" id="upi-handle-chips" aria-label="Quick UPI handles">
+                <button type="button" class="chip" data-handle="@okicici">@okicici</button>
+                <button type="button" class="chip" data-handle="@ybl">@ybl</button>
+                <button type="button" class="chip" data-handle="@paytm">@paytm</button>
+                <button type="button" class="chip" data-handle="@okhdfcbank">@okhdfcbank</button>
+                <button type="button" class="chip" data-handle="@okaxis">@okaxis</button>
+                <button type="button" class="chip" data-handle="@ibl">@ibl</button>
+              </div>
+
+              <button type="submit" class="btn-primary-xl" id="btn-save-upi">Save UPI</button>
+            </form>
+          </article>
+
+          <!-- Install App Card (shown when installable or on iOS Safari) -->
+          <article class="surface-card hidden" id="me-install-card">
+            <div class="card-kicker">App</div>
+            <div class="row-between">
+              <strong id="me-install-title">Install PostPay app</strong>
+              <button type="button" class="btn-money-sm hidden" id="btn-me-install">Install</button>
+            </div>
+            <p class="card-hint" id="me-install-copy">Add PostPay to your home screen for one-tap access.</p>
+          </article>
+
+          <!-- Support Card -->
+          <article class="surface-card" id="me-support-card">
+            <div class="card-kicker">Support</div>
+            <div class="row-between">
+              <a href="mailto:support@tunl.ac" class="support-link mono">support@tunl.ac</a>
+              <button type="button" class="quiet-link" id="btn-copy-support-email">Copy</button>
+            </div>
+            <p class="card-hint">Need help with a post or payout? Email us anytime.</p>
+          </article>
+
+          <div class="support-foot">
+            <a href="../" class="support-link">Connect AI Agent →</a>
+            <span aria-hidden="true">·</span>
+            <a href="../ads/" class="support-link">PostPay Ads →</a>
+          </div>
+
+          <button type="button" class="btn-danger-outline" id="btn-me-logout">Log out</button>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           ULTRA-SLIM TIKTOK BOTTOM NAVIGATION DOCK
+      ================================================================== -->
+      <nav class="bottom-nav" aria-label="Main navigation">
+        <button type="button" class="bnav-btn active" data-nav="feed" id="bnav-feed" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5.14v14l11-7-11-7Z"/></svg>
+          <span>Jobs</span>
+        </button>
+        <button type="button" class="bnav-btn" data-nav="wallet" id="bnav-wallet">
+          <span class="bnav-rupee mono" aria-hidden="true">₹</span>
+          <span id="bnav-wallet-label">Wallet</span>
+        </button>
+        <button type="button" class="bnav-btn" data-nav="me" id="bnav-me">
+          <span class="bnav-avatar-wrap">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 12a4.5 4.5 0 1 0-4.5-4.5A4.5 4.5 0 0 0 12 12Zm0 2.25c-4.14 0-7.5 2.02-7.5 4.5V20h15v-1.25c0-2.48-3.36-4.5-7.5-4.5Z"/></svg>
+            <span class="bnav-dot hidden" id="top-auth-dot"></span>
+          </span>
+          <span id="top-auth-label">Me</span>
+        </button>
+      </nav>
+
+      <!-- =================================================================
+           FULL-SCREEN ONE-BUTTON-PER-SCREEN JOB FLOW OVERLAY
+      ================================================================== -->
+      <div class="flow-overlay" id="flow-overlay" data-state="closed" role="dialog" aria-modal="true" aria-labelledby="flow-title" aria-hidden="true" inert>
+        <header class="flow-topbar">
+          <button type="button" class="flow-icon-btn" id="btn-flow-back" aria-label="Back">←</button>
+          <div class="flow-segments" id="flow-segments" aria-label="Step progress">
+            <span class="flow-seg" data-seg="1"><i></i></span>
+            <span class="flow-seg" data-seg="2"><i></i></span>
+            <span class="flow-seg" data-seg="3"><i></i></span>
+            <span class="flow-seg hidden" data-seg="4" id="flow-seg-4"><i></i></span>
+          </div>
+          <button type="button" class="flow-icon-btn" id="btn-flow-close" aria-label="Close">×</button>
+        </header>
+
+        <div class="flow-context-bar" id="flow-context-bar">
+          <span class="flow-job-pill" id="flow-job-pill"></span>
+          <span class="flow-pay-pill mono" id="flow-pay-pill">₹0</span>
+        </div>
+
+        <div class="flow-stage" id="flow-stage">
+          <!-- FLOW SCREEN 1: COPY READY POST -->
+          <div class="flow-pane" id="flow-step-1">
+            <div class="flow-body">
+              <div class="flow-step-kicker mono" id="f1-kicker">STEP 1 OF 3</div>
+              <h2 class="flow-heading" id="flow-title">Copy this post</h2>
+              <p class="flow-sub" id="f1-sub">We wrote it for you. Tap below to copy.</p>
+
+              <div class="optional-post-tag" id="f1-own-post-tag">
+                <span class="optional-tag-pill">Optional</span>
+                <span>You can write your own post — copying the exact post is not necessary.</span>
+              </div>
+
+              <div class="draft-card" id="ai-gen-box">
+                <div class="draft-card-top">
+                  <span class="draft-card-badge" id="ai-box-label">Ready post</span>
+                  <button type="button" class="quiet-link hidden" id="btn-premium-redraft">↻ New draft</button>
+                </div>
+
+                <div class="draft-loading hidden" id="ai-loading">
+                  <span class="spinner" aria-hidden="true"></span>
+                  <span class="t-shimmer" id="ai-loading-text" data-text="Writing your post...">Writing your post...</span>
+                </div>
+
+                <div class="draft-title-wrap hidden" id="ai-title-wrap">
+                  <span class="draft-title-label">Title</span>
+                  <input
+                    id="ai-draft-title"
+                    type="text"
+                    class="draft-title-input"
+                    aria-label="Reddit post title"
+                  />
+                </div>
+
+                <textarea
+                  id="ai-draft-text"
+                  class="draft-textarea hidden"
+                  rows="5"
+                  aria-label="Ready-to-post text"
+                ></textarea>
+
+                <div class="draft-card-foot">
+                  <span class="mono draft-url-chip" id="sheet-target-url"></span>
+                </div>
+              </div>
+
+              <p class="flow-note hidden" id="sheet-brief"></p>
+            </div>
+
+            <div class="flow-footer">
+              <button type="button" class="btn-primary-xl" id="btn-copy-ai-post">
+                Copy post
+              </button>
+              <button type="button" class="quiet-link flow-quiet-link" id="btn-step1-skip">
+                Writing my own post? Next →
+              </button>
+            </div>
+          </div>
+
+          <!-- FLOW SCREEN 2: OPEN APP & POST IT -->
+          <div class="flow-pane hidden" id="flow-step-2">
+            <div class="flow-body flow-body-center">
+              <div class="copied-badge" id="f2-copied-badge">✓ Post copied</div>
+              <div class="big-net-emblem" id="f2-emblem"></div>
+              <div class="flow-step-kicker mono" id="f2-kicker">STEP 2 OF 3</div>
+              <h2 class="flow-heading" id="f2-heading">Post it now</h2>
+              <p class="flow-sub" id="f2-sub">Paste the post in your app and publish it publicly.</p>
+
+              <div class="reddit-subs-wrap hidden" id="reddit-subs-wrap">
+                <div class="reddit-subs-label">Best communities for this post</div>
+                <div class="reddit-subs-grid" id="reddit-subs-list"></div>
+                <div class="reddit-sub-why" id="reddit-sub-why"></div>
+              </div>
+            </div>
+
+            <div class="flow-footer">
+              <a
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn-primary-xl"
+                id="btn-open-social-app"
+              >
+                Open app ↗
+              </a>
+              <button type="button" class="btn-primary-xl hidden" id="btn-step2-next">
+                I posted it →
+              </button>
+              <button type="button" class="quiet-link flow-quiet-link" id="btn-step2-alt">
+                Already posted? Next →
+              </button>
+            </div>
+          </div>
+
+          <!-- FLOW SCREEN 3: PASTE YOUR POST LINK -->
+          <div class="flow-pane hidden" id="flow-step-3">
+            <div class="flow-body flow-body-center">
+              <div class="flow-step-kicker mono" id="f3-kicker">STEP 3 OF 3</div>
+              <h2 class="flow-heading" id="f3-heading">Paste your post link</h2>
+              <p class="flow-sub" id="step3-how-to-copy">Copy the link to your live post and paste it here.</p>
+
+              <div class="flow-input-wrap">
+                <input
+                  id="poster-post-url"
+                  name="post_url"
+                  type="url"
+                  class="input-hero"
+                  placeholder="https://..."
+                  autocomplete="off"
+                  inputmode="url"
+                />
+                <span class="flow-input-hint" id="poster-url-hint">Make sure the post is public.</span>
+              </div>
+
+              <div class="upi-dest-pill hidden" id="sheet-upi-ready">
+                <span>Paying to <strong class="mono" id="sheet-upi-value"></strong></span>
+                <button type="button" class="quiet-link" id="btn-sheet-change-upi">Change</button>
+              </div>
+            </div>
+
+            <div class="flow-footer">
+              <button type="button" class="btn-primary-xl" id="btn-step3-cta">
+                Paste link
+              </button>
+            </div>
+          </div>
+
+          <!-- FLOW SCREEN 4: ADD UPI (ONLY IF NOT SET YET) -->
+          <div class="flow-pane hidden" id="flow-step-4">
+            <div class="flow-body flow-body-center">
+              <div class="flow-step-kicker mono">FINAL STEP</div>
+              <h2 class="flow-heading" id="f4-heading">Where to send ₹?</h2>
+              <p class="flow-sub">Saved once — you won't type this again.</p>
+
+              <div class="flow-input-wrap">
+                <input
+                  id="sheet-upi-id"
+                  type="text"
+                  class="input-hero mono"
+                  placeholder="yourname@okicici"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <div class="scroll-chips" id="sheet-upi-chips" aria-label="Quick UPI handles">
+                  <button type="button" class="chip" data-sheet-handle="@okicici">@okicici</button>
+                  <button type="button" class="chip" data-sheet-handle="@ybl">@ybl</button>
+                  <button type="button" class="chip" data-sheet-handle="@paytm">@paytm</button>
+                  <button type="button" class="chip" data-sheet-handle="@okhdfcbank">@okhdfcbank</button>
+                  <button type="button" class="chip" data-sheet-handle="@okaxis">@okaxis</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="flow-footer">
+              <button type="button" class="btn-primary-xl" id="btn-submit-post">
+                Claim ₹ on UPI ✓
+              </button>
+            </div>
+          </div>
+
+          <!-- FLOW SCREEN 5: SUCCESS CELEBRATION -->
+          <div class="flow-pane hidden" id="flow-step-5">
+            <div class="flow-body flow-body-center">
+              <div class="t-success-check" id="flow-success-check" aria-hidden="true">
+                <svg viewBox="0 0 56 56" width="84" height="84">
+                  <circle class="t-sc-circle" cx="28" cy="28" r="25" fill="none" stroke="currentColor" stroke-width="3" />
+                  <path class="t-sc-path" d="M17 29.2l7.2 7.2 15-16" fill="none" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+              <div class="success-amount mono" id="f5-amount">₹0</div>
+              <h2 class="flow-heading">On the way!</h2>
+              <p class="flow-sub" id="f5-sub">Sending to your UPI as soon as verified.</p>
+            </div>
+
+            <div class="flow-footer">
+              <button type="button" class="btn-primary-xl" id="btn-flow-done">
+                Next job →
+              </button>
+              <button type="button" class="quiet-link flow-quiet-link" id="btn-flow-wallet">
+                View my wallet
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- =================================================================
+           FILTER BOTTOM SHEET (ONLY WHEN >1 NETWORK IS ACTIVE)
+      ================================================================== -->
+      <div class="sheet-backdrop" id="filter-sheet" data-state="closed" role="dialog" aria-modal="true" aria-label="Filter by app" aria-hidden="true" inert>
+        <div class="sheet">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <div class="sheet-header">
+            <h2>Pick an app</h2>
+            <button type="button" class="flow-icon-btn" id="btn-close-filter" aria-label="Close">×</button>
+          </div>
+          <div class="filter-sheet-grid" id="poster-network-filters"></div>
+        </div>
+      </div>
+
+      <!-- =================================================================
+           AUTH BOTTOM SHEET (UNIFIED ONE-FORM CONTINUE)
+      ================================================================== -->
+      <div class="sheet-backdrop sheet-top" id="auth-sheet" data-state="closed" role="dialog" aria-modal="true" aria-labelledby="auth-sheet-title" aria-hidden="true" inert>
+        <div class="sheet">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <div class="sheet-header">
+            <div>
+              <span class="card-kicker" id="auth-sheet-eyebrow">PostPay</span>
+              <h2 id="auth-sheet-title">Continue to PostPay</h2>
+            </div>
+            <button type="button" class="flow-icon-btn" id="btn-close-auth" aria-label="Close">×</button>
+          </div>
+
+          <div id="auth-guest-view" class="sheet-body">
+            <div class="auth-note hidden" id="auth-context-note"></div>
+            <p class="card-hint">Existing username logs you in. New username creates your account automatically.</p>
+
+            <form id="auth-form" class="form-stack" novalidate>
+              <div class="field">
+                <label for="auth-username">Username</label>
+                <input
+                  id="auth-username"
+                  name="username"
+                  type="text"
+                  class="input-big mono"
+                  required
+                  minlength="3"
+                  maxlength="24"
+                  placeholder="your_username"
+                  autocomplete="username"
+                  autocapitalize="none"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="field">
+                <label for="auth-password">Password</label>
+                <input
+                  id="auth-password"
+                  name="password"
+                  type="password"
+                  class="input-big"
+                  required
+                  minlength="8"
+                  placeholder="8+ chars, letters & numbers"
+                  autocomplete="current-password"
+                />
+              </div>
+              <button type="submit" class="btn-primary-xl" id="btn-auth-submit">
+                Continue →
+              </button>
+            </form>
+          </div>
+        </div>
+      </div>
+
+      <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+    </div>
+
+    <!-- Subtle desktop-only vertical card arrows outside the phone frame -->
+    <div class="desktop-feed-arrows hidden" id="desktop-feed-arrows" aria-label="Browse jobs">
+      <button type="button" class="desktop-arrow-btn" id="btn-desk-prev" aria-label="Previous job">↑</button>
+      <button type="button" class="desktop-arrow-btn" id="btn-desk-next" aria-label="Next job">↓</button>
+    </div>
+  </div>
+
+  <script src="../vendor/supabase.js" onerror="var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';document.head.appendChild(s);"></script>
+  <script type="module" src="../app.js?v=2"></script>
+</body>
+</html>

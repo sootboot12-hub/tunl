@@ -267,7 +267,7 @@ fn route(
                     channel,
                     host_secret,
                     join_code: code.clone(),
-                    join_url: format!("{base_public}/connect/?code={code}"),
+                    join_url: format!("{base_public}/?code={code}"),
                 },
             )
         }
