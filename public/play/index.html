@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>tunlMP — Live Multiplayer Arena Demo</title>
+  <link rel="icon" type="image/svg+xml" href="../icons/icon.svg" />
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: #06090c; color: #f3f7f4;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+    .hud {
+      position: fixed; top: 12px; left: 12px; z-index: 20;
+      background: rgba(9, 11, 10, 0.86); border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 12px; padding: 10px 12px; font-size: 13px; max-width: 260px;
+      backdrop-filter: blur(8px);
+    }
+    .hud a { color: #a3ff12; text-decoration: none; font-weight: 700; }
+    .bar-wrap {
+      width: 100%; height: 8px; background: rgba(255,255,255,0.1);
+      border-radius: 999px; overflow: hidden; margin-top: 6px;
+    }
+    .bar-fill { height: 100%; background: linear-gradient(90deg, #fb7185, #fbbf24); width: 100%; transition: width 0.12s; }
+    .controls-hint {
+      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
+      background: rgba(9,11,10,0.8); border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 999px; padding: 6px 14px; font-size: 12px; color: #93a299;
+      pointer-events: none; white-space: nowrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;">
+      <strong>🎮 tunlMP Boss Arena</strong>
+      <a href="../">← tunl.ac</a>
+    </div>
+    <div id="statusText" style="color:#93a299;font-size:12px;margin-top:4px;">Connecting...</div>
+    <div style="font-size:11px;margin-top:6px;display:flex;justify-content:space-between;">
+      <span>🔥 SHARED BOSS</span>
+      <span id="bossHpText">500 / 500</span>
+    </div>
+    <div class="bar-wrap"><div class="bar-fill" id="bossBar"></div></div>
+  </div>
+
+  <canvas id="game"></canvas>
+  <div class="controls-hint">WASD / Arrows / Drag to move • Space or Tap to shoot • Scan QR to join together!</div>
+
+  <script src="../mp.js"></script>
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const W = 900, H = 540;
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    const nick = localStorage.getItem('tunl_viewer_name') || ('Pilot-' + Math.floor(100 + Math.random() * 900));
+    const room = tunlMP.join(null, { name: nick, maxHz: 15 });
+    room.showQR({ position: 'top-right' });
+
+    const me = { x: 160 + Math.random() * 580, y: 120 + Math.random() * 300, vx: 0, vy: 0, score: 0 };
+    const boss = { x: W / 2, y: H / 2, hp: 500, maxHp: 500, angle: 0, kills: 0 };
+    const remotes = new Map();
+    const bullets = [];
+    const keys = new Set();
+
+    room.onConnect(({ code, isHost }) => {
+      document.getElementById('statusText').textContent =
+        `Room ${code} · ${isHost ? 'You are HOST' : 'Joined live'} · Share QR!`;
+    });
+
+    room.onPlayers((list) => {
+      const ids = new Set();
+      for (const p of list) {
+        if (p.isMe) continue;
+        ids.add(p.id);
+        const cur = remotes.get(p.id) || {
+          x: p.state?.x ?? W / 2,
+          y: p.state?.y ?? H / 2,
+          tx: p.state?.x ?? W / 2,
+          ty: p.state?.y ?? H / 2,
+          name: p.name,
+          color: p.color,
+          score: 0,
+        };
+        if (typeof p.state?.x === 'number') cur.tx = p.state.x;
+        if (typeof p.state?.y === 'number') cur.ty = p.state.y;
+        cur.score = p.state?.score || 0;
+        cur.name = p.name;
+        cur.color = p.color;
+        remotes.set(p.id, cur);
+      }
+      for (const id of remotes.keys()) {
+        if (!ids.has(id)) remotes.delete(id);
+      }
+      document.getElementById('statusText').textContent =
+        `Room ${room.code} · ${list.length} player(s) · Boss Kills: ${boss.kills}`;
+    });
+
+    room.onShared((world) => {
+      if (world.boss && !room.isHost) {
+        boss.x = world.boss.x;
+        boss.y = world.boss.y;
+        boss.hp = world.boss.hp;
+        boss.kills = world.boss.kills || 0;
+      }
+    });
+
+    function spawnBullet(x, y, vx, vy, color, fromMe) {
+      bullets.push({ x, y, vx, vy, color, fromMe, life: 1.4 });
+    }
+
+    room.onEvent('shoot', (d, from) => {
+      if (!d) return;
+      spawnBullet(d.x, d.y, d.vx, d.vy, from.color || '#22d3ee', false);
+    });
+
+    room.onEvent('boss_hit', (d) => {
+      if (!room.isHost) return;
+      boss.hp = Math.max(0, boss.hp - (d?.dmg || 15));
+      if (boss.hp <= 0) {
+        boss.kills += 1;
+        boss.hp = boss.maxHp;
+      }
+      room.setShared({ boss: { x: Math.round(boss.x), y: Math.round(boss.y), hp: boss.hp, kills: boss.kills } });
+    });
+
+    function fireAtBoss() {
+      const dx = boss.x - me.x;
+      const dy = boss.y - me.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const vx = (dx / len) * 520;
+      const vy = (dy / len) * 520;
+      spawnBullet(me.x, me.y, vx, vy, room.color, true);
+      room.emit('shoot', { x: Math.round(me.x), y: Math.round(me.y), vx: Math.round(vx), vy: Math.round(vy) });
+    }
+
+    window.addEventListener('keydown', (e) => {
+      keys.add(e.code);
+      if (e.code === 'Space') fireAtBoss();
+    });
+    window.addEventListener('keyup', (e) => keys.delete(e.code));
+
+    // Touch / pointer drag to move + tap to shoot
+    let pointerActive = false;
+    let pointerWorld = { x: me.x, y: me.y };
+    function toWorld(clientX, clientY) {
+      const scale = Math.min(canvas.width / W, canvas.height / H);
+      const ox = (canvas.width - W * scale) / 2;
+      const oy = (canvas.height - H * scale) / 2;
+      return { x: (clientX - ox) / scale, y: (clientY - oy) / scale };
+    }
+    canvas.addEventListener('pointerdown', (e) => {
+      pointerActive = true;
+      pointerWorld = toWorld(e.clientX, e.clientY);
+      fireAtBoss();
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (pointerActive) pointerWorld = toWorld(e.clientX, e.clientY);
+    });
+    window.addEventListener('pointerup', () => { pointerActive = false; });
+
+    let last = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+
+      const speed = 260;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) me.y -= speed * dt;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) me.y += speed * dt;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) me.x -= speed * dt;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) me.x += speed * dt;
+      if (pointerActive) {
+        me.x += (pointerWorld.x - me.x) * Math.min(1, dt * 8);
+        me.y += (pointerWorld.y - me.y) * Math.min(1, dt * 8);
+      }
+      me.x = Math.max(24, Math.min(W - 24, me.x));
+      me.y = Math.max(24, Math.min(H - 24, me.y));
+      room.setState({ x: Math.round(me.x), y: Math.round(me.y), score: me.score });
+
+      if (room.isHost) {
+        boss.angle += dt * 1.1;
+        boss.x = W / 2 + Math.cos(boss.angle) * 190;
+        boss.y = H / 2 + Math.sin(boss.angle * 1.5) * 110;
+        room.setShared({ boss: { x: Math.round(boss.x), y: Math.round(boss.y), hp: boss.hp, kills: boss.kills } });
+      }
+
+      for (const r of remotes.values()) {
+        r.x += (r.tx - r.x) * 0.25;
+        r.y += (r.ty - r.y) * 0.25;
+      }
+
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i];
+        b.x += b.vx * dt;
+        b.y += b.vy * dt;
+        b.life -= dt;
+        if (Math.hypot(b.x - boss.x, b.y - boss.y) < 34) {
+          if (b.fromMe) {
+            me.score += 15;
+            if (room.isHost) {
+              boss.hp = Math.max(0, boss.hp - 15);
+              if (boss.hp <= 0) { boss.kills += 1; boss.hp = boss.maxHp; }
+            } else {
+              room.emit('boss_hit', { dmg: 15 });
+            }
+          }
+          bullets.splice(i, 1);
+          continue;
+        }
+        if (b.life <= 0) bullets.splice(i, 1);
+      }
+
+      // Render world scaled cleanly into viewport
+      ctx.fillStyle = '#06090c';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const scale = Math.min(canvas.width / W, canvas.height / H);
+      const ox = (canvas.width - W * scale) / 2;
+      const oy = (canvas.height - H * scale) / 2;
+
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.scale(scale, scale);
+
+      // Arena border & subtle grid
+      ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+      ctx.lineWidth = 1;
+      for (let gx = 0; gx <= W; gx += 60) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke(); }
+      for (let gy = 0; gy <= H; gy += 60) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke(); }
+      ctx.strokeStyle = 'rgba(34,211,238,0.3)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(2, 2, W - 4, H - 4);
+
+      // Shared Boss
+      ctx.fillStyle = '#fb7185';
+      ctx.beginPath();
+      ctx.arc(boss.x, boss.y, 30, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = '#06090c';
+      ctx.font = 'bold 12px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('BOSS', boss.x, boss.y + 4);
+
+      // Bullets
+      for (const b of bullets) {
+        ctx.fillStyle = b.color;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Remote Players
+      for (const r of remotes.values()) {
+        ctx.fillStyle = r.color;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.font = 'bold 11px monospace';
+        ctx.fillText(`${r.name} (${r.score})`, r.x, r.y - 21);
+      }
+
+      // Local Player
+      ctx.fillStyle = room.color;
+      ctx.beginPath();
+      ctx.arc(me.x, me.y, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 11px monospace';
+      ctx.fillText(`${room.name} (YOU · ${me.score})`, me.x, me.y - 22);
+
+      ctx.restore();
+
+      document.getElementById('bossHpText').textContent = `${boss.hp} / ${boss.maxHp}`;
+      document.getElementById('bossBar').style.width = `${Math.max(0, (boss.hp / boss.maxHp) * 100)}%`;
+
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

@@ -483,6 +483,10 @@ document.getElementById('btnCopyAgentPrompt').addEventListener('click', async ()
   await navigator.clipboard?.writeText(document.getElementById('agentPromptBox').textContent);
   showMsg(document.getElementById('topBanner'), '📋 Copied! Paste that 1 line into any AI agent.', true);
 });
+document.getElementById('btnCopyMpPrompt')?.addEventListener('click', async () => {
+  await navigator.clipboard?.writeText(document.getElementById('mpPromptBox').textContent);
+  showMsg(document.getElementById('mpBanner'), '📋 Copied! Paste into Cursor, Claude, ChatGPT, or Lovable to add live multiplayer.', true);
+});
 document.getElementById('btnCopyLink').addEventListener('click', async () => {
   if (!currentCode) return;
   await navigator.clipboard?.writeText(buildJoinUrl(currentCode));

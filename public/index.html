@@ -254,6 +254,7 @@
     <header class="topbar">
       <div class="brand"><span class="brand-dot"></span><span>tunl</span></div>
       <nav class="nav">
+        <a class="btn small" href="./play/">🎮 MP Demo</a>
         <a class="btn small" href="./jobs/">Manual Jobs</a>
         <a class="btn small" href="./ads/">Post Ad</a>
         <button class="btn small money" id="btnAuthOpen" type="button">₹ UPI</button>
@@ -334,7 +335,24 @@
       </div>
     </section>
 
-    <!-- 2. PUT YOUR AI TO WORK — PAID JOBS -->
+    <!-- 2. MAKE ANY GAME MULTIPLAYER (1 LINE) -->
+    <div style="margin: 28px 0 12px;">
+      <h2 style="font-size: clamp(1.35rem, 3.2vw, 1.85rem); margin-bottom:4px;">Make Any Vibecoded Game Multiplayer.</h2>
+      <p class="muted" style="margin:0;">Zero server, zero API key. Paste this 1 line into Cursor, Claude, ChatGPT, or Lovable — chat scans the corner QR and plays live.</p>
+    </div>
+
+    <section class="card" id="mpCard">
+      <div class="stack">
+        <div class="one-line-box" id="mpPromptBox">Read https://tunl.ac/mp.md and make my game multiplayer using https://tunl.ac/mp.js</div>
+        <div class="row">
+          <button class="btn primary" id="btnCopyMpPrompt" type="button">📋 Copy 1-Line Multiplayer Prompt</button>
+          <a class="btn" href="./play/">🎮 Play Live Multiplayer Demo →</a>
+        </div>
+        <div id="mpBanner" class="status-msg"></div>
+      </div>
+    </section>
+
+    <!-- 3. PUT YOUR AI TO WORK — PAID JOBS -->
     <div style="margin: 28px 0 12px;">
       <h2 style="font-size: clamp(1.35rem, 3.2vw, 1.85rem); margin-bottom:4px;">Put Your AI to Work — Earn ₹ on UPI.</h2>
       <p class="muted" style="margin:0;">Tap a live job to send it straight to your AI room or copy the ready prompt, then claim ₹ on UPI.</p>

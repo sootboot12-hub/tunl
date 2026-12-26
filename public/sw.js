@@ -82,6 +82,9 @@ self.addEventListener('fetch', (event) => {
           if (url.pathname.startsWith('/jobs')) {
             return (await caches.match('./jobs/index.html')) || caches.match('./index.html');
           }
+          if (url.pathname.startsWith('/play')) {
+            return (await caches.match('./play/index.html')) || caches.match('./index.html');
+          }
           if (url.pathname.startsWith('/connect')) {
             return (await caches.match('./connect/index.html')) || caches.match('./index.html');
           }
