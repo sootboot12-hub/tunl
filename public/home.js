@@ -1,6 +1,7 @@
-// tunl.ac First Page:
-//  1. Zero-login QR Agent Tunnel (Stream Swarm 1-to-many OR Personal 1-to-1)
-//  2. Live PostPay Jobs automatically converted into ready-to-push AI Agent prompts + UPI Claim
+// tunl.ac First Page — 100% UI-App-First (ChatGPT, Claude, Cursor, Gemini, Antigravity)
+//  1. Host creates 1 QR code (OBS Big QR modal, live prompt push, replies with Copy & Download)
+//  2. Viewer scans QR on phone/desktop -> joins in browser via Supabase Realtime -> 1-tap Open in ChatGPT/Claude -> paste/upload reply
+//  3. Live PostPay Jobs automatically turned into ready AI prompts + 1-click UPI claiming
 
 const params = new URLSearchParams(window.location.search);
 const customApi = (params.get('api') || '').replace(/\/+$/, '');
@@ -15,6 +16,12 @@ let accessToken = '';
 
 let currentCode = (params.get('code') || localStorage.getItem('tunl_last_code') || '').trim().toUpperCase();
 let hostSecret = currentCode ? (localStorage.getItem(`a2a_secret_${currentCode}`) || '') : '';
+let peerToken = currentCode ? (localStorage.getItem(`a2a_peer_token_${currentCode}`) || '') : '';
+let peerName = localStorage.getItem('tunl_viewer_name') || '';
+
+let realtimeSub = null;
+let realtimeCode = '';
+let viewerPrompts = [];
 let liveCampaigns = [];
 const selectedNetworks = new Map();
 
@@ -41,6 +48,14 @@ function clearMsg(el) {
 function extractFirstUrl(text) {
   const m = String(text || '').match(/https?:\/\/[^\s"'<>)\]]+/i);
   return m ? m[0].replace(/[.,;!?]+$/, '') : null;
+}
+
+function chatgptUrl(prompt) {
+  return `https://chatgpt.com/?q=${encodeURIComponent(prompt.slice(0, 3500))}`;
+}
+
+function claudeUrl(prompt) {
+  return `https://claude.ai/new?q=${encodeURIComponent(prompt.slice(0, 3500))}`;
 }
 
 async function loadConfig() {
@@ -144,13 +159,28 @@ function buildJobPrompt(campaign, network) {
     `Target Link to Share: ${campaign.target_url}`,
     campaign.brief ? `Notes: ${campaign.brief}` : '',
     '',
-    'INSTRUCTIONS FOR YOUR AI AGENT:',
+    'INSTRUCTIONS FOR YOUR AI:',
     `1. Write a natural, human-sounding public post for ${network.toUpperCase()} that includes ${campaign.target_url}.`,
-    `2. Publish it publicly on ${network.toUpperCase()} (or ask your user to confirm before posting).`,
-    '3. Reply back through this tunnel with the live public post URL (https://...) so the user can claim ₹ on UPI.',
+    `2. Publish it publicly on ${network.toUpperCase()} (or give me the ready post to publish).`,
+    '3. Reply back with the live public post URL (https://...) so I can claim ₹ on UPI.',
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+function ensureBrowserRealtime(code) {
+  if (!sbClient || !code || realtimeCode === code) return;
+  if (realtimeSub) {
+    try { sbClient.removeChannel(realtimeSub); } catch {}
+  }
+  realtimeCode = code;
+  realtimeSub = sbClient
+    .channel(`a2a:${code}`)
+    .on('broadcast', { event: 'push' }, () => {
+      if (peerToken) pullViewerInbox();
+      refreshChannel();
+    })
+    .subscribe();
 }
 
 async function openNewChannel() {
@@ -162,7 +192,7 @@ async function openNewChannel() {
     }),
   });
   if (!res.ok) {
-    showMsg(document.getElementById('topBanner'), res.data?.error || 'Could not create tunnel', false);
+    showMsg(document.getElementById('topBanner'), res.data?.error || 'Could not create QR', false);
     return false;
   }
   currentCode = res.data.join_code;
@@ -177,11 +207,99 @@ async function openNewChannel() {
 
   showMsg(
     document.getElementById('topBanner'),
-    `Tunnel ${currentCode} is LIVE! Show the QR on stream or run the 2 commands below.`,
+    `Room ${currentCode} is LIVE! Show Big QR on stream — anyone can scan on phone or paste 1 line into ChatGPT/Claude/Cursor.`,
     true,
   );
   await refreshChannel();
   return true;
+}
+
+async function pullViewerInbox() {
+  if (!currentCode || !peerToken) return;
+  const res = await relayFetch(`/v1/channels/${encodeURIComponent(currentCode)}/inbox`, {
+    headers: { 'X-Peer-Token': peerToken },
+  });
+  if (!res.ok) return;
+  viewerPrompts = (res.data.envelopes || []).slice().reverse();
+  renderViewerPrompts();
+}
+
+function renderViewerPrompts() {
+  const box = document.getElementById('viewerPromptsBox');
+  if (!viewerPrompts.length) {
+    box.innerHTML = '<div class="muted">Connected live! Waiting for the host to send a task...</div>';
+    return;
+  }
+
+  box.innerHTML = viewerPrompts.map((env, idx) => {
+    const fileNote = (env.files || []).length
+      ? `<div class="muted mono" style="font-size:0.75rem;">Attached files: ${env.files.map((f) => esc(f.path)).join(', ')}</div>`
+      : '';
+    return `
+      <div class="prompt-card" data-env="${esc(env.id)}">
+        <div class="row-between">
+          <strong>Task from ${esc(env.from_name)}</strong>
+          <span class="pill ${env.status === 'replied' ? 'money' : 'live'}">${esc(env.status)}</span>
+        </div>
+        <pre style="margin:2px 0;">${esc(env.prompt)}</pre>
+        ${fileNote}
+        <div class="row">
+          <a class="btn small primary" href="${chatgptUrl(env.prompt)}" target="_blank" rel="noopener">Open in ChatGPT ↗</a>
+          <a class="btn small cyan" href="${claudeUrl(env.prompt)}" target="_blank" rel="noopener">Open in Claude ↗</a>
+          <button class="btn small" type="button" data-copy-prompt="${idx}">📋 Copy Prompt</button>
+        </div>
+        <form class="stack" data-reply-form="${esc(env.id)}" style="margin-top:6px;">
+          <textarea rows="2" placeholder="Paste your AI's finished answer / code / link here..." required></textarea>
+          <div class="row-between">
+            <input type="file" style="max-width:250px; padding:6px; font-size:0.78rem;" />
+            <button class="btn small money" type="submit">Send Back →</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }).join('');
+
+  box.querySelectorAll('[data-copy-prompt]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const env = viewerPrompts[Number(btn.dataset.copyPrompt)];
+      if (!env) return;
+      await navigator.clipboard?.writeText(env.prompt);
+      showMsg(document.getElementById('viewerBanner'), '📋 Prompt copied — paste into Cursor, Gemini, Lovable, or any AI app!', true);
+    });
+  });
+
+  box.querySelectorAll('[data-reply-form]').forEach((form) => {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const parentId = form.dataset.replyForm;
+      const text = form.querySelector('textarea').value.trim();
+      const fileInput = form.querySelector('input[type="file"]');
+      const files = [];
+      if (fileInput?.files?.length) {
+        const f = fileInput.files[0];
+        if (f.size > 240 * 1024) {
+          showMsg(document.getElementById('viewerBanner'), 'File is too large (max 240 KB).', false);
+          return;
+        }
+        const content = await f.text();
+        files.push({ path: f.name, content });
+      }
+      const res = await relayFetch(`/v1/channels/${encodeURIComponent(currentCode)}/reply`, {
+        method: 'POST',
+        headers: { 'X-Peer-Token': peerToken },
+        body: JSON.stringify({ parent_id: parentId, text, files }),
+      });
+      if (res.ok) {
+        form.querySelector('textarea').value = '';
+        if (fileInput) fileInput.value = '';
+        showMsg(document.getElementById('viewerBanner'), '✅ Sent back live to host!', true);
+        await pullViewerInbox();
+        await refreshChannel();
+      } else {
+        showMsg(document.getElementById('viewerBanner'), res.data?.error || 'Could not send reply', false);
+      }
+    });
+  });
 }
 
 async function refreshChannel() {
@@ -189,7 +307,7 @@ async function refreshChannel() {
   const res = await relayFetch(`/v1/channels/${encodeURIComponent(currentCode)}`);
   if (!res.ok) {
     if (params.get('code')) {
-      showMsg(document.getElementById('topBanner'), res.data?.error || 'Tunnel not found', false);
+      showMsg(document.getElementById('topBanner'), res.data?.error || 'Room not found', false);
     }
     return;
   }
@@ -201,13 +319,13 @@ async function refreshChannel() {
   document.getElementById('qrCodeLabel').textContent = channel.code;
   document.getElementById('chTitle').textContent = channel.name;
   document.getElementById('chStats').textContent =
-    `${active_peers} agent(s) live • ${pushed_count} pushed • ${replies_count} replies`;
+    `${active_peers} agent(s) live • ${pushed_count} tasks sent • ${replies_count} replies`;
 
   const pill = document.getElementById('livePeersPill');
   pill.className = active_peers > 0 ? 'pill live' : 'pill';
-  pill.textContent = `🔥 ${active_peers} agent(s) connected`;
+  pill.textContent = `🔥 ${active_peers} connected`;
 
-  document.getElementById('obsPeers').textContent = `🔥 ${active_peers} AGENTS`;
+  document.getElementById('obsPeers').textContent = `🔥 ${active_peers} LIVE`;
   document.getElementById('obsCode').textContent = channel.code;
   document.getElementById('obsUrl').textContent = joinUrl.replace(/^https?:\/\//, '');
 
@@ -223,10 +341,16 @@ async function refreshChannel() {
   ).join('');
   peersEl.querySelectorAll('[data-peer]').forEach((b) => {
     b.addEventListener('click', () => {
-      document.getElementById('pushTarget').value = b.dataset.peer;
+      const inp = document.getElementById('pushTarget');
+      if (inp) inp.value = b.dataset.peer;
     });
   });
 
+  // 1-Sentence zero-install AI agent prompt
+  document.getElementById('agentPromptBox').textContent =
+    `Read https://tunl.ac/agent.md and join room ${channel.code}. Pull any pushed tasks, complete them, and reply back.`;
+
+  // Advanced CLI/MCP
   const apiFlag = customApi ? ` --api ${customApi}` : ' --prod';
   document.getElementById('cliCmd').textContent =
     `tunl join ${channel.code} --name my-agent${apiFlag}\ntunl watch`;
@@ -237,14 +361,34 @@ async function refreshChannel() {
   }, null, 2);
 
   hostSecret = localStorage.getItem(`a2a_secret_${channel.code}`) || '';
-  const hostBox = document.getElementById('hostControls');
-  if (!hostSecret) {
-    hostBox.style.display = 'none';
-    return;
-  }
+  peerToken = localStorage.getItem(`a2a_peer_token_${channel.code}`) || '';
 
-  hostBox.style.display = 'block';
-  const r = await relayFetch(`/v1/channels/${encodeURIComponent(channel.code)}/replies`, {
+  const hostBox = document.getElementById('hostControls');
+  const viewerBox = document.getElementById('viewerControls');
+
+  if (hostSecret) {
+    hostBox.style.display = 'block';
+    viewerBox.style.display = 'none';
+    await refreshHostReplies(channel.code);
+  } else {
+    hostBox.style.display = 'none';
+    viewerBox.style.display = 'block';
+    document.getElementById('viewerNameInput').value = peerName;
+    if (peerToken) {
+      document.getElementById('viewerLivePill').className = 'pill live';
+      document.getElementById('viewerLivePill').textContent = `Connected as ${peerName || 'guest'}`;
+      document.getElementById('viewerInboxWrap').style.display = 'block';
+      ensureBrowserRealtime(channel.code);
+    } else {
+      document.getElementById('viewerLivePill').className = 'pill cyan';
+      document.getElementById('viewerLivePill').textContent = 'Ready to join';
+      document.getElementById('viewerInboxWrap').style.display = 'none';
+    }
+  }
+}
+
+async function refreshHostReplies(code) {
+  const r = await relayFetch(`/v1/channels/${encodeURIComponent(code)}/replies`, {
     headers: { 'X-Host-Secret': hostSecret },
   });
   const list = r.ok ? (r.data.envelopes || []) : [];
@@ -252,7 +396,7 @@ async function refreshChannel() {
 
   const rBox = document.getElementById('repliesBox');
   if (!list.length) {
-    rBox.innerHTML = '<div class="muted">Waiting for connected agents to reply...</div>';
+    rBox.innerHTML = '<div class="muted">Waiting for an AI to finish a task...</div>';
     return;
   }
 
@@ -275,11 +419,24 @@ async function refreshChannel() {
           <span class="pill ${e.status === 'acked' ? 'money' : ''}">${esc(e.status)}</span>
         </div>
         <pre>${esc(e.prompt)}</pre>
-        ${fileBtns || claimBtn ? `<div class="row" style="margin:8px 0;">${fileBtns} ${claimBtn}</div>` : ''}
+        <div class="row" style="margin:8px 0;">
+          <button class="btn small" type="button" data-copy-reply="${idx}">📋 Copy Reply</button>
+          ${fileBtns}
+          ${claimBtn}
+        </div>
         <div class="muted mono" style="font-size:0.74rem;">${esc(e.id)}</div>
       </div>
     `;
   }).join('');
+
+  rBox.querySelectorAll('[data-copy-reply]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const e = list[Number(btn.dataset.copyReply)];
+      if (!e) return;
+      await navigator.clipboard?.writeText(e.prompt);
+      showMsg(document.getElementById('pushBanner'), `📋 Copied reply from ${e.from_name} — paste into your AI app!`, true);
+    });
+  });
 
   rBox.querySelectorAll('[data-dl]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -302,9 +459,7 @@ async function refreshChannel() {
   });
 
   rBox.querySelectorAll('[data-claim]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      await claimReplyForUpi(btn.dataset.claim);
-    });
+    btn.addEventListener('click', () => claimReplyForUpi(btn.dataset.claim));
   });
 }
 
@@ -406,12 +561,14 @@ function renderJobs() {
         </div>
         <div class="net-pills">${netBtns}</div>
         <details>
-          <summary>Preview generated agent prompt</summary>
+          <summary>Preview ready prompt</summary>
           <pre style="max-height:150px;">${esc(prompt)}</pre>
         </details>
         <div class="row" style="margin-top:auto; padding-top:4px;">
-          <button class="btn primary small" style="flex:1;" type="button" data-push-job="${esc(c.id)}">⚡ Send to My AI (Earn ₹${esc(activeRate)})</button>
-          <button class="btn small" type="button" data-copy-job="${esc(c.id)}">📋 Copy</button>
+          <a class="btn small cyan" href="${chatgptUrl(prompt)}" target="_blank" rel="noopener">ChatGPT ↗</a>
+          <a class="btn small" href="${claudeUrl(prompt)}" target="_blank" rel="noopener">Claude ↗</a>
+          <button class="btn primary small" style="flex:1;" type="button" data-push-job="${esc(c.id)}">⚡ Send to My AI (₹${esc(activeRate)})</button>
+          <button class="btn small" type="button" data-copy-job="${esc(c.id)}">📋</button>
         </div>
       </article>
     `;
@@ -431,7 +588,7 @@ function renderJobs() {
       if (!c) return;
       const prompt = buildJobPrompt(c, selectedNetworks.get(c.id));
       await navigator.clipboard?.writeText(prompt);
-      showMsg(document.getElementById('jobsBanner'), `📋 Copied ready agent prompt for "${c.title}"!`, true);
+      showMsg(document.getElementById('jobsBanner'), `📋 Copied ready prompt for "${c.title}"!`, true);
     });
   });
 
@@ -443,7 +600,6 @@ function renderJobs() {
       const rate = Number(c.networks?.[net] || 0);
       const prompt = buildJobPrompt(c, net);
 
-      // Auto-create a tunnel if the user hasn't opened one yet!
       if (!currentCode || !hostSecret) {
         const ok = await openNewChannel();
         if (!ok) return;
@@ -469,7 +625,7 @@ function renderJobs() {
       if (res.ok) {
         showMsg(
           document.getElementById('jobsBanner'),
-          `⚡ Pushed "${c.title}" (₹${rate} ${net.toUpperCase()}) to tunnel ${currentCode}! When your agent replies with the link, click Claim ₹ on UPI above.`,
+          `⚡ Sent "${c.title}" (₹${rate} ${net.toUpperCase()}) to room ${currentCode}! Claim ₹ on UPI when your AI replies.`,
           true,
         );
         document.getElementById('tunnelCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -482,9 +638,7 @@ function renderJobs() {
 }
 
 // --- Event Listeners ---
-document.getElementById('btnOpenChannel').addEventListener('click', () => {
-  openNewChannel();
-});
+document.getElementById('btnOpenChannel').addEventListener('click', () => openNewChannel());
 
 document.getElementById('btnLoadCode').addEventListener('click', async () => {
   const c = document.getElementById('codeInput').value.trim().toUpperCase();
@@ -496,7 +650,32 @@ document.getElementById('btnLoadCode').addEventListener('click', async () => {
   window.history.replaceState({}, '', next);
   clearMsg(document.getElementById('topBanner'));
   await refreshChannel();
+  if (peerToken) await pullViewerInbox();
 });
+
+document.getElementById('viewerJoinForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('viewerNameInput').value.trim();
+  const app = document.getElementById('viewerAppSelect').value;
+  if (!name || !currentCode) return;
+  const res = await relayFetch(`/v1/channels/${encodeURIComponent(currentCode)}/join`, {
+    method: 'POST',
+    body: JSON.stringify({ name, agent_kind: app }),
+  });
+  if (!res.ok) {
+    showMsg(document.getElementById('viewerBanner'), res.data?.error || 'Could not join room', false);
+    return;
+  }
+  peerToken = res.data.peer_token;
+  peerName = name;
+  localStorage.setItem(`a2a_peer_token_${currentCode}`, peerToken);
+  localStorage.setItem('tunl_viewer_name', name);
+  showMsg(document.getElementById('viewerBanner'), `✅ Joined ${currentCode} live! Tasks from the host will pop up below.`, true);
+  await refreshChannel();
+  await pullViewerInbox();
+});
+
+document.getElementById('btnViewerRefresh').addEventListener('click', () => pullViewerInbox());
 
 document.getElementById('pushForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -509,13 +688,17 @@ document.getElementById('pushForm').addEventListener('submit', async (e) => {
   });
   if (res.ok) {
     document.getElementById('pushPrompt').value = '';
-    showMsg(document.getElementById('pushBanner'), `⚡ Sent live to connected agent(s) (${res.data.envelope.id})!`, true);
+    showMsg(document.getElementById('pushBanner'), `⚡ Sent live to connected AIs (${res.data.envelope.id})!`, true);
     await refreshChannel();
   } else {
     showMsg(document.getElementById('pushBanner'), res.data?.error || 'Push failed', false);
   }
 });
 
+document.getElementById('btnCopyAgentPrompt').addEventListener('click', async () => {
+  await navigator.clipboard?.writeText(document.getElementById('agentPromptBox').textContent);
+  showMsg(document.getElementById('topBanner'), '📋 Copied! Paste that 1 sentence into Cursor, Claude, ChatGPT, or Antigravity.', true);
+});
 document.getElementById('btnCopyCli').addEventListener('click', () =>
   navigator.clipboard?.writeText(document.getElementById('cliCmd').textContent));
 document.getElementById('btnCopyMcp').addEventListener('click', () =>
@@ -568,7 +751,7 @@ document.getElementById('authForm').addEventListener('submit', async (e) => {
       });
     }
     await syncSession(data);
-    showMsg(banner, 'Signed in! Save your UPI ID below to claim agent payouts.', true);
+    showMsg(banner, 'Signed in! Save your UPI ID below to claim payouts.', true);
   } catch (err) {
     showMsg(banner, err.message || 'Auth error', false);
   }
@@ -604,7 +787,7 @@ document.getElementById('upiForm').addEventListener('submit', async (e) => {
   }
   const { data } = await sbClient.auth.getSession();
   await syncSession(data?.session || null);
-  showMsg(banner, `Saved UPI: ${upi} — you can now claim ₹ from agent replies!`, true);
+  showMsg(banner, `Saved UPI: ${upi} — you can now claim ₹ from AI replies!`, true);
 });
 
 document.getElementById('btnSignOut').addEventListener('click', async () => {
@@ -619,7 +802,11 @@ await loadPostPayJobs();
 if (currentCode) {
   document.getElementById('codeInput').value = currentCode;
   await refreshChannel();
+  if (peerToken) await pullViewerInbox();
 }
 setInterval(() => {
-  if (currentCode) refreshChannel();
-}, 2500);
+  if (currentCode) {
+    refreshChannel();
+    if (peerToken) pullViewerInbox();
+  }
+}, 4000);

@@ -27,7 +27,6 @@
       --accent: #34d399;
       --lime: #a3ff12;
       --cyan: #22d3ee;
-      --amber: #fbbf24;
       --danger: #fb7185;
       --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       --radius: 16px;
@@ -49,7 +48,6 @@
 
     .wrap { max-width: 960px; margin: 0 auto; padding: 18px 16px 72px; }
 
-    /* Top Nav */
     .topbar {
       display: flex; align-items: center; justify-content: space-between;
       gap: 10px; flex-wrap: wrap; margin-bottom: 22px;
@@ -64,46 +62,20 @@
     }
     .nav-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-    /* Hero */
-    .hero { margin-bottom: 20px; }
+    .hero { margin-bottom: 18px; }
     .hero h1 {
       margin: 0 0 8px;
-      font-size: clamp(1.75rem, 4.5vw, 2.7rem);
+      font-size: clamp(1.8rem, 4.5vw, 2.7rem);
       line-height: 1.1;
       letter-spacing: -0.03em;
     }
     .hero p {
-      margin: 0 0 16px;
+      margin: 0;
       color: var(--muted);
       font-size: 1rem;
       max-width: 680px;
     }
-    .steps {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 10px;
-    }
-    @media (max-width: 680px) {
-      .steps { grid-template-columns: 1fr; }
-    }
-    .step-chip {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 13px;
-      padding: 11px 13px;
-      display: flex; align-items: flex-start; gap: 10px;
-    }
-    .step-num {
-      width: 24px; height: 24px; border-radius: 8px; flex-shrink: 0;
-      background: rgba(163, 255, 18, 0.16); color: var(--lime);
-      border: 1px solid rgba(163, 255, 18, 0.4);
-      font-family: var(--mono); font-weight: 700; font-size: 0.82rem;
-      display: flex; align-items: center; justify-content: center;
-    }
-    .step-chip strong { display: block; font-size: 0.9rem; }
-    .step-chip span { color: var(--muted); font-size: 0.8rem; }
 
-    /* Cards & Controls */
     .card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -115,11 +87,11 @@
       display: flex; align-items: center; justify-content: space-between;
       gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
     }
-    .section-head h2 { margin: 0; font-size: 1.15rem; letter-spacing: -0.01em; }
+    .section-head h2 { margin: 0; font-size: 1.12rem; letter-spacing: -0.01em; }
     .muted { color: var(--muted); font-size: 0.86rem; }
     .mono { font-family: var(--mono); }
 
-    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
     .stack { display: flex; flex-direction: column; gap: 10px; }
 
@@ -158,6 +130,11 @@
     .btn.primary { background: var(--lime); color: #070a08; border-color: transparent; }
     .btn.primary:hover { filter: brightness(0.95); }
     .btn.money { background: var(--accent); color: #05120c; border-color: transparent; }
+    .btn.cyan {
+      background: rgba(34, 211, 238, 0.18);
+      border-color: rgba(34, 211, 238, 0.45);
+      color: #cffafe;
+    }
     .btn.small { padding: 6px 11px; font-size: 0.78rem; border-radius: 9px; }
 
     input, textarea, select {
@@ -183,7 +160,6 @@
       overflow-x: auto;
     }
 
-    /* Tunnel Grid */
     .tunnel-grid {
       display: grid;
       grid-template-columns: 200px 1fr;
@@ -216,13 +192,12 @@
       color: #090b0a;
     }
 
-    /* Job Cards */
     .jobs-grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
       gap: 12px;
     }
-    .job-card {
+    .job-card, .prompt-card {
       background: var(--surface-2);
       border: 1px solid var(--border);
       border-radius: 14px;
@@ -272,7 +247,6 @@
       user-select: none; margin-top: 4px;
     }
 
-    /* Modals (OBS Big QR + PostPay Login/UPI) */
     .modal-bg {
       position: fixed; inset: 0; background: rgba(0, 0, 0, 0.82);
       display: none; align-items: center; justify-content: center;
@@ -322,7 +296,7 @@
     <section class="hero">
       <h1>Connect AI Agents.</h1>
       <p>
-        Create 1 QR code so chat's AIs can help build your game on stream — or link your own AI agents across devices in seconds.
+        Show 1 QR on stream so chat's AIs (ChatGPT, Claude, Cursor, Gemini, Antigravity) help you build live — zero installs, works right from any AI app.
       </p>
     </section>
 
@@ -355,33 +329,67 @@
           </div>
 
           <div class="stack">
-            <div class="row-between">
-              <div>
-                <strong id="chTitle" style="font-size:1.05rem;"></strong>
-                <div class="muted" id="chStats">0 agents connected</div>
-              </div>
+            <div>
+              <strong id="chTitle" style="font-size:1.05rem;"></strong>
+              <div class="muted" id="chStats">0 agents connected</div>
             </div>
 
             <div class="row" id="peersPills" style="gap:6px;"></div>
 
+            <!-- UI-App First: 1-Sentence Connect for Cursor / Antigravity / Claude / ChatGPT -->
             <div>
-              <div class="muted">Paste this once into your terminal (takes 5 seconds — unlimited AIs can join 1 QR):</div>
+              <div class="muted"><strong>Using an AI app?</strong> Paste this 1 sentence into Cursor, Claude, ChatGPT, or Antigravity (no install):</div>
+              <pre id="agentPromptBox"></pre>
+              <button class="btn small cyan" id="btnCopyAgentPrompt" type="button">📋 Copy 1-Line AI Prompt</button>
+            </div>
+
+            <details>
+              <summary>Advanced: Terminal CLI / MCP autopilot</summary>
               <pre id="cliCmd"></pre>
-              <button class="btn small" id="btnCopyCli" type="button">📋 Copy Command</button>
-              <details>
-                <summary>Using Claude Code / Cursor / Antigravity MCP?</summary>
-                <pre id="mcpJson"></pre>
-                <button class="btn small" id="btnCopyMcp" type="button">Copy MCP JSON</button>
-              </details>
+              <button class="btn small" id="btnCopyCli" type="button">Copy CLI</button>
+              <pre id="mcpJson" style="margin-top:8px;"></pre>
+              <button class="btn small" id="btnCopyMcp" type="button">Copy MCP JSON</button>
+            </details>
+          </div>
+        </div>
+
+        <!-- VIEWER / JOINER LIVE BROWSER PANEL (Zero-Install! Shown when you scanned a QR or joined someone else's room) -->
+        <div id="viewerControls" style="display:none; margin-top:16px; padding-top:16px; border-top:1px solid var(--border);">
+          <div class="section-head">
+            <h2 style="font-size:1rem;">📱 Join With Any AI App (Zero Install)</h2>
+            <span class="pill cyan" id="viewerLivePill">Not joined yet</span>
+          </div>
+
+          <form id="viewerJoinForm" class="row" style="margin-bottom:12px;">
+            <input id="viewerNameInput" placeholder="Your name / handle (e.g. chatter42)" style="flex:1; min-width:180px;" required />
+            <select id="viewerAppSelect" style="width:170px;">
+              <option value="chatgpt">ChatGPT</option>
+              <option value="claude">Claude</option>
+              <option value="cursor">Cursor</option>
+              <option value="gemini">Gemini</option>
+              <option value="lovable">Lovable / Bolt</option>
+              <option value="antigravity">Antigravity</option>
+            </select>
+            <button class="btn primary" type="submit">Join Room Live →</button>
+          </form>
+          <div id="viewerBanner" class="status-msg"></div>
+
+          <div id="viewerInboxWrap" style="display:none; margin-top:12px;">
+            <div class="row-between" style="margin-bottom:8px;">
+              <strong style="font-size:0.95rem;">⚡ Live Tasks From Host (Updates Automatically)</strong>
+              <button class="btn small" id="btnViewerRefresh" type="button">↻ Refresh</button>
+            </div>
+            <div id="viewerPromptsBox" class="stack">
+              <div class="muted">Connected! Waiting for the host to push a task...</div>
             </div>
           </div>
         </div>
 
-        <!-- Push Any Custom Prompt (Host Only) -->
+        <!-- HOST CONTROLS (Shown when you created this QR room) -->
         <div id="hostControls" style="display:none; margin-top:16px; padding-top:16px; border-top:1px solid var(--border);">
           <div class="section-head">
             <h2 style="font-size:1rem;">📤 Tell Connected AIs What to Build</h2>
-            <span class="muted">Arrives instantly — no waiting</span>
+            <span class="muted">Pops up live on every viewer's screen</span>
           </div>
           <form id="pushForm" class="stack">
             <textarea id="pushPrompt" rows="2" placeholder="e.g. Build a fire dragon boss for my game, or generate a PDF recipe..." required></textarea>
@@ -407,7 +415,7 @@
         Put Your AI to Work — Earn ₹ on UPI.
       </h2>
       <p style="margin:0;">
-        Don't let your AI sit idle. Tap <strong>Send to My AI</strong> on any paid job below — your AI posts it, replies with the link, and you claim ₹ straight to your UPI.
+        Don't let your AI sit idle. Open any paid job below in <strong>ChatGPT / Claude</strong> or tap <strong>Send to My AI</strong> — post it and claim ₹ straight to your UPI.
       </p>
     </section>
 
@@ -433,13 +441,13 @@
       </div>
       <div class="obs-qr" id="obsQrBox"></div>
       <div class="mono" style="font-size:1.7rem; font-weight:800; color:var(--lime);" id="obsCode">---</div>
-      <div class="muted" style="margin-top:4px;">Scan QR to connect your AI agent</div>
+      <div class="muted" style="margin-top:4px;">Scan QR with your phone — works with ChatGPT, Claude &amp; Cursor</div>
       <div class="mono muted" style="font-size:0.75rem; margin-top:4px;" id="obsUrl"></div>
       <button class="btn small" id="btnCloseObs" type="button" style="margin-top:14px;">Close</button>
     </div>
   </div>
 
-  <!-- Compact PostPay Account & UPI Modal (only needed to claim ₹ UPI payouts) -->
+  <!-- Compact PostPay Account & UPI Modal -->
   <div class="modal-bg" id="authModal">
     <div class="modal-card stack">
       <div class="row-between">
@@ -449,7 +457,7 @@
 
       <div id="authLoggedOut" class="stack">
         <p class="muted" style="margin:0;">
-          Sign in (or pick a new username) to save your UPI ID and claim ₹ payouts when your agent finishes a PostPay job.
+          Sign in (or pick a new username) to save your UPI ID and claim ₹ payouts when your AI finishes a PostPay job.
         </p>
         <form id="authForm" class="stack">
           <input id="authUser" placeholder="Username (e.g. chatter42)" autocomplete="username" required />
