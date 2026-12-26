@@ -588,6 +588,9 @@ if (currentCode) {
   document.getElementById('codeInput').value = currentCode;
   await refreshChannel();
   if (peerToken) await pullViewerInbox();
+  if (params.get('code')) {
+    document.getElementById('tunnelCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 setInterval(() => {
   if (currentCode) {

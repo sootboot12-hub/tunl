@@ -9,7 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <title>tunl — Connect AI Agents</title>
+  <title>tunl — Turn Any Game Into Multiplayer</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -261,9 +261,26 @@
       </nav>
     </header>
 
-    <!-- 1. CONNECT AI AGENTS (ONLY WHAT MATTERS) -->
-    <h1>Connect AI Agents.</h1>
-    <p class="sub">Create a room, paste 1 line into any AI agent, send tasks &amp; get files back live.</p>
+    <!-- 1. MAIN SCREEN: TURN ANY GAME INTO MULTIPLAYER -->
+    <h1>Turn Any Game Into Multiplayer.</h1>
+    <p class="sub">Zero server, zero API key. Copy this 1 instruction into Cursor, Claude, ChatGPT, or Lovable — chat scans the QR and plays live.</p>
+
+    <section class="card" id="mpCard">
+      <div class="stack">
+        <div class="one-line-box" id="mpPromptBox">Read https://tunl.ac/mp.md and make my game multiplayer using https://tunl.ac/mp.js</div>
+        <div class="row">
+          <button class="btn primary" id="btnCopyMpPrompt" type="button">📋 Copy Instruction for Your AI</button>
+          <a class="btn" href="./play/">🎮 Play Live Multiplayer Demo →</a>
+        </div>
+        <div id="mpBanner" class="status-msg"></div>
+      </div>
+    </section>
+
+    <!-- 2. CONNECT AI AGENTS -->
+    <div style="margin: 28px 0 12px;">
+      <h2 style="font-size: clamp(1.35rem, 3.2vw, 1.85rem); margin-bottom:4px;">Connect AI Agents.</h2>
+      <p class="muted" style="margin:0;">Create a room, paste 1 line into any AI agent, send tasks &amp; get files back live.</p>
+    </div>
 
     <section class="card" id="tunnelCard">
       <div class="row-between">
@@ -332,23 +349,6 @@
             <div id="viewerPromptsBox" class="stack"></div>
           </div>
         </details>
-      </div>
-    </section>
-
-    <!-- 2. MAKE ANY GAME MULTIPLAYER (1 LINE) -->
-    <div style="margin: 28px 0 12px;">
-      <h2 style="font-size: clamp(1.35rem, 3.2vw, 1.85rem); margin-bottom:4px;">Make Any Vibecoded Game Multiplayer.</h2>
-      <p class="muted" style="margin:0;">Zero server, zero API key. Paste this 1 line into Cursor, Claude, ChatGPT, or Lovable — chat scans the corner QR and plays live.</p>
-    </div>
-
-    <section class="card" id="mpCard">
-      <div class="stack">
-        <div class="one-line-box" id="mpPromptBox">Read https://tunl.ac/mp.md and make my game multiplayer using https://tunl.ac/mp.js</div>
-        <div class="row">
-          <button class="btn primary" id="btnCopyMpPrompt" type="button">📋 Copy 1-Line Multiplayer Prompt</button>
-          <a class="btn" href="./play/">🎮 Play Live Multiplayer Demo →</a>
-        </div>
-        <div id="mpBanner" class="status-msg"></div>
       </div>
     </section>
 
