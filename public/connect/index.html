@@ -229,17 +229,41 @@
         const rBox = document.getElementById('repliesBox');
         const list = r.ok ? (r.data.envelopes || []) : [];
         rBox.innerHTML = list.length
-          ? list.map((e) => `
+          ? list.map((e, idx) => {
+              const fileBtns = (e.files || []).map((f, fIdx) =>
+                `<button class="btn small primary" type="button" data-dl="${idx}:${fIdx}">⬇ Download ${f.path.replaceAll('<','&lt;')}</button>`
+              ).join(' ');
+              return `
               <div class="item">
                 <div class="row">
                   <strong>${e.from_name}</strong>
                   <span class="pill">${e.status}</span>
                 </div>
-                <pre>${e.prompt}</pre>
+                <pre>${e.prompt.replaceAll('<','&lt;')}</pre>
+                ${fileBtns ? `<div class="row" style="justify-content:flex-start; margin:8px 0;">${fileBtns}</div>` : ''}
                 <div class="muted" style="font-family:var(--mono);font-size:0.75rem;">${e.id} (reply to ${e.parent_id || '-'})</div>
               </div>
-            `).join('')
+            `;
+            }).join('')
           : `<div class="muted">Waiting for your agent to reply...</div>`;
+
+        rBox.querySelectorAll('[data-dl]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const [ei, fi] = btn.dataset.dl.split(':').map(Number);
+            const file = list[ei]?.files?.[fi];
+            if (!file) return;
+            const mime = file.path.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'text/plain;charset=utf-8';
+            const blob = new Blob([file.content], { type: mime });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = file.path.split('/').pop() || 'file.txt';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+          });
+        });
       } else {
         hostBox.style.display = 'none';
       }
