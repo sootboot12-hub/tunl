@@ -153,12 +153,12 @@ function buildJobPrompt(campaign, network) {
     .join('\n');
 }
 
-async function openNewChannel(mode = 'broadcast') {
+async function openNewChannel() {
   const res = await relayFetch('/v1/channels', {
     method: 'POST',
     body: JSON.stringify({
-      name: mode === 'broadcast' ? 'Live Agent Swarm' : 'My Agent Tunnel',
-      mode,
+      name: 'Live Agent Tunnel',
+      mode: 'broadcast',
     }),
   });
   if (!res.ok) {
@@ -199,7 +199,7 @@ async function refreshChannel() {
   const joinUrl = buildJoinUrl(channel.code);
 
   document.getElementById('qrCodeLabel').textContent = channel.code;
-  document.getElementById('chTitle').textContent = `${channel.name} (${channel.mode === 'broadcast' ? 'Swarm' : '1-to-1'})`;
+  document.getElementById('chTitle').textContent = channel.name;
   document.getElementById('chStats').textContent =
     `${active_peers} agent(s) live • ${pushed_count} pushed • ${replies_count} replies`;
 
@@ -443,9 +443,9 @@ function renderJobs() {
       const rate = Number(c.networks?.[net] || 0);
       const prompt = buildJobPrompt(c, net);
 
-      // Auto-create a personal tunnel if the user hasn't opened one yet!
+      // Auto-create a tunnel if the user hasn't opened one yet!
       if (!currentCode || !hostSecret) {
-        const ok = await openNewChannel('direct');
+        const ok = await openNewChannel();
         if (!ok) return;
       }
 
@@ -483,7 +483,7 @@ function renderJobs() {
 
 // --- Event Listeners ---
 document.getElementById('btnOpenChannel').addEventListener('click', () => {
-  openNewChannel(document.getElementById('channelMode').value);
+  openNewChannel();
 });
 
 document.getElementById('btnLoadCode').addEventListener('click', async () => {
