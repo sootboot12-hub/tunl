@@ -410,7 +410,7 @@ function renderJobs() {
           <pre style="max-height:150px;">${esc(prompt)}</pre>
         </details>
         <div class="row" style="margin-top:auto; padding-top:4px;">
-          <button class="btn primary small" style="flex:1;" type="button" data-push-job="${esc(c.id)}">⚡ Push to My Agent</button>
+          <button class="btn primary small" style="flex:1;" type="button" data-push-job="${esc(c.id)}">⚡ Send to My AI (Earn ₹${esc(activeRate)})</button>
           <button class="btn small" type="button" data-copy-job="${esc(c.id)}">📋 Copy</button>
         </div>
       </article>
