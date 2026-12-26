@@ -21,6 +21,9 @@ struct StoredChannel {
     host_secret: String,
     peers: Vec<StoredPeer>,
     envelopes: Vec<Envelope>,
+    /// Per-peer delivered envelope keys (`peer_id::envelope_id`) for broadcast fan-out.
+    #[serde(default)]
+    delivered_keys: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -254,6 +257,7 @@ fn route(
                     host_secret: host_secret.clone(),
                     peers: Vec::new(),
                     envelopes: Vec::new(),
+                    delivered_keys: std::collections::HashSet::new(),
                 },
             );
             save(state_file, &db);
@@ -371,7 +375,9 @@ fn route(
                 return err_resp(401, "invalid X-Peer-Token");
             };
             p.peer.last_seen = Utc::now();
+            let peer_id = p.peer.id.clone();
             let peer_name = p.peer.name.clone();
+            let is_direct = ch.channel.mode == "direct";
             let mut envelopes = Vec::new();
             for env in &mut ch.envelopes {
                 if env.direction != "push" {
@@ -382,13 +388,22 @@ fn route(
                         continue;
                     }
                 }
-                if unread && env.status != "queued" {
+                let dkey = format!("{peer_id}::{}", env.id);
+                let already = ch.delivered_keys.contains(&dkey);
+                if unread && already {
                     continue;
                 }
-                if env.status == "queued" {
-                    env.status = "delivered".into();
+                if !already {
+                    ch.delivered_keys.insert(dkey);
+                    if is_direct && env.status == "queued" {
+                        env.status = "delivered".into();
+                    }
                 }
-                envelopes.push(env.clone());
+                let mut cloned = env.clone();
+                if cloned.status == "queued" {
+                    cloned.status = "delivered".into();
+                }
+                envelopes.push(cloned);
             }
             save(state_file, &db);
             json_resp(200, &ListEnvelopesResponse { envelopes })

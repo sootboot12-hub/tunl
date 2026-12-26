@@ -20,6 +20,8 @@ hex = "0.4"
 glob-match = "0.2"
 clap = { version = "4", features = ["derive", "env"] }
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+tungstenite = { version = "0.24", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tiny_http = "0.12"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rand = "0.8"

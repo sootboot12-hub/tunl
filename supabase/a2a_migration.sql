@@ -57,14 +57,26 @@ create index if not exists idx_tunl_a2a_envelopes_channel
 create index if not exists idx_tunl_a2a_envelopes_parent
   on tunl.a2a_envelopes (parent_id);
 
+-- 3b. Per-peer delivery ledger (enables 1-to-many broadcast fan-out on 1 QR code)
+create table if not exists tunl.a2a_deliveries (
+  envelope_id text not null references tunl.a2a_envelopes(id) on delete cascade,
+  peer_id text not null references tunl.a2a_peers(id) on delete cascade,
+  delivered_at timestamptz not null default now(),
+  primary key (envelope_id, peer_id)
+);
+
+create index if not exists idx_tunl_a2a_deliveries_peer
+  on tunl.a2a_deliveries (peer_id, delivered_at desc);
+
 -- 4. Lock down tables via RLS (a2a-relay & postpay-push-job Edge Functions use service_role)
 grant usage on schema tunl to service_role;
-grant all on table tunl.a2a_channels, tunl.a2a_peers, tunl.a2a_envelopes to service_role;
+grant all on table tunl.a2a_channels, tunl.a2a_peers, tunl.a2a_envelopes, tunl.a2a_deliveries to service_role;
 grant select on table tunl.a2a_channels to authenticated;
 
 alter table tunl.a2a_channels enable row level security;
 alter table tunl.a2a_peers enable row level security;
 alter table tunl.a2a_envelopes enable row level security;
+alter table tunl.a2a_deliveries enable row level security;
 
 -- Authenticated tunl.ac users can list their own channels' non-secret metadata
 drop policy if exists "tunl_a2a_channels_owner_select" on tunl.a2a_channels;

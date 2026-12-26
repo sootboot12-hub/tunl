@@ -132,6 +132,28 @@ Deno.serve(async (req: Request) => {
         .single();
 
       if (envErr) return jsonResp({ error: envErr.message }, 500);
+
+      // Wake up peer WebSockets immediately via Supabase Realtime Broadcast
+      try {
+        await fetch(`${supabaseUrl.replace(/\/+$/, '')}/realtime/v1/api/broadcast`, {
+          method: 'POST',
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            messages: [
+              {
+                topic: `a2a:${channel.code}`,
+                event: 'push',
+                payload: { envelope_id: envId, to_peer: envelope.to_peer ?? null },
+              },
+            ],
+          }),
+        });
+      } catch {}
+
       return jsonResp({ ok: true, envelope }, 201);
     }
 

@@ -1,6 +1,7 @@
 mod api;
 mod mcp;
 mod qr;
+mod realtime;
 mod relay;
 mod state;
 
@@ -8,14 +9,11 @@ use api::A2aClient;
 use clap::{Parser, Subcommand, ValueEnum};
 use mcp::{read_local_files, run_mcp_stdio, write_files_safely, McpConfig, McpRole};
 use qr::render_terminal_qr;
+use realtime::run_watch;
 use state::{
     load_host, load_peer, save_host, save_peer, HostState, PeerState, DEFAULT_API_URL, PROD_API_URL,
 };
-use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
-use std::thread;
-use std::time::Duration;
 use tunl_core::*;
 
 #[derive(Parser, Debug)]
@@ -82,14 +80,20 @@ enum Commands {
         dir: PathBuf,
     },
 
-    /// [Peer] Continuously listen for remote pushed prompts and optionally hand them to a local agent command
+    /// [Peer] Listen live for remote pushed prompts (uses Supabase Realtime WebSocket in --prod)
     Watch {
-        /// Poll interval in seconds
+        /// Poll interval in seconds (used only for local relay or --poll fallback)
         #[arg(long, default_value_t = 3)]
         interval: u64,
         /// Optional command template to execute when a prompt arrives (supports {prompt_file} and {envelope_id})
         #[arg(long)]
         exec: Option<String>,
+        /// Exit cleanly right after receiving the first prompt
+        #[arg(long, default_value_t = false)]
+        once: bool,
+        /// Force HTTP polling instead of Realtime WebSocket
+        #[arg(long, default_value_t = false)]
+        poll: bool,
         #[arg(long, default_value = ".")]
         dir: PathBuf,
     },
@@ -299,44 +303,12 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Watch {
             interval,
             exec,
+            once,
+            poll,
             dir,
         } => {
             let st = load_peer(&dir)?;
-            let client = A2aClient::new(&st.api_url);
-            eprintln!(
-                "Watching channel {} as '{}' (poll {}s)...",
-                st.join_code, st.peer_name, interval
-            );
-            loop {
-                if let Ok(resp) = client.peer_inbox(&st.join_code, &st.peer_token, true) {
-                    for env in resp.envelopes {
-                        let inbox_dir = dir.join(".tunl-a2a").join("inbox").join(&env.id);
-                        fs::create_dir_all(&inbox_dir).map_err(|e| e.to_string())?;
-                        let prompt_file = inbox_dir.join("PROMPT.md");
-                        fs::write(&prompt_file, &env.prompt).map_err(|e| e.to_string())?;
-                        if !env.files.is_empty() {
-                            let _ = write_files_safely(&inbox_dir, &env.files, &[]);
-                        }
-                        println!(
-                            "[PUSH RECEIVED] {} from {} -> {}",
-                            env.id,
-                            env.from_name,
-                            prompt_file.display()
-                        );
-                        if let Some(ref tpl) = exec {
-                            let cmd = tpl
-                                .replace("{prompt_file}", &prompt_file.display().to_string())
-                                .replace("{envelope_id}", &env.id);
-                            let _ = Command::new("sh")
-                                .arg("-c")
-                                .arg(&cmd)
-                                .current_dir(&dir)
-                                .status();
-                        }
-                    }
-                }
-                thread::sleep(Duration::from_secs(interval.max(1)));
-            }
+            run_watch(&st, &dir, interval, exec.as_deref(), once, poll)
         }
 
         Commands::Reply {

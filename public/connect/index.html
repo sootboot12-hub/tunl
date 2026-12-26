@@ -88,7 +88,13 @@
       </p>
 
       <div class="row" id="openRow">
-        <button class="btn primary" id="btnOpenChannel" type="button">⚡ Open New A2A Channel</button>
+        <div class="row" style="gap:6px;">
+          <select id="channelMode" style="width:170px;">
+            <option value="broadcast">Swarm (1 QR → Many)</option>
+            <option value="direct">Direct (1-to-1)</option>
+          </select>
+          <button class="btn primary" id="btnOpenChannel" type="button">⚡ Open New A2A Channel</button>
+        </div>
         <div class="row" style="gap:6px;">
           <input id="codeInput" placeholder="Or enter code (e.g. TNL-482)" style="width:210px; text-transform:uppercase; font-family:var(--mono);" />
           <button class="btn" id="btnLoadCode" type="button">Open</button>
@@ -104,6 +110,7 @@
             <div class="muted">ACTIVE CHANNEL</div>
             <h2 id="chTitle" style="font-size:1.3rem; margin:2px 0;"></h2>
             <div class="muted" id="chStats">0 peers connected</div>
+            <div class="row" id="peersPills" style="justify-content:flex-start; gap:6px; margin-top:8px;"></div>
           </div>
           <div class="qr-box" id="qrBox"><span class="muted">QR</span></div>
         </div>
@@ -203,6 +210,16 @@
       document.getElementById('chTitle').textContent = `${channel.code} — ${channel.name}`;
       document.getElementById('chStats').textContent =
         `${active_peers} active peer(s) • ${pushed_count} pushed • ${replies_count} replies • mode: ${channel.mode}`;
+      const pEl = document.getElementById('peersPills');
+      pEl.innerHTML = (peers || []).slice(0, 20).map((p) =>
+        `<span class="pill" style="cursor:pointer;" data-peer="${p.name.replaceAll('"', '&quot;')}">${p.name.replaceAll('<','&lt;')} (${p.agent_kind.replaceAll('<','&lt;')})</span>`
+      ).join('');
+      pEl.querySelectorAll('[data-peer]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const inp = document.getElementById('pushTarget');
+          if (inp) inp.value = el.dataset.peer;
+        });
+      });
 
       const joinUrl = `${window.location.origin}${window.location.pathname}?code=${encodeURIComponent(channel.code)}${params.get('api') ? `&api=${encodeURIComponent(params.get('api'))}` : ''}`;
       renderQr(joinUrl);
@@ -270,9 +287,10 @@
     }
 
     document.getElementById('btnOpenChannel').addEventListener('click', async () => {
+      const mode = document.getElementById('channelMode')?.value || 'broadcast';
       const res = await apiFetch('/v1/channels', {
         method: 'POST',
-        body: JSON.stringify({ name: 'My Agent Tunnel', mode: 'direct' }),
+        body: JSON.stringify({ name: mode === 'broadcast' ? 'Agent Swarm' : 'My Agent Tunnel', mode }),
       });
       if (!res.ok) {
         showBanner(document.getElementById('topBanner'), res.data?.error || 'Failed opening channel', false);

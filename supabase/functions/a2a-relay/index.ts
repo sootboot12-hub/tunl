@@ -220,6 +220,49 @@ async function verifyPeer(sb: ReturnType<typeof getServiceClient>, code: string,
   return { channel, peer };
 }
 
+async function broadcastRealtimeWakeup(
+  channelCode: string,
+  event: string,
+  payload: Record<string, unknown>,
+) {
+  const url = Deno.env.get('SUPABASE_URL') ?? '';
+  const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  const anonKey = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+  const key = serviceKey || anonKey;
+  if (!url || !key) return;
+  const endpoint = `${url.replace(/\/+$/, '')}/realtime/v1/api/broadcast`;
+  const body = JSON.stringify({
+    messages: [
+      {
+        topic: `a2a:${channelCode.toUpperCase()}`,
+        event,
+        payload,
+        private: false,
+      },
+    ],
+  });
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+      },
+      body,
+    });
+    if (!res.ok && anonKey && key !== anonKey) {
+      await fetch(endpoint, {
+        method: 'POST',
+        headers: { apikey: anonKey, 'Content-Type': 'application/json' },
+        body,
+      });
+    }
+  } catch (err) {
+    console.warn('realtime broadcast skipped:', err);
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
 
@@ -377,6 +420,12 @@ Deno.serve(async (req: Request) => {
         .single();
       if (error) return errResp(error.message, 500);
 
+      // Wake up all connected Realtime WebSocket peers in <100ms (metadata ping only; content stays gated by X-Peer-Token)
+      await broadcastRealtimeWakeup(auth.channel.code, 'push', {
+        envelope_id: envId,
+        to_peer: row.to_peer ?? null,
+      });
+
       return jsonResp({ envelope: await hydrateEnvelope(sb, row) }, 201);
     }
 
@@ -386,26 +435,57 @@ Deno.serve(async (req: Request) => {
       if ('error' in auth) return auth.error;
       const unread = url.searchParams.get('unread') === '1';
 
-      let q = sb
-        .schema('tunl')
-        .from('a2a_envelopes')
-        .select('*')
-        .eq('channel_id', auth.channel.id)
-        .eq('direction', 'push')
-        .order('created_at', { ascending: true });
-      if (unread) q = q.eq('status', 'queued');
-      const { data: rows } = await q;
+      const [envRes, delivRes] = await Promise.all([
+        sb
+          .schema('tunl')
+          .from('a2a_envelopes')
+          .select('*')
+          .eq('channel_id', auth.channel.id)
+          .eq('direction', 'push')
+          .order('created_at', { ascending: true }),
+        sb
+          .schema('tunl')
+          .from('a2a_deliveries')
+          .select('envelope_id')
+          .eq('peer_id', auth.peer.id),
+      ]);
 
-      const matched = (rows ?? []).filter(
-        (r: Record<string, unknown>) =>
-          !r.to_peer || String(r.to_peer).toLowerCase() === String(auth.peer.name).toLowerCase(),
+      const deliveredSet = new Set(
+        (delivRes.data ?? []).map((d: Record<string, unknown>) => String(d.envelope_id)),
       );
 
-      const queuedIds = matched
-        .filter((r: Record<string, unknown>) => r.status === 'queued')
-        .map((r: Record<string, unknown>) => r.id);
-      if (queuedIds.length > 0) {
-        await sb.schema('tunl').from('a2a_envelopes').update({ status: 'delivered' }).in('id', queuedIds);
+      const matched = (envRes.data ?? []).filter((r: Record<string, unknown>) => {
+        if (r.to_peer && String(r.to_peer).toLowerCase() !== String(auth.peer.name).toLowerCase()) {
+          return false;
+        }
+        if (unread && deliveredSet.has(String(r.id))) {
+          return false;
+        }
+        return true;
+      });
+
+      const newlyDelivered = matched
+        .filter((r: Record<string, unknown>) => !deliveredSet.has(String(r.id)))
+        .map((r: Record<string, unknown>) => ({
+          envelope_id: String(r.id),
+          peer_id: String(auth.peer.id),
+        }));
+
+      if (newlyDelivered.length > 0) {
+        await sb
+          .schema('tunl')
+          .from('a2a_deliveries')
+          .upsert(newlyDelivered, { onConflict: 'envelope_id,peer_id', ignoreDuplicates: true });
+
+        if (auth.channel.mode === 'direct') {
+          const directIds = newlyDelivered.map((d) => d.envelope_id);
+          await sb
+            .schema('tunl')
+            .from('a2a_envelopes')
+            .update({ status: 'delivered' })
+            .in('id', directIds)
+            .eq('status', 'queued');
+        }
       }
 
       const envelopes = await Promise.all(
