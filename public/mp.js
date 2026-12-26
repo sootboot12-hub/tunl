@@ -223,44 +223,64 @@
       }
     }
 
-    async function resolveGateAndConnect() {
-      if (closed) return;
-      if (typeof global.fetch === 'function' && opts.skipGate !== true) {
-        try {
-          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-          const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 2500) : null;
-          const originStr = (global.location && global.location.origin && global.location.origin !== 'null')
-            ? global.location.origin
-            : '';
-          const res = await global.fetch(gateBase + '/v1/connect', {
-            method: 'POST',
-            headers: { apikey: apiKey, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              game_id: gameId,
-              room_code: code,
-              player_id: myId,
-              engine: engine,
-              origin: originStr,
-            }),
-            signal: ctrl ? ctrl.signal : undefined,
-          });
-          if (timer) clearTimeout(timer);
-          const data = await res.json().catch(function () { return {}; });
-          if (res.status === 429 || data.allowed === false) {
-            emitError(data.error || 'Game concurrent player limit reached.');
-            return;
-          }
-          if (res.ok && data.allowed) {
-            if (data.topic) topic = data.topic;
-            if (data.ws_url) wsUrl = data.ws_url;
-            room.plan = data.plan || 'free';
-            room.maxCcu = Number(data.max_ccu || 20);
-          }
-        } catch {
-          // Graceful fallback to default direct relay URL if gate is unreachable
+    async function verifyWithGate() {
+      if (closed || typeof global.fetch !== 'function' || opts.skipGate === true) return;
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 3000) : null;
+        const originStr = (global.location && global.location.origin && global.location.origin !== 'null')
+          ? global.location.origin
+          : '';
+        const res = await global.fetch(gateBase + '/v1/connect', {
+          method: 'POST',
+          headers: { apikey: apiKey, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            game_id: gameId,
+            room_code: code,
+            player_id: myId,
+            engine: engine,
+            origin: originStr,
+          }),
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (timer) clearTimeout(timer);
+        if (closed) return;
+        const data = await res.json().catch(function () { return {}; });
+        if (res.status === 429 || data.allowed === false) {
+          closed = true;
+          connected = false;
+          clearInterval(hbTimer);
+          clearInterval(gateHbTimer);
+          clearTimeout(reconnectTimer);
+          if (ws) { try { ws.close(); } catch {} }
+          emitError(data.error || 'Game concurrent player limit reached.');
+          return;
         }
+        if (res.ok && data.allowed) {
+          room.plan = data.plan || 'free';
+          room.maxCcu = Number(data.max_ccu || 20);
+          const nextTopic = data.topic || topic;
+          const nextWsUrl = data.ws_url || wsUrl;
+          if (nextTopic !== topic || nextWsUrl !== wsUrl) {
+            topic = nextTopic;
+            wsUrl = nextWsUrl;
+            clearInterval(hbTimer);
+            clearInterval(gateHbTimer);
+            clearTimeout(reconnectTimer);
+            reconnectTimer = null;
+            if (ws) {
+              const prev = ws;
+              ws = null;
+              prev.onclose = null;
+              prev.onerror = null;
+              try { prev.close(); } catch {}
+            }
+            connectSocket();
+          }
+        }
+      } catch {
+        // Keep active direct WebSocket connection if gate is temporarily unreachable
       }
-      connectSocket();
     }
 
     function sendGateHeartbeat() {
@@ -577,7 +597,8 @@
       },
     };
 
-    resolveGateAndConnect();
+    connectSocket();
+    verifyWithGate();
     return room;
   }
 

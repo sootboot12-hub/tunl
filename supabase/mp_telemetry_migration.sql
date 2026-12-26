@@ -57,3 +57,111 @@ begin
   return removed;
 end;
 $$;
+
+-- 5. Single-roundtrip atomic connect RPC (replaces 4 sequential HTTP queries)
+create or replace function tunl.mp_connect(
+  p_game_id text,
+  p_room_code text,
+  p_player_id text,
+  p_engine text default 'web',
+  p_origin text default ''
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = tunl
+as $$
+declare
+  v_max_ccu integer := 20;
+  v_plan text := 'free';
+  v_other_ccu integer := 0;
+begin
+  select g.max_ccu, g.plan
+    into v_max_ccu, v_plan
+  from tunl.mp_games g
+  where g.game_id = p_game_id;
+
+  if not found then
+    v_max_ccu := 20;
+    v_plan := 'free';
+  end if;
+
+  select count(*)::integer
+    into v_other_ccu
+  from tunl.mp_sessions s
+  where s.game_id = p_game_id
+    and s.player_id <> p_player_id
+    and s.last_seen >= now() - interval '90 seconds';
+
+  if v_other_ccu >= v_max_ccu then
+    return jsonb_build_object(
+      'allowed', false,
+      'game_id', p_game_id,
+      'active_ccu', v_other_ccu,
+      'max_ccu', v_max_ccu,
+      'plan', v_plan,
+      'error', format('Game ''%s'' reached the %s limit (%s concurrent players). Upgrade plan at tunl.ac.', p_game_id, v_plan, v_max_ccu)
+    );
+  end if;
+
+  insert into tunl.mp_games (game_id, origin, engine, plan, max_ccu, total_joins, last_seen)
+  values (p_game_id, coalesce(p_origin, ''), coalesce(p_engine, 'web'), 'free', 20, 1, now())
+  on conflict (game_id) do update
+  set origin = case when excluded.origin <> '' then excluded.origin else tunl.mp_games.origin end,
+      engine = excluded.engine,
+      total_joins = tunl.mp_games.total_joins + 1,
+      last_seen = now()
+  returning max_ccu, plan into v_max_ccu, v_plan;
+
+  insert into tunl.mp_sessions (game_id, room_code, player_id, engine, last_seen)
+  values (p_game_id, p_room_code, p_player_id, coalesce(p_engine, 'web'), now())
+  on conflict (game_id, room_code, player_id) do update
+  set engine = excluded.engine,
+      last_seen = now();
+
+  if random() < 0.05 then
+    delete from tunl.mp_sessions where last_seen < now() - interval '5 minutes';
+  end if;
+
+  return jsonb_build_object(
+    'allowed', true,
+    'game_id', p_game_id,
+    'room_code', p_room_code,
+    'active_ccu', v_other_ccu + 1,
+    'max_ccu', v_max_ccu,
+    'plan', v_plan
+  );
+end;
+$$;
+
+-- 6. Single-roundtrip heartbeat RPC
+create or replace function tunl.mp_heartbeat(
+  p_game_id text,
+  p_room_code text,
+  p_player_id text,
+  p_engine text default 'web'
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = tunl
+as $$
+begin
+  insert into tunl.mp_games (game_id, engine, last_seen)
+  values (p_game_id, coalesce(p_engine, 'web'), now())
+  on conflict (game_id) do update
+  set last_seen = now();
+
+  insert into tunl.mp_sessions (game_id, room_code, player_id, engine, last_seen)
+  values (p_game_id, p_room_code, p_player_id, coalesce(p_engine, 'web'), now())
+  on conflict (game_id, room_code, player_id) do update
+  set engine = excluded.engine,
+      last_seen = now();
+
+  return true;
+end;
+$$;
+
+grant execute on function tunl.cleanup_stale_mp_sessions() to service_role;
+grant execute on function tunl.mp_connect(text, text, text, text, text) to service_role;
+grant execute on function tunl.mp_heartbeat(text, text, text, text) to service_role;

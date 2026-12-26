@@ -101,7 +101,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // POST /v1/connect — Register/meter game join, enforce CCU cap, return isolated topic + ws_url
+    // POST /v1/connect — Single-RPC atomic game join, CCU cap, and dynamic ws_url
     if (req.method === 'POST' && routePath === '/v1/connect') {
       const body = await req.json().catch(() => ({}));
       const gameId = cleanSlug(body.game_id, 'default-game', 40);
@@ -109,104 +109,20 @@ Deno.serve(async (req: Request) => {
       const playerId = cleanSlug(body.player_id, `p-${crypto.randomUUID().slice(0, 8)}`, 36);
       const engine = cleanSlug(body.engine, 'web', 20);
       const origin = String(body.origin ?? req.headers.get('origin') ?? '').slice(0, 160);
-      const nowIso = new Date().toISOString();
 
-      const { data: existingGame } = await sb
-        .schema('tunl')
-        .from('mp_games')
-        .select('*')
-        .eq('game_id', gameId)
-        .maybeSingle();
+      const { data, error } = await sb.schema('tunl').rpc('mp_connect', {
+        p_game_id: gameId,
+        p_room_code: roomCode,
+        p_player_id: playerId,
+        p_engine: engine,
+        p_origin: origin,
+      });
 
-      const maxCcu = Number(existingGame?.max_ccu ?? 20);
-      const plan = String(existingGame?.plan ?? 'free');
+      if (error) throw new Error(error.message);
+      const result = (data ?? {}) as Record<string, unknown>;
 
-      const cutoff = new Date(Date.now() - ACTIVE_WINDOW_MS).toISOString();
-      const { count } = await sb
-        .schema('tunl')
-        .from('mp_sessions')
-        .select('player_id', { count: 'exact', head: true })
-        .eq('game_id', gameId)
-        .neq('player_id', playerId)
-        .gte('last_seen', cutoff);
-
-      const otherActiveCcu = count ?? 0;
-      if (otherActiveCcu >= maxCcu) {
-        return jsonResp(
-          {
-            allowed: false,
-            error: `Game '${gameId}' reached the ${plan} limit (${maxCcu} concurrent players). Upgrade plan at tunl.ac.`,
-            game_id: gameId,
-            active_ccu: otherActiveCcu,
-            max_ccu: maxCcu,
-            plan,
-          },
-          429,
-        );
-      }
-
-      if (!existingGame) {
-        const { error: insErr } = await sb.schema('tunl').from('mp_games').insert({
-          game_id: gameId,
-          origin,
-          engine,
-          plan: 'free',
-          max_ccu: 20,
-          total_joins: 1,
-          last_seen: nowIso,
-        });
-        if (insErr) {
-          // Concurrent first-join race: game row was just inserted by another player
-          const { data: raced } = await sb
-            .schema('tunl')
-            .from('mp_games')
-            .select('origin, total_joins')
-            .eq('game_id', gameId)
-            .maybeSingle();
-          if (raced) {
-            await sb
-              .schema('tunl')
-              .from('mp_games')
-              .update({
-                origin: origin || raced.origin,
-                engine,
-                total_joins: Number(raced.total_joins ?? 0) + 1,
-                last_seen: nowIso,
-              })
-              .eq('game_id', gameId);
-          }
-        }
-      } else {
-        await sb
-          .schema('tunl')
-          .from('mp_games')
-          .update({
-            origin: origin || existingGame.origin,
-            engine,
-            total_joins: Number(existingGame.total_joins ?? 0) + 1,
-            last_seen: nowIso,
-          })
-          .eq('game_id', gameId);
-      }
-
-      await sb.schema('tunl').from('mp_sessions').upsert(
-        {
-          game_id: gameId,
-          room_code: roomCode,
-          player_id: playerId,
-          engine,
-          last_seen: nowIso,
-        },
-        { onConflict: 'game_id,room_code,player_id' },
-      );
-
-      // Opportunistically purge stale rows on ~5% of connects
-      if (Math.random() < 0.05) {
-        try {
-          await sb.schema('tunl').rpc('cleanup_stale_mp_sessions');
-        } catch {
-          // ignore opportunistic cleanup failures
-        }
+      if (result.allowed === false) {
+        return jsonResp(result, 429);
       }
 
       return jsonResp({
@@ -215,13 +131,13 @@ Deno.serve(async (req: Request) => {
         room_code: roomCode,
         topic: `realtime:mp:${gameId}:${roomCode}`,
         ws_url: resolveRelayWsUrl(),
-        active_ccu: otherActiveCcu + 1,
-        max_ccu: maxCcu,
-        plan,
+        active_ccu: Number(result.active_ccu ?? 1),
+        max_ccu: Number(result.max_ccu ?? 20),
+        plan: String(result.plan ?? 'free'),
       });
     }
 
-    // POST /v1/heartbeat — Keep live CCU fresh for connected players
+    // POST /v1/heartbeat — Single-RPC heartbeat to keep live CCU fresh
     if (req.method === 'POST' && routePath === '/v1/heartbeat') {
       const body = await req.json().catch(() => ({}));
       const gameId = cleanSlug(body.game_id, 'default-game', 40);
@@ -230,18 +146,13 @@ Deno.serve(async (req: Request) => {
       const engine = cleanSlug(body.engine, 'web', 20);
       if (!playerId) return jsonResp({ error: 'player_id required' }, 400);
 
-      const nowIso = new Date().toISOString();
-      await sb.schema('tunl').from('mp_sessions').upsert(
-        {
-          game_id: gameId,
-          room_code: roomCode,
-          player_id: playerId,
-          engine,
-          last_seen: nowIso,
-        },
-        { onConflict: 'game_id,room_code,player_id' },
-      );
-      await sb.schema('tunl').from('mp_games').update({ last_seen: nowIso }).eq('game_id', gameId);
+      const { error } = await sb.schema('tunl').rpc('mp_heartbeat', {
+        p_game_id: gameId,
+        p_room_code: roomCode,
+        p_player_id: playerId,
+        p_engine: engine,
+      });
+      if (error) throw new Error(error.message);
       return jsonResp({ ok: true });
     }
 
