@@ -153,6 +153,10 @@ relay/
 
 ## Self-Hosting & Scaling Path
 
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/sootboot12-hub/tunl)
+
+Click **Deploy to Render** above to launch your own standalone Rust WebSocket + control-plane relay ([`render.yaml`](render.yaml) → `relay/Dockerfile`) in one click — zero Supabase required.
+
 `tunl` scales seamlessly across 3 tiers with **zero changes to shipped games**:
 
 1. **Free Tier ($0/mo — Beta):** Cloudflare Worker proxy (`worker/`) masking Supabase Free (`wss://tunl.ac/ws` + `https://tunl.ac/mp/*`).

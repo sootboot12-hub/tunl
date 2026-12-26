@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: tunl-relay
+    runtime: docker
+    rootDir: relay
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    plan: free
+    region: singapore
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: TUNL_REGION
+        value: render-sin
+      - key: TUNL_DEFAULT_MAX_CCU
+        value: "20"

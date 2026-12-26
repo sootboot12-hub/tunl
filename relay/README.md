@@ -24,7 +24,13 @@ Handles **10,000+ concurrent players** and **100,000+ msgs/sec** in **<50 MB RAM
 | `TUNL_RATE_BURST` | `120` | Burst allowance per socket |
 | `TUNL_IDLE_TIMEOUT_SECS` | `75` | Disconnect idle sockets after N seconds without frames |
 
-## Deploy Option A — $5/mo VPS (AWS Lightsail Mumbai / Hetzner / DigitalOcean)
+## Deploy Option A — 1-Click Deploy to Render
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/sootboot12-hub/tunl)
+
+Uses [`../render.yaml`](../render.yaml) (`runtime: docker`, `rootDir: relay`, health check `/health`). After deploy, your relay is live at `wss://<your-service>.onrender.com/ws` and `https://<your-service>.onrender.com/mp/v1/stats`.
+
+## Deploy Option B — $5/mo VPS (AWS Lightsail Mumbai / Hetzner / DigitalOcean)
 
 1. Create a **$5/mo Ubuntu VPS** (e.g. AWS Lightsail Mumbai `ap-south-1` with 2 TB bundled bandwidth for ~35 ms India ping, or Hetzner Cloud with 20 TB bundled bandwidth).
 2. In Cloudflare DNS for `tunl.ac`, add an `A` record: `ws.tunl.ac` → `<VPS_IP>` with **Proxy status: DNS only (grey cloud)** so Indian/regional players connect straight to your VPS without CF Free POP detours.
@@ -37,7 +43,7 @@ Handles **10,000+ concurrent players** and **100,000+ msgs/sec** in **<50 MB RAM
 4. Cut over ALL shipped games with **zero client rebuilds**:
    - In Cloudflare Worker (`worker/deploy.mjs`): set `TUNL_MP_WS_URL=wss://ws.tunl.ac/ws` and `UPSTREAM_GATE_URL=https://ws.tunl.ac/mp`.
 
-## Deploy Option B — Fly.io (Mumbai `bom` + Multi-Region)
+## Deploy Option C — Fly.io (Mumbai `bom` + Multi-Region)
 
 ```bash
 cd relay
