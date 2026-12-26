@@ -76,6 +76,9 @@ self.addEventListener('fetch', (event) => {
           if (url.pathname.startsWith('/ads')) {
             return (await caches.match('./ads/index.html')) || caches.match('./index.html');
           }
+          if (url.pathname.startsWith('/connect')) {
+            return (await caches.match('./connect/index.html')) || caches.match('./index.html');
+          }
           return caches.match('./index.html');
         }
         return new Response('Offline', { status: 503, statusText: 'Offline' });

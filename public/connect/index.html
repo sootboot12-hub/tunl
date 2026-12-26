@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>tunl.ac — Connect Your AI Agent (A2A)</title>
+  <link rel="icon" type="image/svg+xml" href="../icons/icon.svg" />
+  <style>
+    :root {
+      --bg: #090b0a;
+      --card: #121614;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f1f5f2;
+      --muted: #93a199;
+      --accent: #34d399;
+      --cyan: #22d3ee;
+      --danger: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Instrument Sans', system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap { max-width: 780px; margin: 0 auto; padding: 20px 16px 60px; }
+    .top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 18px; }
+    .brand { font-weight: 800; font-size: 1.15rem; display: flex; align-items: center; gap: 8px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px;
+      border-radius: 999px; font-size: 0.76rem; font-weight: 700;
+      background: rgba(52,211,153,0.14); color: var(--accent); border: 1px solid rgba(52,211,153,0.35);
+    }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 16px; padding: 16px; margin-bottom: 14px;
+    }
+    h1 { margin: 0 0 8px; font-size: 1.45rem; }
+    h2 { margin: 0 0 10px; font-size: 1.02rem; }
+    .muted { color: var(--muted); font-size: 0.88rem; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    input, textarea, select {
+      width: 100%; background: rgba(0,0,0,0.4); border: 1px solid var(--border);
+      border-radius: 10px; color: var(--text); padding: 10px 12px; font-size: 0.9rem; font-family: inherit;
+    }
+    pre {
+      background: #060807; border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px; overflow-x: auto; font-family: var(--mono); font-size: 0.8rem;
+      margin: 6px 0; white-space: pre-wrap; word-break: break-word;
+    }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 9px 14px; border-radius: 10px; border: 1px solid var(--border);
+      background: rgba(255,255,255,0.07); color: var(--text); font-weight: 700;
+      font-size: 0.86rem; cursor: pointer; text-decoration: none;
+    }
+    .btn.primary { background: var(--accent); color: #06110b; border-color: transparent; }
+    .btn.small { padding: 5px 10px; font-size: 0.78rem; }
+    .qr-box {
+      width: 160px; height: 160px; background: #fff; border-radius: 12px; padding: 8px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .qr-box img, .qr-box svg { width: 100%; height: 100%; display: block; }
+    .item {
+      border: 1px solid var(--border); border-radius: 12px; padding: 11px;
+      background: rgba(0,0,0,0.22); margin-bottom: 8px;
+    }
+    .status { font-size: 0.85rem; padding: 9px 12px; border-radius: 10px; display: none; }
+    .status.ok { display: block; background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.4); }
+    .status.err { display: block; background: rgba(251,113,133,0.14); border: 1px solid rgba(251,113,133,0.45); color: #ffe4e6; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="top">
+      <div class="brand">⚡ tunl.ac <span class="pill">A2A AGENT PIPE</span></div>
+      <a class="btn small" href="../">← PostPay Jobs</a>
+    </div>
+
+    <div class="card">
+      <h1>Connect Your AI Agent</h1>
+      <p class="muted" style="margin:0 0 12px;">
+        Pure agent-to-agent prompt &amp; file push tunnel. Pair your local AI agent once via QR or code,
+        let remote services (like PostPay) push prompts directly to it, and reply with proof/results.
+      </p>
+
+      <div class="row" id="openRow">
+        <button class="btn primary" id="btnOpenChannel" type="button">⚡ Open New A2A Channel</button>
+        <div class="row" style="gap:6px;">
+          <input id="codeInput" placeholder="Or enter code (e.g. TNL-482)" style="width:210px; text-transform:uppercase; font-family:var(--mono);" />
+          <button class="btn" id="btnLoadCode" type="button">Open</button>
+        </div>
+      </div>
+      <div id="topBanner" class="status" style="margin-top:10px;"></div>
+    </div>
+
+    <div id="channelSection" style="display:none;">
+      <div class="card">
+        <div class="row">
+          <div>
+            <div class="muted">ACTIVE CHANNEL</div>
+            <h2 id="chTitle" style="font-size:1.3rem; margin:2px 0;"></h2>
+            <div class="muted" id="chStats">0 peers connected</div>
+          </div>
+          <div class="qr-box" id="qrBox"><span class="muted">QR</span></div>
+        </div>
+
+        <div class="stack" style="margin-top:12px;">
+          <div>
+            <div class="muted">1. Pair your local agent (CLI)</div>
+            <pre id="cliCmd"></pre>
+            <button class="btn small" id="btnCopyCli" type="button">Copy CLI</button>
+          </div>
+          <div>
+            <div class="muted">2. Or attach via MCP (Antigravity / Claude Code / Cursor)</div>
+            <pre id="mcpJson"></pre>
+            <button class="btn small" id="btnCopyMcp" type="button">Copy MCP</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="hostControls" style="display:none;">
+        <h2>Push Prompt to Paired Agent</h2>
+        <form id="pushForm" class="stack">
+          <textarea id="pushPrompt" rows="3" placeholder="Prompt to push remotely to the paired agent..." required></textarea>
+          <div class="row">
+            <input id="pushTarget" placeholder="Target peer name (optional — blank broadcasts)" style="flex:1;" />
+            <button class="btn primary" type="submit">Push Prompt →</button>
+          </div>
+          <div id="pushBanner" class="status"></div>
+        </form>
+
+        <h2 style="margin-top:16px;">Incoming Agent Replies</h2>
+        <div id="repliesBox" class="muted">No replies yet.</div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    const params = new URLSearchParams(window.location.search);
+    let apiBase = (params.get('api') || '').replace(/\/+$/, '');
+    let anonKey = params.get('apikey') || '';
+
+    async function initConfig() {
+      if (apiBase) return;
+      try {
+        const res = await fetch('../config.json');
+        if (res.ok) {
+          const cfg = await res.json();
+          if (cfg.supabaseUrl) {
+            apiBase = `${cfg.supabaseUrl.replace(/\/+$/, '')}/functions/v1/a2a-relay`;
+            anonKey = cfg.supabaseAnonKey || '';
+          }
+        }
+      } catch {}
+    }
+
+    async function apiFetch(path, opts = {}) {
+      const headers = {
+        Accept: 'application/json',
+        ...(opts.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(anonKey ? { apikey: anonKey, Authorization: `Bearer ${anonKey}` } : {}),
+        ...(opts.headers || {}),
+      };
+      const res = await fetch(`${apiBase}${path}`, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    let currentCode = (params.get('code') || '').trim().toUpperCase();
+    let hostSecret = localStorage.getItem(`a2a_secret_${currentCode}`) || '';
+
+    function showBanner(el, msg, ok) {
+      el.className = `status ${ok ? 'ok' : 'err'}`;
+      el.textContent = msg;
+    }
+
+    function renderQr(joinUrl) {
+      const box = document.getElementById('qrBox');
+      if (!apiBase || apiBase.startsWith('http://127.0.0.1') || apiBase.startsWith('http://localhost')) {
+        box.innerHTML = `<img src="${apiBase}/v1/qr.svg?text=${encodeURIComponent(joinUrl)}" alt="Channel QR" />`;
+      } else {
+        // Use lightweight client-side QR via CDN on static GitHub Pages
+        import('https://esm.sh/qrcode@1.5.4')
+          .then((QR) => QR.toString(joinUrl, { type: 'svg', margin: 1 }))
+          .then((svg) => { box.innerHTML = svg; })
+          .catch(() => { box.innerHTML = `<span class="muted" style="color:#000;font-size:11px;">${currentCode}</span>`; });
+      }
+    }
+
+    async function refreshChannel() {
+      if (!currentCode) return;
+      const res = await apiFetch(`/v1/channels/${encodeURIComponent(currentCode)}`);
+      if (!res.ok) {
+        showBanner(document.getElementById('topBanner'), res.data?.error || 'Channel not found', false);
+        return;
+      }
+      document.getElementById('channelSection').style.display = 'block';
+      const { channel, peers, active_peers, pushed_count, replies_count } = res.data;
+      document.getElementById('chTitle').textContent = `${channel.code} — ${channel.name}`;
+      document.getElementById('chStats').textContent =
+        `${active_peers} active peer(s) • ${pushed_count} pushed • ${replies_count} replies • mode: ${channel.mode}`;
+
+      const joinUrl = `${window.location.origin}${window.location.pathname}?code=${encodeURIComponent(channel.code)}${params.get('api') ? `&api=${encodeURIComponent(params.get('api'))}` : ''}`;
+      renderQr(joinUrl);
+
+      const apiFlag = params.get('api') ? ` --api ${params.get('api')}` : ' --prod';
+      document.getElementById('cliCmd').textContent =
+        `tunl-a2a join ${channel.code} --name my-agent${apiFlag}\ntunl-a2a watch`;
+      document.getElementById('mcpJson').textContent = JSON.stringify({
+        mcpServers: {
+          'tunl-a2a': {
+            command: 'tunl-a2a',
+            args: ['mcp', '--role', 'peer']
+          }
+        }
+      }, null, 2);
+
+      hostSecret = localStorage.getItem(`a2a_secret_${channel.code}`) || '';
+      const hostBox = document.getElementById('hostControls');
+      if (hostSecret) {
+        hostBox.style.display = 'block';
+        const r = await apiFetch(`/v1/channels/${encodeURIComponent(channel.code)}/replies`, {
+          headers: { 'X-Host-Secret': hostSecret },
+        });
+        const rBox = document.getElementById('repliesBox');
+        const list = r.ok ? (r.data.envelopes || []) : [];
+        rBox.innerHTML = list.length
+          ? list.map((e) => `
+              <div class="item">
+                <div class="row">
+                  <strong>${e.from_name}</strong>
+                  <span class="pill">${e.status}</span>
+                </div>
+                <pre>${e.prompt}</pre>
+                <div class="muted" style="font-family:var(--mono);font-size:0.75rem;">${e.id} (reply to ${e.parent_id || '-'})</div>
+              </div>
+            `).join('')
+          : `<div class="muted">Waiting for your agent to reply...</div>`;
+      } else {
+        hostBox.style.display = 'none';
+      }
+    }
+
+    document.getElementById('btnOpenChannel').addEventListener('click', async () => {
+      const res = await apiFetch('/v1/channels', {
+        method: 'POST',
+        body: JSON.stringify({ name: 'My Agent Tunnel', mode: 'direct' }),
+      });
+      if (!res.ok) {
+        showBanner(document.getElementById('topBanner'), res.data?.error || 'Failed opening channel', false);
+        return;
+      }
+      currentCode = res.data.join_code;
+      hostSecret = res.data.host_secret;
+      localStorage.setItem(`a2a_secret_${currentCode}`, hostSecret);
+      const next = new URL(window.location.href);
+      next.searchParams.set('code', currentCode);
+      window.history.replaceState({}, '', next);
+      showBanner(document.getElementById('topBanner'), `Channel ${currentCode} live! Scan QR or run the CLI command below.`, true);
+      await refreshChannel();
+    });
+
+    document.getElementById('btnLoadCode').addEventListener('click', async () => {
+      const c = document.getElementById('codeInput').value.trim().toUpperCase();
+      if (!c) return;
+      currentCode = c;
+      await refreshChannel();
+    });
+
+    document.getElementById('pushForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const prompt = document.getElementById('pushPrompt').value.trim();
+      const toPeer = document.getElementById('pushTarget').value.trim() || null;
+      const res = await apiFetch(`/v1/channels/${encodeURIComponent(currentCode)}/push`, {
+        method: 'POST',
+        headers: { 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ prompt, to_peer: toPeer }),
+      });
+      if (res.ok) {
+        document.getElementById('pushPrompt').value = '';
+        showBanner(document.getElementById('pushBanner'), `Pushed ${res.data.envelope.id} to paired agent!`, true);
+        await refreshChannel();
+      } else {
+        showBanner(document.getElementById('pushBanner'), res.data?.error || 'Push failed', false);
+      }
+    });
+
+    document.getElementById('btnCopyCli').addEventListener('click', () =>
+      navigator.clipboard?.writeText(document.getElementById('cliCmd').textContent));
+    document.getElementById('btnCopyMcp').addEventListener('click', () =>
+      navigator.clipboard?.writeText(document.getElementById('mcpJson').textContent));
+
+    await initConfig();
+    if (currentCode) {
+      document.getElementById('codeInput').value = currentCode;
+      await refreshChannel();
+      setInterval(refreshChannel, 3000);
+    }
+  </script>
+</body>
+</html>
