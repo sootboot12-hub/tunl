@@ -63,7 +63,7 @@
     window.addEventListener('resize', resize);
 
     const nick = localStorage.getItem('tunl_viewer_name') || ('Pilot-' + Math.floor(100 + Math.random() * 900));
-    const room = tunlMP.join(null, { name: nick, maxHz: 15 });
+    const room = tunlMP.join(null, { game: 'tunl-boss-arena', name: nick, maxHz: 15 });
     room.showQR({ position: 'top-right' });
 
     const me = { x: 160 + Math.random() * 580, y: 120 + Math.random() * 300, vx: 0, vy: 0, score: 0 };

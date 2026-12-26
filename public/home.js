@@ -84,11 +84,21 @@ async function checkRelayHealth() {
   if (!relayBase) return;
   const t0 = performance.now();
   try {
-    const res = await relayFetch('/v1/health');
+    const [healthRes, statsRes] = await Promise.all([
+      relayFetch('/v1/health'),
+      supabaseUrl && supabaseAnonKey
+        ? fetch(`${supabaseUrl}/functions/v1/mp-gate/v1/stats`, {
+            headers: { apikey: supabaseAnonKey },
+          }).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+        : Promise.resolve(null),
+    ]);
     const ms = Math.round(performance.now() - t0);
-    if (res.ok && res.data?.ok) {
+    if (healthRes.ok && healthRes.data?.ok) {
       dot.className = 'status-dot ok';
-      txt.textContent = `Realtime relay operational · ${ms} ms`;
+      const extra = statsRes && statsRes.ok
+        ? ` · ${statsRes.games_count} game${statsRes.games_count === 1 ? '' : 's'} · ${statsRes.active_players} online`
+        : '';
+      txt.textContent = `Realtime relay operational · ${ms} ms${extra}`;
     } else {
       txt.textContent = 'Relay status degraded';
     }

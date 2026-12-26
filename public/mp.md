@@ -21,8 +21,9 @@ Add the 1-line zero-dependency SDK before your game script:
 
 Connect and sync in 5 lines:
 ```js
-// Auto-reads ?room= from URL, or creates a new room code & updates the URL
-const room = tunlMP.join(null, { name: "Player", maxHz: 15 });
+// Pass a unique `game` slug so your game's rooms never collide with other games.
+// Auto-reads ?room= from URL, or creates a new room code & updates the URL.
+const room = tunlMP.join(null, { game: "my-game-slug", name: "Player", maxHz: 15 });
 
 // Optional: show live corner QR + online player counter so chat can scan & join
 room.showQR({ position: "top-right" });
@@ -69,6 +70,7 @@ signal game_event(event_name: String, data: Variant, from_id: String)
 
 var ws := WebSocketPeer.new()
 var room_code := "MP-LIVE"
+var game_id := "my-godot-game"
 var topic := ""
 var my_id := "p_" + str(randi() % 1000000)
 var my_name := "GodotPlayer"
@@ -81,10 +83,11 @@ var _send_timer := 0.0
 var _dirty_state := {}
 var _has_dirty := false
 
-func join(code: String, player_name: String = "GodotPlayer") -> void:
+func join(code: String, player_name: String = "GodotPlayer", slug: String = "my-godot-game") -> void:
 	room_code = code.to_upper()
+	game_id = slug.to_lower()
 	my_name = player_name
-	topic = "realtime:mp:" + room_code
+	topic = "realtime:mp:" + game_id + ":" + room_code
 	_joined = false
 	ws.connect_to_url(WS_URL)
 
@@ -179,6 +182,7 @@ public class TunlMP : MonoBehaviour
     private const string WsUrl =
         "wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0";
 
+    public string gameId = "my-unity-game";
     public string roomCode = "MP-LIVE";
     public string playerName = "UnityPlayer";
     public string myId;
@@ -193,7 +197,7 @@ public class TunlMP : MonoBehaviour
     private float _sendTimer = 0f;
     private string _pendingStateJson = null;
 
-    private string Topic => "realtime:mp:" + roomCode.ToUpperInvariant();
+    private string Topic => $"realtime:mp:{gameId.ToLowerInvariant()}:{roomCode.ToUpperInvariant()}";
 
     async void Start()
     {
@@ -287,9 +291,9 @@ public class TunlMP : MonoBehaviour
 #include "WebSocketsModule.h"
 #include "IWebSocket.h"
 
-// Connect to room "MP-LIVE"
+// Connect to game "my-ue-game", room "MP-LIVE"
 FString Url = TEXT("wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0");
-FString Topic = TEXT("realtime:mp:MP-LIVE");
+FString Topic = TEXT("realtime:mp:my-ue-game:MP-LIVE");
 FString MyId = FString::Printf(TEXT("p_%d"), FMath::RandRange(100000, 999999));
 
 TSharedPtr<IWebSocket> Socket = FWebSocketsModule::Get().CreateWebSocket(Url);
@@ -320,9 +324,14 @@ Socket->Connect();
 
 ## 5. Wire Protocol (Any Engine)
 
-- **WebSocket URL:**
+- **Control Plane Bootstrap (optional, recommended for native builds so relay upgrades happen automatically):**
+  `POST https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/mp-gate/v1/connect`
+  Header: `apikey: sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i`
+  Body: `{"game_id":"my-game","room_code":"MP-LIVE","player_id":"p_123","engine":"godot"}`
+  Returns `{ "allowed": true, "topic": "realtime:mp:my-game:MP-LIVE", "ws_url": "wss://..." }`.
+- **Direct WebSocket URL:**
   `wss://pqrrgnvjocofeazswerw.supabase.co/realtime/v1/websocket?apikey=sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i&vsn=1.0.0`
-- **Topic:** `realtime:mp:<ROOM_CODE>` (uppercase, e.g. `realtime:mp:XQC-42`)
+- **Topic:** `realtime:mp:<GAME_ID>:<ROOM_CODE>` (e.g. `realtime:mp:my-game:XQC-42`)
 - **Join:** `{"topic":"realtime:mp:<CODE>","event":"phx_join","payload":{"config":{"broadcast":{"self":false},"presence":{"key":"<MY_ID>"}}},"ref":"1"}`
 - **Heartbeat (every 25s):** `{"topic":"phoenix","event":"heartbeat","payload":{},"ref":"2"}`
 - **Broadcast Player State (~15 Hz max):**

@@ -1,13 +1,13 @@
-// tunlMP — Zero-Dependency 1-Line Multiplayer SDK for Vibecoded Games (https://tunl.ac/mp.js)
-// Works in any HTML5 Canvas, Three.js, Phaser, React, Lovable, Bolt, or local file:// game.
-// Powered by Supabase Realtime Broadcast + Presence WebSockets (auto-throttled, auto-reconnect).
+// tunlMP — Zero-Dependency 1-Line Multiplayer SDK (https://tunl.ac/mp.js)
+// Features: Per-game room isolation, dynamic relay routing via mp-gate,
+// live Presence + Host Election, 15 Hz auto-throttled state sync, and built-in QR widget.
 
 (function (global) {
   'use strict';
 
-  const DEFAULT_WS_HOST = 'pqrrgnvjocofeazswerw.supabase.co';
+  const DEFAULT_PROJECT_HOST = 'pqrrgnvjocofeazswerw.supabase.co';
   const DEFAULT_API_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
-  const PALETTE = ['#a3ff12', '#22d3ee', '#f472b6', '#fbbf24', '#a78bfa', '#34d399', '#fb7185', '#60a5fa'];
+  const PALETTE = ['#fafafa', '#22d3ee', '#10b981', '#f59e0b', '#a78bfa', '#f472b6', '#60a5fa', '#fb7185'];
 
   function randCode() {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -20,6 +20,31 @@
     return 'p_' + Math.random().toString(36).slice(2, 10);
   }
 
+  function cleanSlug(raw, fallback) {
+    const s = String(raw || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 40);
+    return s || fallback;
+  }
+
+  function detectDefaultGameId() {
+    try {
+      if (!global.location) return 'local-game';
+      if (global.location.protocol === 'file:') {
+        const seg = (global.location.pathname || '').split('/').filter(Boolean).slice(-2, -1)[0] || 'local-game';
+        return cleanSlug(seg, 'local-game');
+      }
+      const host = (global.location.hostname || 'web').replace(/^www\./, '');
+      const seg = (global.location.pathname || '').split('/').filter(Boolean)[0] || '';
+      return cleanSlug(seg ? host + '-' + seg : host, 'web-game');
+    } catch {
+      return 'web-game';
+    }
+  }
+
   function pickColor(seed) {
     let h = 0;
     for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
@@ -29,8 +54,7 @@
   function getUrlRoom() {
     try {
       const p = new URLSearchParams(global.location.search);
-      const r = (p.get('room') || p.get('code') || '').trim().toUpperCase();
-      return r || '';
+      return (p.get('room') || p.get('code') || '').trim().toUpperCase();
     } catch {
       return '';
     }
@@ -58,16 +82,19 @@
 
     if (opts.syncUrl !== false) setUrlRoom(code);
 
+    const gameId = cleanSlug(opts.game || opts.gameId || detectDefaultGameId(), 'web-game');
+    const engine = cleanSlug(opts.engine || 'web', 'web');
     const myId = opts.id || randId();
     const myName = String(opts.name || ('Player-' + myId.slice(-4))).trim().slice(0, 24);
     const myColor = opts.color || pickColor(myId);
     const joinedAt = Date.now();
-    const wsHost = opts.wsHost || DEFAULT_WS_HOST;
+    const wsHost = opts.wsHost || DEFAULT_PROJECT_HOST;
     const apiKey = opts.apiKey || DEFAULT_API_KEY;
+    const gateBase = (opts.gateUrl || ('https://' + wsHost + '/functions/v1/mp-gate')).replace(/\/+$/, '');
     const minIntervalMs = Math.max(33, Math.round(1000 / Math.min(30, Math.max(1, Number(opts.maxHz || 15)))));
 
-    const topic = 'realtime:mp:' + code;
-    const wsUrl = 'wss://' + wsHost + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0';
+    let topic = 'realtime:mp:' + gameId + ':' + code;
+    let wsUrl = 'wss://' + wsHost + '/realtime/v1/websocket?apikey=' + encodeURIComponent(apiKey) + '&vsn=1.0.0';
 
     const players = {};
     players[myId] = {
@@ -85,24 +112,31 @@
     let refCounter = 1;
     let joinRef = null;
     let hbTimer = null;
+    let gateHbTimer = null;
     let reconnectTimer = null;
     let closed = false;
     let connected = false;
 
-    // Throttle buffer for setState()
     let lastSentAt = 0;
     let lastSentJson = '';
     let pendingStateTimer = null;
 
-    // Throttle buffer for setShared()
     let lastSharedAt = 0;
     let pendingSharedTimer = null;
 
     const playerListeners = [];
     const sharedListeners = [];
     const connectListeners = [];
+    const errorListeners = [];
     const eventListeners = new Map();
     let qrWidgetEl = null;
+
+    function emitError(message) {
+      console.warn('[tunlMP]', message);
+      for (const fn of errorListeners) {
+        try { fn(new Error(message)); } catch {}
+      }
+    }
 
     function recomputeHost() {
       const list = Object.values(players);
@@ -110,9 +144,8 @@
       list.sort(function (a, b) {
         return (a.joinedAt || 0) - (b.joinedAt || 0) || String(a.id).localeCompare(String(b.id));
       });
-      const hostId = list[0].id;
-      room.hostId = hostId;
-      room.isHost = hostId === myId;
+      room.hostId = list[0].id;
+      room.isHost = list[0].id === myId;
       return room.isHost;
     }
 
@@ -140,11 +173,7 @@
       return sendRaw({
         topic: topic,
         event: 'broadcast',
-        payload: {
-          type: 'broadcast',
-          event: event,
-          payload: payload,
-        },
+        payload: { type: 'broadcast', event: event, payload: payload },
         ref: String(refCounter++),
       });
     }
@@ -194,11 +223,60 @@
       }
     }
 
+    async function resolveGateAndConnect() {
+      if (closed) return;
+      if (typeof global.fetch === 'function' && opts.skipGate !== true) {
+        try {
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimeout(function () { ctrl.abort(); }, 2500) : null;
+          const originStr = (global.location && global.location.origin && global.location.origin !== 'null')
+            ? global.location.origin
+            : '';
+          const res = await global.fetch(gateBase + '/v1/connect', {
+            method: 'POST',
+            headers: { apikey: apiKey, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              game_id: gameId,
+              room_code: code,
+              player_id: myId,
+              engine: engine,
+              origin: originStr,
+            }),
+            signal: ctrl ? ctrl.signal : undefined,
+          });
+          if (timer) clearTimeout(timer);
+          const data = await res.json().catch(function () { return {}; });
+          if (res.status === 429 || data.allowed === false) {
+            emitError(data.error || 'Game concurrent player limit reached.');
+            return;
+          }
+          if (res.ok && data.allowed) {
+            if (data.topic) topic = data.topic;
+            if (data.ws_url) wsUrl = data.ws_url;
+            room.plan = data.plan || 'free';
+            room.maxCcu = Number(data.max_ccu || 20);
+          }
+        } catch {
+          // Graceful fallback to default direct relay URL if gate is unreachable
+        }
+      }
+      connectSocket();
+    }
+
+    function sendGateHeartbeat() {
+      if (closed || typeof global.fetch !== 'function' || opts.skipGate === true) return;
+      global.fetch(gateBase + '/v1/heartbeat', {
+        method: 'POST',
+        headers: { apikey: apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ game_id: gameId, room_code: code, player_id: myId, engine: engine }),
+      }).catch(function () {});
+    }
+
     function connectSocket() {
       if (closed) return;
       try {
         ws = new global.WebSocket(wsUrl);
-      } catch (e) {
+      } catch {
         scheduleReconnect();
         return;
       }
@@ -220,6 +298,8 @@
         hbTimer = setInterval(function () {
           sendRaw({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(refCounter++) });
         }, 25000);
+        clearInterval(gateHbTimer);
+        gateHbTimer = setInterval(sendGateHeartbeat, 45000);
       };
 
       ws.onmessage = function (ev) {
@@ -228,7 +308,6 @@
 
         if (msg.event === 'phx_reply' && msg.ref === joinRef && msg.topic === topic && msg.payload && msg.payload.status === 'ok') {
           connected = true;
-          // Track our presence so everyone sees join/leave automatically
           sendRaw({
             topic: topic,
             event: 'presence',
@@ -239,13 +318,12 @@
             },
             ref: String(refCounter++),
           });
-          // Broadcast our initial state right away & ask host for current shared state
           lastSentJson = '';
           flushMyState();
           sendBroadcast('__hello', { id: myId, name: myName, color: myColor, joinedAt: joinedAt });
           notifyPlayers();
           for (const fn of connectListeners) {
-            try { fn({ id: myId, code: code, isHost: room.isHost }); } catch {}
+            try { fn({ id: myId, code: code, gameId: gameId, isHost: room.isHost }); } catch {}
           }
           return;
         }
@@ -281,7 +359,6 @@
                   updatedAt: Date.now(),
                 };
               }
-              // Reply with our current state (and shared world state if host) so newcomer syncs instantly
               lastSentJson = '';
               flushMyState();
               if (room.isHost && Object.keys(sharedState).length > 0) flushSharedState();
@@ -316,7 +393,6 @@
             return;
           }
 
-          // Custom game event
           const handlers = eventListeners.get(evName);
           if (handlers) {
             const fromPlayer = players[data.__from] || { id: data.__from, name: data.__fromName || 'player' };
@@ -330,6 +406,7 @@
       ws.onclose = function () {
         connected = false;
         clearInterval(hbTimer);
+        clearInterval(gateHbTimer);
         if (!closed) scheduleReconnect();
       };
 
@@ -351,6 +428,9 @@
       name: myName,
       color: myColor,
       code: code,
+      gameId: gameId,
+      plan: 'free',
+      maxCcu: 20,
       hostId: myId,
       isHost: true,
       players: players,
@@ -424,8 +504,13 @@
       onConnect: function (fn) {
         if (typeof fn === 'function') {
           connectListeners.push(fn);
-          if (connected) fn({ id: myId, code: code, isHost: room.isHost });
+          if (connected) fn({ id: myId, code: code, gameId: gameId, isHost: room.isHost });
         }
+        return room;
+      },
+
+      onError: function (fn) {
+        if (typeof fn === 'function') errorListeners.push(fn);
         return room;
       },
 
@@ -443,19 +528,19 @@
         const joinUrl = widgetOpts.url || room.getJoinUrl();
         const box = document.createElement('div');
         box.style.cssText =
-          'position:fixed;' + pos + 'z-index:99999;background:rgba(9,11,10,0.92);' +
-          'border:1px solid rgba(163,255,18,0.45);border-radius:14px;padding:10px;' +
-          'color:#f3f7f4;font-family:system-ui,sans-serif;width:158px;text-align:center;' +
-          'box-shadow:0 12px 30px rgba(0,0,0,0.5);backdrop-filter:blur(10px);';
+          'position:fixed;' + pos + 'z-index:99999;background:rgba(9,9,11,0.92);' +
+          'border:1px solid #27272a;border-radius:12px;padding:10px;' +
+          'color:#fafafa;font-family:Inter,system-ui,sans-serif;width:154px;text-align:center;' +
+          'box-shadow:0 12px 30px rgba(0,0,0,0.55);backdrop-filter:blur(10px);';
 
         box.innerHTML =
-          '<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:800;margin-bottom:6px;">' +
-            '<span style="color:#a3ff12;">⚡ tunl</span>' +
-            '<span data-tunl-count style="color:#22d3ee;">1 online</span>' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:600;margin-bottom:6px;">' +
+            '<span style="color:#fafafa;">tunl</span>' +
+            '<span data-tunl-count style="color:#10b981;font-family:monospace;">1 online</span>' +
           '</div>' +
-          '<div data-tunl-qr style="width:128px;height:128px;margin:0 auto 6px;background:#fff;border-radius:10px;padding:5px;display:flex;align-items:center;justify-content:center;color:#000;font-size:11px;font-family:monospace;">QR</div>' +
-          '<div style="font-family:monospace;font-weight:800;font-size:14px;letter-spacing:0.06em;color:#a3ff12;">' + code + '</div>' +
-          '<button type="button" data-tunl-copy style="margin-top:6px;width:100%;padding:5px 8px;border-radius:8px;border:none;background:#a3ff12;color:#080a09;font-weight:800;font-size:11px;cursor:pointer;">Copy Join Link</button>';
+          '<div data-tunl-qr style="width:124px;height:124px;margin:0 auto 6px;background:#fff;border-radius:8px;padding:5px;display:flex;align-items:center;justify-content:center;color:#09090b;font-size:11px;font-family:monospace;">QR</div>' +
+          '<div style="font-family:monospace;font-weight:600;font-size:13px;letter-spacing:0.06em;color:#fafafa;">' + code + '</div>' +
+          '<button type="button" data-tunl-copy style="margin-top:6px;width:100%;height:26px;border-radius:6px;border:none;background:#fafafa;color:#09090b;font-weight:600;font-size:11px;cursor:pointer;">Copy link</button>';
 
         const qrSlot = box.querySelector('[data-tunl-qr]');
         import('https://esm.sh/qrcode@1.5.4')
@@ -470,8 +555,8 @@
         box.querySelector('[data-tunl-copy]').addEventListener('click', function () {
           const btn = this;
           if (navigator.clipboard) navigator.clipboard.writeText(joinUrl);
-          btn.textContent = 'Copied!';
-          setTimeout(function () { btn.textContent = 'Copy Join Link'; }, 1400);
+          btn.textContent = 'Copied';
+          setTimeout(function () { btn.textContent = 'Copy link'; }, 1400);
         });
 
         document.body.appendChild(box);
@@ -483,6 +568,7 @@
       leave: function () {
         closed = true;
         clearInterval(hbTimer);
+        clearInterval(gateHbTimer);
         clearTimeout(reconnectTimer);
         clearTimeout(pendingStateTimer);
         clearTimeout(pendingSharedTimer);
@@ -491,7 +577,7 @@
       },
     };
 
-    connectSocket();
+    resolveGateAndConnect();
     return room;
   }
 
