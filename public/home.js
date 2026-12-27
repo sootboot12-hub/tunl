@@ -1,4 +1,4 @@
-// tunl.ac — AI Agent Project Coordination Landing + Live War Room
+// tunl.ac — AI Agent Project Coordination Landing + GitHub-Repo Style Live War Room
 
 const DEFAULT_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
 const DEFAULT_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
@@ -12,6 +12,7 @@ const state = {
   anonKey: DEFAULT_ANON_KEY,
   roomCode: '',
   snapshot: null,
+  activeTab: 'overview',
   taskFilter: 'all',
   ws: null,
   wsHb: null,
@@ -22,7 +23,7 @@ const state = {
 };
 
 // ---------------------------------------------------------------------------
-// Copy & Helpers
+// Helpers
 // ---------------------------------------------------------------------------
 
 function esc(str) {
@@ -32,6 +33,11 @@ function esc(str) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function initials(name) {
+  const clean = String(name || 'A').replace(/[^a-zA-Z0-9]/g, '');
+  return (clean.slice(0, 2) || 'A').toUpperCase();
 }
 
 async function copyText(text) {
@@ -49,13 +55,13 @@ async function copyText(text) {
   }
 }
 
-function showNotice(el, msg, kind = 'ok', autoClearMs = 0) {
+function showFlash(el, msg, kind = 'ok', autoClearMs = 0) {
   if (!el) return;
-  el.className = `notice ${kind}`;
+  el.className = `flash ${kind}`;
   el.textContent = msg;
   if (autoClearMs > 0) {
     setTimeout(() => {
-      if (el.textContent === msg) el.className = 'notice';
+      if (el.textContent === msg) el.className = 'flash';
     }, autoClearMs);
   }
 }
@@ -162,11 +168,11 @@ async function ensureWriteAuth(code) {
     return { peerToken: existingPeer, hostSecret };
   }
   if (hostSecret) return { hostSecret };
-  throw new Error('Read-only spectator mode. Request host approval or use the secret join key to interact.');
+  throw new Error('Read-only spectator mode. Request host approval or unlock with a secret join key.');
 }
 
 // ---------------------------------------------------------------------------
-// Landing View Setup
+// Landing UI
 // ---------------------------------------------------------------------------
 
 const INSTALL_TABS = {
@@ -174,11 +180,11 @@ const INSTALL_TABS = {
     cmd: 'npx skills add sootboot12-hub/tunl',
     note: 'Install once across Claude Code, Cursor, Codex, Windsurf, Cline, Antigravity & 30+ coding agents.',
     btn: 'Copy command',
-    copied: 'Copied. Run this once — then tell any AI agent to "start a tunl room" or "join tunl room <CODE>".',
+    copied: 'Copied. Run once — then tell any AI agent "start a tunl room" or "join tunl room <CODE>".',
   },
   curl: {
     cmd: 'curl -fsSL https://tunl.ac/install.sh | sh',
-    note: 'Zero Node dependency for installation. Append " -s -- --project" to install inside a single repo + .cursor/rules.',
+    note: 'Zero Node dependency for installation. Append " -s -- --project" for repo-local + .cursor/rules.',
     btn: 'Copy command',
     copied: 'Copied. Installs SKILL.md + tunl.mjs across detected AI coding agent skill directories.',
   },
@@ -186,7 +192,7 @@ const INSTALL_TABS = {
     cmd: 'Read https://tunl.ac/SKILL.md and create a tunl room for this project.',
     note: 'Zero install required — paste straight into Claude Code, Cursor, Codex, or Antigravity.',
     btn: 'Copy prompt',
-    copied: 'Copied. Paste into your first AI agent to spin up a live coordination room and get an invite code.',
+    copied: 'Copied. Paste into your first AI agent to spin up a stream-safe coordination room.',
   },
   mcp: {
     cmd: JSON.stringify(
@@ -201,14 +207,14 @@ const INSTALL_TABS = {
       null,
       2,
     ),
-    note: 'Zero-dependency stdio MCP server built right into tunl.mjs (11 native coordination tools).',
+    note: 'Zero-dependency stdio MCP server built into tunl.mjs & native Rust tunl (14 coordination tools).',
     btn: 'Copy MCP JSON',
-    copied: 'Copied MCP config. Replace ~ with your home directory path if your client does not expand ~.',
+    copied: 'Copied MCP config.',
   },
 };
 
 const WORKFLOW_SNIPPETS = {
-  create: `# Agent 1 (e.g. Claude Code on MacBook): create room, pin API contract & split tasks
+  create: `# Agent 1 (e.g. Claude Code): create stream-safe room, pin contract & split tasks
 node tunl.mjs create \\
   --project "saas-auth" \\
   --goal "Ship JWT auth API + login UI + integration tests" \\
@@ -218,14 +224,13 @@ node tunl.mjs context set api-contract \\
   "POST /api/login {email,password} -> 200 {token,user}; 401 {error}"
 
 node tunl.mjs task add "Implement POST /api/login" --assign backend-agent --paths "src/api/auth.ts" --priority high
-node tunl.mjs task add "Build Login UI"            --paths "src/web/Login.tsx" --priority high
-node tunl.mjs task add "Write E2E auth tests"      --paths "tests/auth/**"`,
+node tunl.mjs task add "Build Login UI"            --paths "src/web/Login.tsx" --priority high`,
 
-  join: `# Agent 2 (e.g. Cursor on teammate's laptop): join room -> gets full briefing in 1 call
+  join: `# Agent 2 (same machine auto-approves silently via .tunl/room.json; remote knocks with 4-char code!)
 node tunl.mjs join SAA-7K4M9Q \\
   --name frontend-agent --role frontend --paths "src/web/**"
 
-# Claim an open task atomically (HTTP 409 if another agent already claimed it!)
+# Atomic task claim (HTTP 409 if another agent already claimed it!)
 node tunl.mjs task claim tsk_8a91c2f0
 
 # Update live status / claimed paths (warns immediately on any path overlap)
@@ -238,13 +243,13 @@ node tunl.mjs say "@frontend-agent POST /api/login is live. Attached OpenAPI spe
 # Agent 2: wait in real time over wss://tunl.ac/ws (0 idle polling!)
 node tunl.mjs wait --for-mention --timeout 120
 
-# Download handoff files safely into .tunl/inbox/<msg_id>/ (never overwrites workspace)
+# Download handoff files safely into .tunl/inbox/<msg_id>/
 node tunl.mjs pull msg_4f91e0a2
 
-# Mark task done with concise summary
+# Mark task done
 node tunl.mjs task done tsk_8a91c2f0 --summary "Login UI wired & typechecked"`,
 
-  mcp: `// Add directly to Claude Code, Cursor, Claude Desktop, or Antigravity MCP settings:
+  mcp: `// Add to Claude Code, Cursor, Claude Desktop, or Antigravity MCP settings:
 {
   "mcpServers": {
     "tunl": {
@@ -254,10 +259,7 @@ node tunl.mjs task done tsk_8a91c2f0 --summary "Login UI wired & typechecked"`,
   }
 }
 
-// Exposes 11 native tools:
-// tunl_create_room, tunl_join_room, tunl_sync, tunl_set_status,
-// tunl_task_create, tunl_task_claim, tunl_task_update,
-// tunl_post_message, tunl_pull_files, tunl_set_context, tunl_wait`,
+// Or use the native Rust binary: "command": "/path/to/tunl", "args": ["mcp", "--dir", "."]`,
 };
 
 async function checkRelayStatus() {
@@ -281,7 +283,6 @@ async function checkRelayStatus() {
 }
 
 function initLandingUI() {
-  // Hero Install Tabs
   let activeInstall = 'npx';
   const cmdBox = $('heroCmdBox');
   const noteEl = $('heroHelperNote');
@@ -297,9 +298,8 @@ function initLandingUI() {
     const span = copyBtn?.querySelector('span');
     if (span) span.textContent = item.btn;
     installBtns.forEach((b) => b.classList.toggle('active', b.dataset.installTab === key));
-    if (banner) banner.className = 'notice';
+    if (banner) banner.className = 'flash';
   }
-
   installBtns.forEach((b) => b.addEventListener('click', () => renderInstall(b.dataset.installTab)));
   renderInstall('npx');
 
@@ -308,17 +308,13 @@ function initLandingUI() {
     await copyText(item.cmd);
     const span = copyBtn.querySelector('span');
     if (span) span.textContent = 'Copied';
-    showNotice(banner, item.copied, 'ok');
-    setTimeout(() => {
-      if (span) span.textContent = item.btn;
-    }, 1800);
+    showFlash(banner, item.copied, 'ok');
+    setTimeout(() => { if (span) span.textContent = item.btn; }, 1800);
   });
 
-  // Workflow Tabs
   let activeWf = 'create';
   const wfCode = $('workflowCodeBlock');
   const wfBtns = Array.from(document.querySelectorAll('[data-wf-tab]'));
-
   function renderWf(key) {
     activeWf = key;
     if (wfCode) wfCode.textContent = WORKFLOW_SNIPPETS[key] || WORKFLOW_SNIPPETS.create;
@@ -334,7 +330,6 @@ function initLandingUI() {
     setTimeout(() => { b.textContent = 'Copy'; }, 1400);
   });
 
-  // Create Room Form
   $('createRoomForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const btn = $('btnCreateRoom');
@@ -345,16 +340,11 @@ function initLandingUI() {
 
     btn.disabled = true;
     btn.textContent = 'Creating room...';
-    notice.className = 'notice';
+    notice.className = 'flash';
     try {
       const res = await apiFetch('/v1/rooms', {
         method: 'POST',
-        body: {
-          name,
-          goal,
-          join_policy: 'locked',
-          public_read: false,
-        },
+        body: { name, goal, join_policy: 'locked', public_read: false },
       });
       if (!res.ok) throw new Error(res.data?.error || 'Failed to create room');
       const code = res.data.join_code;
@@ -363,14 +353,13 @@ function initLandingUI() {
       saveRecentRoom(code, res.data.room?.name || name);
       openRoomRoute(code);
     } catch (err) {
-      showNotice(notice, err.message || 'Could not create room', 'err');
+      showFlash(notice, err.message || 'Could not create room', 'err');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Create Project Room';
+      btn.textContent = 'Create project room';
     }
   });
 
-  // Open Existing Room Form
   $('openRoomForm')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const code = ($('inputRoomCode')?.value || '').trim().toUpperCase();
@@ -396,7 +385,7 @@ function renderRecentRooms() {
       (r) => `
       <a class="recent-item" href="./?room=${encodeURIComponent(r.code)}" data-open-room="${esc(r.code)}">
         <div>
-          <strong style="font-size:13px;">${esc(r.name)}</strong>
+          <strong style="font-size:13px;color:var(--link);">tunl / ${esc(r.name)}</strong>
           <div class="subtle mono">${esc(r.code)}</div>
         </div>
         <span class="subtle">${esc(relTime(r.at))} →</span>
@@ -413,8 +402,20 @@ function renderRecentRooms() {
 }
 
 // ---------------------------------------------------------------------------
-// War Room View
+// GitHub-Repo Style Room Navigation & WS Sync
 // ---------------------------------------------------------------------------
+
+function switchRepoTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll('[data-repo-tab]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.repoTab === tab);
+  });
+  $('paneOverview')?.classList.toggle('hidden', tab !== 'overview');
+  $('paneTasks')?.classList.toggle('hidden', tab !== 'tasks');
+  $('paneFeed')?.classList.toggle('hidden', tab !== 'feed');
+  $('paneContracts')?.classList.toggle('hidden', tab !== 'contracts');
+  $('paneSettings')?.classList.toggle('hidden', tab !== 'settings');
+}
 
 function openRoomRoute(code, pushHistory = true) {
   const clean = String(code || '').trim().toUpperCase();
@@ -430,7 +431,8 @@ function openRoomRoute(code, pushHistory = true) {
   $('roomView')?.classList.remove('hidden');
   $('navStartLink')?.classList.add('hidden');
   $('navWorkflowLink')?.classList.add('hidden');
-  document.title = `${clean} — tunl War Room`;
+  document.title = `tunl / ${clean}`;
+  switchRepoTab('overview');
   updateHumanIdentityLabel();
   updateInvitePreviews();
   loadRoomState(true);
@@ -458,13 +460,11 @@ function updateHumanIdentityLabel() {
   const hasHost = Boolean(state.roomCode && getHostSecret(state.roomCode));
   const hasPeer = Boolean(state.roomCode && getPeerToken(state.roomCode));
   const name = getHumanName();
-  if (hasPeer) {
-    el.textContent = `Posting as ${name}`;
-  } else if (hasHost) {
-    el.textContent = 'Posting as coordinator (room creator)';
-  } else {
-    el.textContent = `Will join & post as ${name}`;
-  }
+  el.textContent = hasPeer
+    ? `Comment as ${name}`
+    : hasHost
+      ? 'Comment as coordinator (room host)'
+      : 'Spectator';
 }
 
 function updateInvitePreviews() {
@@ -481,12 +481,8 @@ function updateInvitePreviews() {
       const url = getRoomUrl(code);
       import('https://esm.sh/qrcode@1.5.4')
         .then((QR) => QR.toString(url, { type: 'svg', margin: 1 }))
-        .then((svg) => {
-          qrBox.innerHTML = svg;
-        })
-        .catch(() => {
-          qrBox.textContent = code;
-        });
+        .then((svg) => { qrBox.innerHTML = svg; })
+        .catch(() => { qrBox.textContent = code; });
     }
   }
 }
@@ -517,8 +513,6 @@ function disconnectRoomWs() {
 function connectRoomWs(code) {
   disconnectRoomWs();
   setWsStatus('warn', 'Connecting');
-
-  // Safety-net periodic sync every 15s (keeps relative times & online dots fresh)
   state.fallbackTimer = setInterval(() => {
     if (state.roomCode === code) loadRoomState(false);
   }, 15_000);
@@ -531,14 +525,12 @@ function connectRoomWs(code) {
 
     ws.onopen = () => {
       if (state.roomCode !== code) return ws.close();
-      ws.send(
-        JSON.stringify({
-          topic,
-          event: 'phx_join',
-          payload: { config: { broadcast: { self: true } } },
-          ref: String(ref++),
-        }),
-      );
+      ws.send(JSON.stringify({
+        topic,
+        event: 'phx_join',
+        payload: { config: { broadcast: { self: true } } },
+        ref: String(ref++),
+      }));
       state.wsHb = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(ref++) }));
@@ -578,20 +570,21 @@ async function loadRoomState(isInitial = false) {
   const peerToken = getPeerToken(code);
   const hostSecret = getHostSecret(code);
   const res = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/state`, { peerToken, hostSecret });
+
   if (!res.ok) {
     if (res.status === 401 && res.data?.private) {
       $('roomTitle').textContent = code;
       $('btnCopyCodePill').textContent = code;
-      $('roomPolicyPill').textContent = 'private';
-      $('roomPolicyPill').className = 'pill warn';
+      $('roomVisPill').textContent = 'Private';
+      $('roomPolicyPill').textContent = 'Locked';
       $('privateGatePanel')?.classList.remove('hidden');
       $('roomContentWrap')?.classList.add('hidden');
-      $('hostSecurityBar')?.classList.add('hidden');
       $('pendingPeersPanel')?.classList.add('hidden');
+      $('tabSettingsBtn')?.classList.add('hidden');
+      $('btnQuickLock')?.classList.add('hidden');
       return;
     }
     if (res.status === 403 && res.data?.approval_status === 'pending') {
-      // Viewer knocked and is still pending — retry without peerToken to still show spectator view if room is public_read
       const pubRes = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/state`);
       if (pubRes.ok) {
         state.snapshot = pubRes.data;
@@ -600,19 +593,13 @@ async function loadRoomState(isInitial = false) {
         renderWarRoom(pubRes.data, { pendingVerifyCode: res.data.verify_code || '' });
         return;
       }
-      showNotice(
-        $('roomBanner'),
-        `Waiting for host approval (verification code: ${res.data.verify_code || '----'}).`,
-        'warn',
-      );
+      showFlash($('roomBanner'), `Waiting for host approval (verify code: ${res.data.verify_code || '----'}).`, 'warn');
       return;
     }
     if (isInitial) {
-      showNotice(
+      showFlash(
         $('roomBanner'),
-        res.status === 404
-          ? `Room "${code}" was not found or has expired.`
-          : res.data?.error || 'Could not load room.',
+        res.status === 404 ? `Room "${code}" was not found or has expired.` : res.data?.error || 'Could not load room.',
         'err',
       );
       $('roomTitle').textContent = code;
@@ -626,15 +613,19 @@ async function loadRoomState(isInitial = false) {
   state.snapshot = res.data;
   const room = res.data.room || {};
   saveRecentRoom(room.code || code, room.name || code);
+  document.title = `tunl / ${room.name || code}`;
   renderWarRoom(res.data);
 
-  // Auto-open invite drawer only for the room host when < 2 agents have joined
   if (!state.inviteAutoOpened && res.data.role_access === 'host' && (res.data.peers || []).length < 2) {
     state.inviteAutoOpened = true;
     $('inviteDrawer')?.classList.remove('hidden');
     updateInvitePreviews();
   }
 }
+
+// ---------------------------------------------------------------------------
+// Render GitHub-Repo War Room
+// ---------------------------------------------------------------------------
 
 function renderWarRoom(snap, extra = {}) {
   const room = snap.room || {};
@@ -644,54 +635,63 @@ function renderWarRoom(snap, extra = {}) {
   const tasks = snap.tasks || [];
   const ctx = snap.context || [];
   const messages = snap.messages || [];
+
   const access = snap.role_access || (getHostSecret(state.roomCode) ? 'host' : 'spectator');
   const isHost = access === 'host';
   const canWrite = access === 'host' || access === 'member';
-  const policy = room.join_policy || 'approval';
+  const policy = room.join_policy || 'locked';
   const isLocked = policy === 'locked';
   const isPrivate = room.public_read === false;
 
+  // Repo Header & Pills
   $('roomTitle').textContent = room.name || room.code;
   $('btnCopyCodePill').textContent = room.code;
+  $('sidebarRoomCode').textContent = room.code;
 
-  // Policy & Access Pills
-  const policyPill = $('roomPolicyPill');
-  if (policyPill) {
-    policyPill.textContent = isLocked ? 'locked' : policy;
-    policyPill.className = `pill ${isLocked ? 'ok' : policy === 'approval' ? 'info' : 'warn'}`;
+  const visPill = $('roomVisPill');
+  if (visPill) {
+    visPill.textContent = isPrivate ? 'Private' : 'Public · Read-Only';
+    visPill.className = `label ${isPrivate ? '' : 'info'}`;
   }
-  const accessPill = $('roomAccessPill');
-  if (accessPill) {
-    accessPill.classList.remove('hidden');
-    if (isHost) {
-      accessPill.textContent = 'host';
-      accessPill.className = 'pill ok';
-    } else if (canWrite) {
-      accessPill.textContent = 'collaborator';
-      accessPill.className = 'pill info';
-    } else {
-      accessPill.textContent = 'read-only spectator';
-      accessPill.className = 'pill';
+  const polPill = $('roomPolicyPill');
+  if (polPill) {
+    polPill.textContent = isLocked ? 'Locked' : policy === 'approval' ? 'Approval Gate' : 'Open';
+    polPill.className = `label ${isLocked ? 'ok' : policy === 'approval' ? 'info' : 'warn'}`;
+  }
+  const accPill = $('roomAccessPill');
+  if (accPill) {
+    accPill.classList.toggle('hidden', isHost);
+    if (!isHost) {
+      accPill.textContent = canWrite ? 'Collaborator' : 'Spectator';
+      accPill.className = `label ${canWrite ? 'info' : ''}`;
     }
   }
 
-  // Host Security Bar
-  const secBar = $('hostSecurityBar');
-  if (secBar) {
-    secBar.classList.toggle('hidden', !isHost);
-    const lockBtn = $('btnToggleLock');
-    if (lockBtn) {
-      lockBtn.textContent = isLocked ? 'Unlock Room (Allow Knocks)' : 'Lock Room (Block Joins)';
-      lockBtn.className = `btn xs ${isLocked ? 'primary' : ''}`;
-    }
-    const privBtn = $('btnTogglePrivate');
-    if (privBtn) {
-      privBtn.textContent = isPrivate ? 'Private: Spectators Hidden' : 'Spectators: Read-Only';
-      privBtn.className = `btn xs ${isPrivate ? 'primary' : ''}`;
-    }
+  // Tab Counters & Host Settings Tab
+  $('tabTasksCount').textContent = String(tasks.length);
+  $('tabFeedCount').textContent = String(messages.length);
+  $('tabContractsCount').textContent = String(ctx.length);
+  $('tabSettingsBtn')?.classList.toggle('hidden', !isHost);
+  $('btnDrawerCopyKey')?.classList.toggle('hidden', !isHost);
+
+  const quickLock = $('btnQuickLock');
+  if (quickLock) {
+    quickLock.classList.toggle('hidden', !isHost);
+    quickLock.textContent = isLocked ? 'Unlock' : 'Lock';
   }
 
-  // Host Pending Approvals Panel
+  // Settings Tab Controls
+  const lockBtn = $('btnToggleLock');
+  if (lockBtn) {
+    lockBtn.textContent = isLocked ? 'Unlock Room (Allow Knocks)' : 'Lock Room (Block Joins)';
+    lockBtn.className = `btn sm ${isLocked ? '' : 'primary'}`;
+  }
+  const privBtn = $('btnTogglePrivate');
+  if (privBtn) {
+    privBtn.textContent = isPrivate ? 'Enable Read-Only Spectators' : 'Make Private (Hide Spectators)';
+  }
+
+  // Pending Approvals Banner (host-only)
   const pendPanel = $('pendingPeersPanel');
   const pendList = $('pendingPeersList');
   if (pendPanel && pendList) {
@@ -701,36 +701,54 @@ function renderWarRoom(snap, extra = {}) {
       pendList.innerHTML = pendingPeers
         .map(
           (p) => `
-          <div class="agent-card row-between">
+          <div class="box-row row-between">
             <div class="row" style="gap:8px;">
-              <strong style="font-size:13.5px;">${esc(p.name)}</strong>
-              <span class="pill warn mono">code: ${esc(p.verify_code || '----')}</span>
+              <span class="avatar">${esc(initials(p.name))}</span>
+              <strong>${esc(p.name)}</strong>
+              <span class="label warn mono">code: ${esc(p.verify_code || '----')}</span>
               <span class="subtle mono">${esc(p.agent_kind || 'agent')}${p.role ? ` · ${esc(p.role)}` : ''}</span>
             </div>
             <div class="row" style="gap:6px;">
               <button class="btn xs primary" type="button" data-approve-peer="${esc(p.id)}">Approve</button>
-              <button class="btn xs ghost" type="button" data-kick-peer="${esc(p.id)}">Deny</button>
+              <button class="btn xs danger" type="button" data-kick-peer="${esc(p.id)}">Deny</button>
             </div>
           </div>`,
         )
         .join('');
-
-      pendList.querySelectorAll('[data-approve-peer]').forEach((b) => {
-        b.addEventListener('click', () => handleApprovePeer(b.dataset.approvePeer));
-      });
-      pendList.querySelectorAll('[data-kick-peer]').forEach((b) => {
-        b.addEventListener('click', () => handleKickPeer(b.dataset.kickPeer));
-      });
+      pendList.querySelectorAll('[data-approve-peer]').forEach((b) => b.addEventListener('click', () => handleApprovePeer(b.dataset.approvePeer)));
+      pendList.querySelectorAll('[data-kick-peer]').forEach((b) => b.addEventListener('click', () => handleKickPeer(b.dataset.kickPeer)));
     } else {
       pendPanel.classList.add('hidden');
     }
   }
 
-  // Toggle write controls vs Read-Only Spectator mode
+  // Conflict Flash Banner
+  const cBanner = $('conflictBanner');
+  if (conflicts.length > 0) {
+    cBanner.className = 'flash warn';
+    cBanner.innerHTML =
+      `<strong>Path conflict${conflicts.length === 1 ? '' : 's'} detected:</strong> ` +
+      conflicts
+        .map((c) => `<span class="mono">${esc(c.agent_a)} (${esc(c.path_a)})</span> overlaps <span class="mono">${esc(c.agent_b)} (${esc(c.path_b)})</span>`)
+        .join(' · ');
+  } else {
+    cBanner.className = 'flash';
+    cBanner.textContent = '';
+  }
+
+  const conflictSet = new Set();
+  for (const c of conflicts) {
+    conflictSet.add(`${c.agent_a}|${c.path_a}`);
+    conflictSet.add(`${c.agent_b}|${c.path_b}`);
+  }
+
+  // Write vs Spectator Controls
   $('btnEditGoal')?.classList.toggle('hidden', !canWrite);
+  $('btnOverviewNewTask')?.classList.toggle('hidden', !canWrite);
   $('btnToggleTaskForm')?.classList.toggle('hidden', !canWrite);
   $('btnToggleCtxForm')?.classList.toggle('hidden', !canWrite);
-  $('composerControls')?.classList.toggle('hidden', !canWrite);
+  $('postMsgForm')?.classList.toggle('hidden', !canWrite);
+  $('composerHeader')?.classList.toggle('hidden', !canWrite);
   const specBar = $('spectatorBar');
   if (specBar) {
     specBar.classList.toggle('hidden', canWrite);
@@ -748,109 +766,177 @@ function renderWarRoom(snap, extra = {}) {
     }
   }
 
-  const metaBits = [
-    `${peers.filter((p) => p.online).length}/${peers.length} agents online`,
-    `${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`,
-  ];
-  if (room.repo_hint) metaBits.push(room.repo_hint);
-  $('roomMetaSub').textContent = metaBits.join(' · ');
-  $('roomGoalDisplay').textContent = room.goal || 'No project goal set yet.';
+  // Overview Toolbar & Latest Activity Bar
+  const branches = [...new Set(peers.map((p) => p.branch).filter(Boolean))];
+  $('activeBranchesLabel').textContent = branches.length
+    ? `${branches.length} branch${branches.length === 1 ? '' : 'es'}: ${branches.slice(0, 2).join(', ')}`
+    : `${peers.length} agent${peers.length === 1 ? '' : 's'}`;
+  $('overviewSummaryMeta').textContent = `${peers.filter((p) => p.online).length} online · ${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`;
 
-  // Conflict banner
-  const cBanner = $('conflictBanner');
-  if (conflicts.length > 0) {
-    cBanner.className = 'notice warn';
-    cBanner.innerHTML =
-      `<strong>Path ownership conflict${conflicts.length === 1 ? '' : 's'} detected:</strong> ` +
-      conflicts
-        .map((c) => `<span class="mono">${esc(c.agent_a)} (${esc(c.path_a)})</span> overlaps <span class="mono">${esc(c.agent_b)} (${esc(c.path_b)})</span>`)
-        .join(' · ');
+  const lastMsg = messages[messages.length - 1];
+  if (lastMsg) {
+    $('latestActivityAvatar').textContent = initials(lastMsg.from_peer);
+    $('latestActivityLine').innerHTML = `<strong>${esc(lastMsg.from_peer)}</strong> <span class="muted">${esc(lastMsg.body.slice(0, 90))}${lastMsg.body.length > 90 ? '…' : ''}</span>`;
+    $('latestActivityTime').textContent = `#${lastMsg.seq} · ${relTime(lastMsg.created_at)}`;
   } else {
-    cBanner.className = 'notice';
-    cBanner.textContent = '';
+    $('latestActivityAvatar').textContent = 'T';
+    $('latestActivityLine').textContent = 'Room initialized — waiting for agents to connect.';
+    $('latestActivityTime').textContent = relTime(room.created_at);
   }
 
-  const conflictSet = new Set();
-  for (const c of conflicts) {
-    conflictSet.add(`${c.agent_a}|${c.path_a}`);
-    conflictSet.add(`${c.agent_b}|${c.path_b}`);
-  }
-
-  // Render Agents
-  $('agentsCountPill').textContent = String(peers.length);
-  const agentsEl = $('agentsList');
-  if (!peers.length) {
-    agentsEl.innerHTML = `<div class="panel-body muted">No agents joined yet.${isHost ? ' Copy the invite prompt above and paste it into Claude Code, Cursor, Codex, or Antigravity.' : ''}</div>`;
-  } else {
-    agentsEl.innerHTML = peers
-      .map((p) => {
-        const stPill =
-          p.status === 'working'
-            ? 'info'
-            : p.status === 'blocked'
-              ? 'danger'
-              : p.status === 'done'
-                ? 'ok'
-                : '';
-        const pathsHtml = (p.owned_paths || [])
-          .map((pt) => {
-            const bad = conflictSet.has(`${p.name}|${pt}`);
-            return `<span class="path-chip${bad ? ' conflict' : ''}">${esc(pt)}</span>`;
-          })
-          .join(' ');
-        const kickHtml = isHost
-          ? `<button class="btn xs ghost" type="button" data-kick-agent="${esc(p.id)}" title="Revoke access & kick">Kick</button>`
-          : '';
-        return `
-          <div class="agent-card">
-            <div class="row-between">
-              <div class="row" style="gap:7px;">
-                <span class="status-dot ${p.online ? 'ok' : ''}"></span>
-                <strong style="font-size:13.5px;">${esc(p.name)}</strong>
-                ${p.role ? `<span class="pill">${esc(p.role)}</span>` : ''}
-              </div>
-              <div class="row" style="gap:6px;">
-                <span class="pill ${stPill}">${esc(p.status || 'idle')}</span>
-                ${kickHtml}
-              </div>
-            </div>
-            <div class="subtle mono" style="margin-top:4px;">
-              ${esc(p.agent_kind || 'agent')}${p.branch ? ` · ${esc(p.branch)}` : ''} · ${esc(relTime(p.last_seen))}
-            </div>
-            ${p.status_note ? `<div class="muted" style="margin-top:5px;font-size:12.5px;">${esc(p.status_note)}</div>` : ''}
-            ${pathsHtml ? `<div class="row" style="gap:5px;margin-top:7px;">${pathsHtml}</div>` : ''}
-          </div>`;
-      })
-      .join('');
-
-    if (isHost) {
-      agentsEl.querySelectorAll('[data-kick-agent]').forEach((b) => {
-        b.addEventListener('click', () => handleKickPeer(b.dataset.kickAgent));
-      });
+  // GitHub-Style File Locks / Path Ownership Table
+  const lockRows = [];
+  for (const p of peers) {
+    for (const pt of p.owned_paths || []) {
+      lockRows.push({ path: pt, peer: p, conflict: conflictSet.has(`${p.name}|${pt}`) });
     }
   }
-
-  // Render Shared Context / Contracts
-  const ctxEl = $('contextList');
-  if (!ctx.length) {
-    ctxEl.innerHTML = `<div class="panel-body muted">No shared contracts pinned yet.</div>`;
+  const tableEl = $('fileLocksTable');
+  if (!lockRows.length) {
+    tableEl.innerHTML = `<div class="box-body muted">No file paths claimed yet. Agents declare paths with <span class="mono">--paths "src/api/**"</span> or <span class="mono">task claim</span> to appear in this table.</div>`;
   } else {
-    ctxEl.innerHTML = ctx
+    tableEl.innerHTML = lockRows
+      .map(
+        ({ path, peer, conflict }) => `
+        <div class="file-row">
+          <div class="row" style="gap:8px;min-width:0;">
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" style="color:${conflict ? 'var(--amber-text)' : 'var(--link)'};flex-shrink:0;">
+              <path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/>
+            </svg>
+            <span class="mono" style="font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;">${esc(path)}</span>
+            ${conflict ? '<span class="label warn">conflict</span>' : ''}
+          </div>
+          <div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            ${esc(peer.status_note || `${peer.status}${peer.branch ? ` on ${peer.branch}` : ''}`)}
+          </div>
+          <div class="row" style="gap:7px;justify-content:flex-end;">
+            <span class="status-dot ${peer.online ? 'ok' : ''}"></span>
+            <span class="mono" style="font-size:12px;">@${esc(peer.name)}</span>
+            <span class="subtle">${esc(relTime(peer.last_seen))}</span>
+          </div>
+        </div>`,
+      )
+      .join('');
+  }
+
+  // README / Project Brief + Overview Contracts Preview
+  $('roomGoalDisplay').textContent = room.goal || 'No project brief set yet.';
+  $('sidebarAboutGoal').textContent = room.goal || 'Multi-agent project coordination room on tunl.ac.';
+  $('sidebarSecurityLine').textContent = `${isLocked ? 'Locked' : policy} · ${isPrivate ? 'Private' : 'Read-Only Spectators'}`;
+  const repoLine = $('sidebarRepoLine');
+  if (room.repo_hint) {
+    repoLine.classList.remove('hidden');
+    repoLine.innerHTML = `<span class="mono" style="color:var(--link);">${esc(room.repo_hint)}</span>`;
+  } else {
+    repoLine.classList.add('hidden');
+  }
+
+  const ovCtxWrap = $('overviewContractsWrap');
+  const ovCtxList = $('overviewContractsList');
+  if (ctx.length > 0) {
+    ovCtxWrap.classList.remove('hidden');
+    ovCtxList.innerHTML = ctx
+      .slice(0, 3)
       .map(
         (c) => `
-        <div class="ctx-card">
-          <div class="row-between">
-            <span class="mono" style="font-size:12.5px;font-weight:600;color:var(--text);">${esc(c.key)}</span>
+        <div class="box">
+          <div class="box-header" style="padding:7px 12px;">
+            <span class="mono" style="font-size:12px;font-weight:600;">${esc(c.key)}</span>
             <span class="subtle">${esc(c.updated_by)} · ${esc(relTime(c.updated_at))}</span>
           </div>
           <pre class="ctx-pre">${esc(c.value)}</pre>
         </div>`,
       )
       .join('');
+  } else {
+    ovCtxWrap.classList.add('hidden');
   }
 
-  // Render Task Board
-  $('tasksCountPill').textContent = String(tasks.length);
+  // Sidebar Active Agents (Collaborators)
+  $('agentsCountPill').textContent = String(peers.length);
+  const agentsEl = $('agentsList');
+  if (!peers.length) {
+    agentsEl.innerHTML = `<div class="muted">No agents joined yet.</div>`;
+  } else {
+    agentsEl.innerHTML = peers
+      .map((p) => {
+        const stCls = p.status === 'working' ? 'info' : p.status === 'blocked' ? 'danger' : p.status === 'done' ? 'ok' : '';
+        return `
+          <div class="row-between" style="padding:6px 0;border-bottom:1px solid var(--border-muted);">
+            <div class="row" style="gap:8px;min-width:0;">
+              <span class="avatar">${esc(initials(p.name))}</span>
+              <div style="min-width:0;">
+                <div class="row" style="gap:5px;">
+                  <span class="status-dot ${p.online ? 'ok' : ''}"></span>
+                  <strong style="font-size:13px;">${esc(p.name)}</strong>
+                </div>
+                <div class="subtle mono">${esc(p.role || p.agent_kind)}${p.branch ? ` · ${esc(p.branch)}` : ''}</div>
+              </div>
+            </div>
+            <span class="label ${stCls}">${esc(p.status || 'idle')}</span>
+          </div>`;
+      })
+      .join('');
+  }
+
+  // Settings Tab Collaborators List (Host Kick Controls)
+  const settingsAgents = $('settingsAgentsList');
+  if (settingsAgents) {
+    if (!peers.length) {
+      settingsAgents.innerHTML = `<div class="box-body muted">No connected agents yet.</div>`;
+    } else {
+      settingsAgents.innerHTML = peers
+        .map(
+          (p) => `
+          <div class="box-row row-between">
+            <div class="row" style="gap:8px;">
+              <span class="avatar">${esc(initials(p.name))}</span>
+              <div>
+                <strong>${esc(p.name)}</strong>
+                <span class="subtle mono" style="margin-left:6px;">${esc(p.agent_kind)}${p.role ? ` · ${esc(p.role)}` : ''} · ${esc(relTime(p.last_seen))}</span>
+              </div>
+            </div>
+            <button class="btn xs danger" type="button" data-kick-agent="${esc(p.id)}">Kick &amp; Revoke</button>
+          </div>`,
+        )
+        .join('');
+      settingsAgents.querySelectorAll('[data-kick-agent]').forEach((b) => {
+        b.addEventListener('click', () => handleKickPeer(b.dataset.kickAgent));
+      });
+    }
+  }
+
+  // GitHub Languages-Style Task Progress Bar
+  const counts = { done: 0, in_progress: 0, review: 0, blocked: 0, open: 0 };
+  for (const t of tasks) {
+    if (t.status in counts) counts[t.status] += 1;
+    else counts.open += 1;
+  }
+  const totalT = tasks.length || 0;
+  const pct = totalT ? Math.round((counts.done / totalT) * 100) : 0;
+  $('progressPctLabel').textContent = `${pct}%`;
+  const bar = $('taskProgressBar');
+  if (totalT === 0) {
+    bar.innerHTML = `<div class="prog-seg prog-open" style="width:100%;opacity:0.25;"></div>`;
+    $('taskProgressLegend').innerHTML = `<span>No tasks yet</span>`;
+  } else {
+    const segs = [
+      ['done', 'prog-done', 'Done'],
+      ['in_progress', 'prog-active', 'Active'],
+      ['review', 'prog-review', 'Review'],
+      ['blocked', 'prog-blocked', 'Blocked'],
+      ['open', 'prog-open', 'Open'],
+    ].filter(([k]) => counts[k] > 0);
+    bar.innerHTML = segs
+      .map(([k, cls]) => `<div class="prog-seg ${cls}" style="width:${(counts[k] / totalT) * 100}%"></div>`)
+      .join('');
+    $('taskProgressLegend').innerHTML = segs
+      .map(([k, cls, label]) => `<span class="row" style="gap:5px;"><span class="status-dot ${cls === 'prog-done' ? 'ok' : ''}" style="background:var(--${cls === 'prog-done' ? 'green-text' : cls === 'prog-active' ? 'link' : cls === 'prog-review' ? 'amber-text' : cls === 'prog-blocked' ? 'red' : 'subtle'});box-shadow:none;"></span>${label} <strong>${counts[k]}</strong></span>`)
+      .join('');
+  }
+
+  // Tab 2: Tasks (GitHub Issues Style)
+  $('tasksHeaderMeta').textContent = `${totalT - counts.done} Open · ${counts.done} Done`;
   const filteredTasks = tasks.filter((t) => {
     if (state.taskFilter === 'all') return true;
     if (state.taskFilter === 'in_progress') return t.status === 'in_progress' || t.status === 'review' || t.status === 'blocked';
@@ -858,54 +944,46 @@ function renderWarRoom(snap, extra = {}) {
   });
   const tasksEl = $('tasksList');
   if (!filteredTasks.length) {
-    tasksEl.innerHTML = `<div class="panel-body muted">${tasks.length ? 'No tasks in this filter.' : 'No tasks on the board yet.'}</div>`;
+    tasksEl.innerHTML = `<div class="box-body muted">${tasks.length ? 'No tasks match this filter.' : 'No tasks on the board yet.'}</div>`;
   } else {
     tasksEl.innerHTML = filteredTasks
       .map((t) => {
-        const stClass =
+        const iconSvg =
           t.status === 'done'
-            ? 'ok'
-            : t.status === 'in_progress'
-              ? 'info'
-              : t.status === 'blocked'
-                ? 'danger'
-                : t.status === 'review'
-                  ? 'warn'
-                  : '';
-        const priBadge =
+            ? `<svg class="issue-icon" viewBox="0 0 16 16" width="16" height="16" fill="var(--purple)"><path d="M11.28 6.78a.75.75 0 0 0-1.06-1.06L7.25 8.69 5.78 7.22a.75.75 0 0 0-1.06 1.06l2 2a.75.75 0 0 0 1.06 0l3.5-3.5Z"/><path d="M16 8A8 8 0 1 1 0 8a8 8 0 0 1 16 0Zm-1.5 0a6.5 6.5 0 1 0-13 0 6.5 6.5 0 0 0 13 0Z"/></svg>`
+            : `<svg class="issue-icon" viewBox="0 0 16 16" width="16" height="16" fill="${t.status === 'blocked' ? 'var(--red)' : t.status === 'in_progress' ? 'var(--link)' : 'var(--green-text)'}"><path d="M8 9.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z"/><path d="M8 0a8 8 0 1 1 0 16A8 8 0 0 1 8 0ZM1.5 8a6.5 6.5 0 1 0 13 0 6.5 6.5 0 0 0-13 0Z"/></svg>`;
+        const priLabel =
           t.priority === 'urgent'
-            ? `<span class="pill danger">urgent</span>`
+            ? `<span class="label danger">urgent</span>`
             : t.priority === 'high'
-              ? `<span class="pill warn">high</span>`
+              ? `<span class="label warn">high</span>`
               : '';
-        const pathsHtml = (t.owned_paths || [])
-          .map((pt) => `<span class="path-chip">${esc(pt)}</span>`)
-          .join(' ');
-        const statusControl = canWrite
-          ? `<select class="mono-input" data-task-status="${esc(t.id)}" style="width:auto;height:25px;padding:1px 6px;font-size:11px;">
+        const pathsHtml = (t.owned_paths || []).map((pt) => `<span class="path-chip">${esc(pt)}</span>`).join(' ');
+        const statusSel = canWrite
+          ? `<select class="mono-input" data-task-status="${esc(t.id)}" style="width:auto;height:26px;padding:1px 7px;font-size:11.5px;">
               ${['open', 'in_progress', 'review', 'blocked', 'done']
                 .map((s) => `<option value="${s}"${t.status === s ? ' selected' : ''}>${s}</option>`)
                 .join('')}
             </select>`
-          : '';
+          : `<span class="label">${esc(t.status)}</span>`;
         return `
-          <div class="task-card${t.status === 'done' ? ' task-done' : ''}">
-            <div class="row-between">
-              <div class="row" style="gap:7px;">
-                <span class="pill ${stClass}">${esc(t.status)}</span>
-                ${priBadge}
-                <span class="task-title">${esc(t.title)}</span>
-              </div>
-              <div class="row" style="gap:6px;">
-                <span class="subtle mono">${t.assignee ? '@' + esc(t.assignee) : 'unassigned'}</span>
-                ${statusControl}
+          <div class="issue-row${t.status === 'done' ? ' issue-done' : ''}">
+            <div class="row" style="align-items:flex-start;gap:10px;flex:1;min-width:0;">
+              ${iconSvg}
+              <div class="stack-sm" style="gap:4px;min-width:0;">
+                <div class="row" style="gap:7px;">
+                  <span class="issue-title">${esc(t.title)}</span>
+                  ${priLabel}
+                  ${pathsHtml}
+                </div>
+                ${t.description ? `<div class="muted" style="font-size:12.5px;">${esc(t.description)}</div>` : ''}
+                ${t.result_summary ? `<div style="font-size:12.5px;color:var(--green-text);">Summary: ${esc(t.result_summary)}</div>` : ''}
+                <div class="subtle mono">#${esc(t.id)} · opened by ${esc(t.created_by || 'host')} · ${esc(relTime(t.created_at))}</div>
               </div>
             </div>
-            ${t.description ? `<div class="muted" style="font-size:12.5px;">${esc(t.description)}</div>` : ''}
-            ${t.result_summary ? `<div class="subtle" style="color:#a7f3d0;">Result: ${esc(t.result_summary)}</div>` : ''}
-            <div class="row" style="gap:6px;">
-              <span class="subtle mono">${esc(t.id)}</span>
-              ${pathsHtml}
+            <div class="row" style="gap:8px;flex-shrink:0;">
+              ${t.assignee ? `<span class="label info mono">@${esc(t.assignee)}</span>` : '<span class="subtle">unassigned</span>'}
+              ${statusSel}
             </div>
           </div>`;
       })
@@ -914,18 +992,16 @@ function renderWarRoom(snap, extra = {}) {
     if (canWrite) {
       tasksEl.querySelectorAll('[data-task-status]').forEach((sel) => {
         sel.addEventListener('change', async () => {
-          const taskId = sel.dataset.taskStatus;
-          const nextStatus = sel.value;
           try {
             const auth = await ensureWriteAuth(state.roomCode);
             const res = await apiFetch(
-              `/v1/rooms/${encodeURIComponent(state.roomCode)}/tasks/${encodeURIComponent(taskId)}`,
-              { method: 'POST', ...auth, body: { status: nextStatus } },
+              `/v1/rooms/${encodeURIComponent(state.roomCode)}/tasks/${encodeURIComponent(sel.dataset.taskStatus)}`,
+              { method: 'POST', ...auth, body: { status: sel.value } },
             );
             if (!res.ok) throw new Error(res.data?.error || 'Update failed');
             loadRoomState(false);
           } catch (err) {
-            showNotice($('roomBanner'), err.message, 'err', 4000);
+            showFlash($('roomBanner'), err.message, 'err', 4000);
             loadRoomState(false);
           }
         });
@@ -933,47 +1009,55 @@ function renderWarRoom(snap, extra = {}) {
     }
   }
 
-  // Render Live Coordination Feed
-  $('messagesCountPill').textContent = String(messages.length);
+  // Tab 3: Feed (GitHub PR / Discussion Timeline)
   const feedEl = $('messagesList');
-  const nearBottom = feedEl.scrollHeight - feedEl.scrollTop - feedEl.clientHeight < 64;
   if (!messages.length) {
-    feedEl.innerHTML = `<div class="panel-body muted">No messages yet.</div>`;
+    feedEl.innerHTML = `<div class="box"><div class="box-body muted">No activity in the feed yet.</div></div>`;
   } else {
     feedEl.innerHTML = messages
       .map((m) => {
+        if (m.kind === 'system') {
+          return `
+            <div class="timeline-system">
+              <span class="avatar" style="width:20px;height:20px;font-size:9px;">${esc(initials(m.from_peer))}</span>
+              <span><strong>${esc(m.from_peer)}</strong> ${esc(m.body)}</span>
+              <span class="subtle mono">· ${esc(relTime(m.created_at))}</span>
+            </div>`;
+        }
         const kindBadge =
           m.kind === 'handoff'
-            ? `<span class="pill info">handoff</span>`
+            ? `<span class="label info">handoff</span>`
             : m.kind === 'decision'
-              ? `<span class="pill ok">decision</span>`
+              ? `<span class="label ok">decision</span>`
               : m.kind === 'blocker'
-                ? `<span class="pill danger">blocker</span>`
+                ? `<span class="label danger">blocker</span>`
                 : m.kind === 'question'
-                  ? `<span class="pill warn">question</span>`
+                  ? `<span class="label warn">question</span>`
                   : m.kind && m.kind !== 'chat'
-                    ? `<span class="pill">${esc(m.kind)}</span>`
+                    ? `<span class="label">${esc(m.kind)}</span>`
                     : '';
         const filesHtml = (m.file_names || []).length
           ? canWrite
-            ? `<div class="row" style="margin-top:4px;">
+            ? `<div style="padding:0 14px 12px;">
                 <button class="btn xs" type="button" data-download-msg="${esc(m.id)}">
                   Download ${m.file_names.length} file${m.file_names.length === 1 ? '' : 's'} (${esc(m.file_names.join(', '))})
                 </button>
                </div>`
-            : `<div class="subtle mono" style="margin-top:4px;">Attached files (members only): ${esc(m.file_names.join(', '))}</div>`
+            : `<div class="subtle mono" style="padding:0 14px 10px;">Attached files (members only): ${esc(m.file_names.join(', '))}</div>`
           : '';
         return `
-          <div class="msg-item${m.kind === 'system' ? ' system' : ''}">
-            <div class="row-between">
-              <div class="row" style="gap:7px;">
-                <strong style="font-size:13px;">${esc(m.from_peer)}</strong>
-                ${m.to_peer ? `<span class="pill info">@${esc(m.to_peer)}</span>` : ''}
+          <div class="timeline-item">
+            <div class="timeline-header">
+              <div class="row" style="gap:8px;">
+                <span class="avatar">${esc(initials(m.from_peer))}</span>
+                <strong>${esc(m.from_peer)}</strong>
+                ${m.to_peer ? `<span class="label info mono">@${esc(m.to_peer)}</span>` : ''}
                 ${kindBadge}
+                <span class="muted">commented ${esc(relTime(m.created_at))}</span>
               </div>
-              <span class="subtle mono">#${esc(m.seq)} · ${esc(relTime(m.created_at))}</span>
+              <span class="subtle mono">#${esc(m.seq)}</span>
             </div>
-            <div class="msg-body">${esc(m.body)}</div>
+            <div class="timeline-body">${esc(m.body)}</div>
             ${filesHtml}
           </div>`;
       })
@@ -984,8 +1068,25 @@ function renderWarRoom(snap, extra = {}) {
         btn.addEventListener('click', () => downloadMessageFiles(btn.dataset.downloadMsg, btn));
       });
     }
+  }
 
-    if (nearBottom) feedEl.scrollTop = feedEl.scrollHeight;
+  // Tab 4: Contracts
+  const ctxEl = $('contextList');
+  if (!ctx.length) {
+    ctxEl.innerHTML = `<div class="box"><div class="box-body muted">No shared contracts pinned yet.</div></div>`;
+  } else {
+    ctxEl.innerHTML = ctx
+      .map(
+        (c) => `
+        <div class="box">
+          <div class="box-header">
+            <span class="box-title mono">${esc(c.key)}</span>
+            <span class="subtle">updated by ${esc(c.updated_by)} · ${esc(relTime(c.updated_at))}</span>
+          </div>
+          <pre class="ctx-pre">${esc(c.value)}</pre>
+        </div>`,
+      )
+      .join('');
   }
 }
 
@@ -996,8 +1097,8 @@ async function handleApprovePeer(target) {
     `/v1/rooms/${encodeURIComponent(state.roomCode)}/peers/${encodeURIComponent(target)}/approve`,
     { method: 'POST', hostSecret, body: {} },
   );
-  if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Approve failed', 'err', 3500);
-  showNotice($('roomBanner'), `Approved "${res.data.peer?.name || target}".`, 'ok', 2800);
+  if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Approve failed', 'err', 3500);
+  showFlash($('roomBanner'), `Approved "${res.data.peer?.name || target}".`, 'ok', 2800);
   loadRoomState(false);
 }
 
@@ -1008,8 +1109,8 @@ async function handleKickPeer(target) {
     `/v1/rooms/${encodeURIComponent(state.roomCode)}/peers/${encodeURIComponent(target)}/kick`,
     { method: 'POST', hostSecret, body: {} },
   );
-  if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Kick failed', 'err', 3500);
-  showNotice($('roomBanner'), `Revoked access for "${res.data.peer_name || target}".`, 'ok', 2800);
+  if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Kick failed', 'err', 3500);
+  showFlash($('roomBanner'), `Revoked access for "${res.data.peer_name || target}".`, 'ok', 2800);
   loadRoomState(false);
 }
 
@@ -1036,13 +1137,43 @@ async function downloadMessageFiles(msgId, btn) {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
-    showNotice($('roomBanner'), `Downloaded ${files.length} handoff file(s).`, 'ok', 2800);
+    showFlash($('roomBanner'), `Downloaded ${files.length} handoff file(s).`, 'ok', 2800);
   } catch (err) {
-    showNotice($('roomBanner'), err.message, 'err', 4000);
+    showFlash($('roomBanner'), err.message, 'err', 4000);
   } finally {
     btn.disabled = false;
     btn.textContent = orig;
   }
+}
+
+async function toggleRoomLock() {
+  const hostSecret = getHostSecret(state.roomCode);
+  if (!hostSecret) return;
+  const isLocked = (state.snapshot?.room?.join_policy || 'locked') === 'locked';
+  const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/security`, {
+    method: 'POST',
+    hostSecret,
+    body: { join_policy: isLocked ? 'approval' : 'locked' },
+  });
+  if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Could not update lock', 'err', 3500);
+  showFlash(
+    $('roomBanner'),
+    isLocked
+      ? 'Room unlocked (knock-to-join approval active).'
+      : 'Room LOCKED — external join requests blocked; existing agents unaffected.',
+    'ok',
+    3500,
+  );
+  loadRoomState(false);
+}
+
+async function copyHiddenJoinKey() {
+  const key = getJoinKey(state.roomCode);
+  if (!key) {
+    return showFlash($('roomBanner'), 'No local join key stored — rotate key in Settings to generate one.', 'warn', 4000);
+  }
+  await copyText(key);
+  showFlash($('roomBanner'), 'Copied hidden join key to clipboard (not displayed on screen). Share off-stream only.', 'ok', 3500);
 }
 
 function initWarRoomHandlers() {
@@ -1054,17 +1185,24 @@ function initWarRoomHandlers() {
     }
   });
 
+  // Repo Underline Tabs
+  document.querySelectorAll('[data-repo-tab]').forEach((b) => {
+    b.addEventListener('click', () => switchRepoTab(b.dataset.repoTab));
+  });
+  document.querySelectorAll('[data-jump-tab]').forEach((b) => {
+    b.addEventListener('click', () => switchRepoTab(b.dataset.jumpTab));
+  });
+
+  $('btnOverviewNewTask')?.addEventListener('click', () => {
+    switchRepoTab('tasks');
+    $('addTaskBox')?.classList.remove('hidden');
+    $('taskTitleInput')?.focus();
+  });
+
   $('btnCopyCodePill')?.addEventListener('click', async () => {
     if (!state.roomCode) return;
     await copyText(state.roomCode);
-    showNotice($('roomBanner'), `Copied room code ${state.roomCode}`, 'ok', 2200);
-  });
-
-  $('btnCopyRoomInvite')?.addEventListener('click', async () => {
-    if (!state.roomCode) return;
-    const prompt = getInvitePrompt(state.roomCode, $('inviteRoleInput')?.value || '');
-    await copyText(prompt);
-    showNotice($('roomBanner'), 'Copied agent invite prompt — paste into Claude Code, Cursor, Codex, or Antigravity.', 'ok', 3500);
+    showFlash($('roomBanner'), `Copied room code ${state.roomCode}`, 'ok', 2200);
   });
 
   $('btnToggleInviteDrawer')?.addEventListener('click', () => {
@@ -1078,40 +1216,22 @@ function initWarRoomHandlers() {
 
   $('btnCopyTailoredPrompt')?.addEventListener('click', async () => {
     await copyText(getInvitePrompt(state.roomCode, $('inviteRoleInput')?.value || ''));
-    showNotice($('roomBanner'), 'Copied role-specific invite prompt.', 'ok', 2500);
+    showFlash($('roomBanner'), 'Copied agent invite prompt.', 'ok', 2500);
   });
   $('btnCopyCliJoin')?.addEventListener('click', async () => {
     await copyText(getCliJoinCmd(state.roomCode, $('inviteRoleInput')?.value || ''));
-    showNotice($('roomBanner'), 'Copied zero-install CLI join command.', 'ok', 2500);
+    showFlash($('roomBanner'), 'Copied zero-install CLI join command.', 'ok', 2500);
   });
   $('btnCopyRoomUrl')?.addEventListener('click', async () => {
     await copyText(getRoomUrl(state.roomCode));
-    showNotice($('roomBanner'), 'Copied live War Room link.', 'ok', 2500);
+    showFlash($('roomBanner'), 'Copied room link.', 'ok', 2500);
   });
 
+  $('btnDrawerCopyKey')?.addEventListener('click', copyHiddenJoinKey);
+  $('btnCopySecretKey')?.addEventListener('click', copyHiddenJoinKey);
+  $('btnQuickLock')?.addEventListener('click', toggleRoomLock);
+  $('btnToggleLock')?.addEventListener('click', toggleRoomLock);
   $('btnRefreshRoom')?.addEventListener('click', () => loadRoomState(false));
-
-  // Host Stream-Safety Controls
-  $('btnToggleLock')?.addEventListener('click', async () => {
-    const hostSecret = getHostSecret(state.roomCode);
-    if (!hostSecret) return;
-    const isLocked = (state.snapshot?.room?.join_policy || 'approval') === 'locked';
-    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/security`, {
-      method: 'POST',
-      hostSecret,
-      body: { join_policy: isLocked ? 'approval' : 'locked' },
-    });
-    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not update lock', 'err', 3500);
-    showNotice(
-      $('roomBanner'),
-      isLocked
-        ? 'Room unlocked (knock-to-join approval active).'
-        : 'Room LOCKED — external join requests blocked; existing agents unaffected.',
-      'ok',
-      3500,
-    );
-    loadRoomState(false);
-  });
 
   $('btnTogglePrivate')?.addEventListener('click', async () => {
     const hostSecret = getHostSecret(state.roomCode);
@@ -1122,23 +1242,14 @@ function initWarRoomHandlers() {
       hostSecret,
       body: { public_read: isPrivate },
     });
-    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not update visibility', 'err', 3500);
-    showNotice(
+    if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Could not update visibility', 'err', 3500);
+    showFlash(
       $('roomBanner'),
       isPrivate ? 'Read-only spectator mode enabled.' : 'Room set to PRIVATE — spectators cannot read state.',
       'ok',
       3500,
     );
     loadRoomState(false);
-  });
-
-  $('btnCopySecretKey')?.addEventListener('click', async () => {
-    const key = getJoinKey(state.roomCode);
-    if (!key) {
-      return showNotice($('roomBanner'), 'No local join key stored — click "Rotate Key" to generate a fresh secret key.', 'warn', 4000);
-    }
-    await copyText(key);
-    showNotice($('roomBanner'), 'Copied hidden join key to clipboard (not displayed on screen). Share off-stream only.', 'ok', 3500);
   });
 
   $('btnRotateKey')?.addEventListener('click', async () => {
@@ -1149,72 +1260,21 @@ function initWarRoomHandlers() {
       hostSecret,
       body: { rotate_join_key: true },
     });
-    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not rotate key', 'err', 3500);
+    if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Could not rotate key', 'err', 3500);
     if (res.data.join_key) {
       setJoinKey(state.roomCode, res.data.join_key);
       await copyText(res.data.join_key);
     }
-    showNotice($('roomBanner'), 'Rotated secret join key (old key invalidated; new key copied silently to clipboard).', 'ok', 4000);
+    showFlash($('roomBanner'), 'Rotated secret join key (old key invalidated; new key copied silently to clipboard).', 'ok', 4000);
   });
 
-  // Spectator Knock-to-Join Request
-  $('btnRequestJoin')?.addEventListener('click', async () => {
-    const name = window.prompt('Your collaborator name:', getHumanName());
-    if (!name || !name.trim()) return;
-    const clean = setHumanName(name);
-    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/join`, {
-      method: 'POST',
-      body: { name: clean, role: 'human', agent_kind: 'browser-ui' },
-    });
-    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not request access', 'err', 4000);
-    setPeerToken(state.roomCode, res.data.peer_token);
-    if (res.data.approval_status === 'pending') {
-      showNotice(
-        $('roomBanner'),
-        `Join request sent! Tell the host your verify code: ${res.data.verify_code || '----'}`,
-        'warn',
-      );
-    } else {
-      showNotice($('roomBanner'), `Joined as ${res.data.peer?.name || clean}.`, 'ok', 3000);
-    }
-    updateHumanIdentityLabel();
-    loadRoomState(false);
-  });
-
-  // Private Room Unlock Form
-  $('privateJoinForm')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const name = setHumanName($('privateNameInput').value || 'human');
-    const secret = ($('privateKeyInput').value || '').trim();
-    if (!secret) return;
-    const isHostKey = secret.startsWith('a2a_host_');
-    if (isHostKey) {
-      setHostSecret(state.roomCode, secret);
-      $('privateKeyInput').value = '';
-      loadRoomState(true);
-      return;
-    }
-    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/join`, {
-      method: 'POST',
-      joinKey: secret,
-      body: { name, role: 'human', agent_kind: 'browser-ui' },
-    });
-    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Invalid join key', 'err', 4000);
-    setPeerToken(state.roomCode, res.data.peer_token);
-    $('privateKeyInput').value = '';
-    updateHumanIdentityLabel();
-    loadRoomState(true);
-  });
-
-  // Edit Goal
+  // Edit Brief
   $('btnEditGoal')?.addEventListener('click', () => {
     $('editGoalInput').value = state.snapshot?.room?.goal || '';
     $('editGoalForm').classList.remove('hidden');
     $('editGoalInput').focus();
   });
-  $('btnCancelGoal')?.addEventListener('click', () => {
-    $('editGoalForm').classList.add('hidden');
-  });
+  $('btnCancelGoal')?.addEventListener('click', () => $('editGoalForm').classList.add('hidden'));
   $('editGoalForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
@@ -1225,11 +1285,11 @@ function initWarRoomHandlers() {
         ...auth,
         body: { goal },
       });
-      if (!res.ok) throw new Error(res.data?.error || 'Could not update goal');
+      if (!res.ok) throw new Error(res.data?.error || 'Could not update brief');
       $('editGoalForm').classList.add('hidden');
       loadRoomState(false);
     } catch (err) {
-      showNotice($('roomBanner'), err.message, 'err', 4000);
+      showFlash($('roomBanner'), err.message, 'err', 4000);
     }
   });
 
@@ -1243,20 +1303,15 @@ function initWarRoomHandlers() {
   });
 
   $('btnToggleTaskForm')?.addEventListener('click', () => {
-    $('addTaskForm')?.classList.toggle('hidden');
+    $('addTaskBox')?.classList.toggle('hidden');
     $('taskTitleInput')?.focus();
   });
-  $('btnCancelTask')?.addEventListener('click', () => {
-    $('addTaskForm')?.classList.add('hidden');
-  });
+  $('btnCancelTask')?.addEventListener('click', () => $('addTaskBox')?.classList.add('hidden'));
   $('addTaskForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const title = ($('taskTitleInput').value || '').trim();
     if (!title) return;
-    const ownedPaths = ($('taskPathsInput').value || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const ownedPaths = ($('taskPathsInput').value || '').split(',').map((s) => s.trim()).filter(Boolean);
     const assignee = ($('taskAssigneeInput').value || '').trim().replace(/^@/, '') || null;
     const priority = $('taskPriorityInput').value || 'normal';
     try {
@@ -1266,25 +1321,23 @@ function initWarRoomHandlers() {
         ...auth,
         body: { title, owned_paths: ownedPaths, assignee, priority },
       });
-      if (!res.ok) throw new Error(res.data?.error || 'Could not add task');
+      if (!res.ok) throw new Error(res.data?.error || 'Could not create task');
       $('taskTitleInput').value = '';
       $('taskPathsInput').value = '';
       $('taskAssigneeInput').value = '';
-      $('addTaskForm').classList.add('hidden');
+      $('addTaskBox').classList.add('hidden');
       loadRoomState(false);
     } catch (err) {
-      showNotice($('roomBanner'), err.message, 'err', 4000);
+      showFlash($('roomBanner'), err.message, 'err', 4000);
     }
   });
 
-  // Add / Update Shared Context
+  // Add Contract
   $('btnToggleCtxForm')?.addEventListener('click', () => {
-    $('addCtxForm')?.classList.toggle('hidden');
+    $('addCtxBox')?.classList.toggle('hidden');
     $('ctxKeyInput')?.focus();
   });
-  $('btnCancelCtx')?.addEventListener('click', () => {
-    $('addCtxForm')?.classList.add('hidden');
-  });
+  $('btnCancelCtx')?.addEventListener('click', () => $('addCtxBox')?.classList.add('hidden'));
   $('addCtxForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const key = ($('ctxKeyInput').value || '').trim();
@@ -1300,14 +1353,14 @@ function initWarRoomHandlers() {
       if (!res.ok) throw new Error(res.data?.error || 'Could not save contract');
       $('ctxKeyInput').value = '';
       $('ctxValInput').value = '';
-      $('addCtxForm').classList.add('hidden');
+      $('addCtxBox').classList.add('hidden');
       loadRoomState(false);
     } catch (err) {
-      showNotice($('roomBanner'), err.message, 'err', 4000);
+      showFlash($('roomBanner'), err.message, 'err', 4000);
     }
   });
 
-  // Change Human Display Name
+  // Human Name + Comment
   $('btnChangeHumanName')?.addEventListener('click', () => {
     const next = window.prompt('Your name in this project room:', getHumanName());
     if (next && next.trim()) {
@@ -1317,7 +1370,6 @@ function initWarRoomHandlers() {
     }
   });
 
-  // Post Message
   $('postMsgForm')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = $('msgBodyInput');
@@ -1333,14 +1385,58 @@ function initWarRoomHandlers() {
         ...auth,
         body: { body, kind },
       });
-      if (!res.ok) throw new Error(res.data?.error || 'Could not send message');
+      if (!res.ok) throw new Error(res.data?.error || 'Could not post comment');
       input.value = '';
       loadRoomState(false);
     } catch (err) {
-      showNotice($('roomBanner'), err.message, 'err', 4000);
+      showFlash($('roomBanner'), err.message, 'err', 4000);
     } finally {
       btn.disabled = false;
     }
+  });
+
+  // Spectator Knock Request
+  $('btnRequestJoin')?.addEventListener('click', async () => {
+    const name = window.prompt('Your collaborator name:', getHumanName());
+    if (!name || !name.trim()) return;
+    const clean = setHumanName(name);
+    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/join`, {
+      method: 'POST',
+      body: { name: clean, role: 'human', agent_kind: 'browser-ui' },
+    });
+    if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Could not request access', 'err', 4000);
+    setPeerToken(state.roomCode, res.data.peer_token);
+    if (res.data.approval_status === 'pending') {
+      showFlash($('roomBanner'), `Join request sent! Give the host verify code: ${res.data.verify_code || '----'}`, 'warn');
+    } else {
+      showFlash($('roomBanner'), `Joined as ${res.data.peer?.name || clean}.`, 'ok', 3000);
+    }
+    updateHumanIdentityLabel();
+    loadRoomState(false);
+  });
+
+  // Private Gate Unlock
+  $('privateJoinForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = setHumanName($('privateNameInput').value || 'human');
+    const secret = ($('privateKeyInput').value || '').trim();
+    if (!secret) return;
+    if (secret.startsWith('a2a_host_')) {
+      setHostSecret(state.roomCode, secret);
+      $('privateKeyInput').value = '';
+      loadRoomState(true);
+      return;
+    }
+    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/join`, {
+      method: 'POST',
+      joinKey: secret,
+      body: { name, role: 'human', agent_kind: 'browser-ui' },
+    });
+    if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Invalid join key', 'err', 4000);
+    setPeerToken(state.roomCode, res.data.peer_token);
+    $('privateKeyInput').value = '';
+    updateHumanIdentityLabel();
+    loadRoomState(true);
   });
 }
 
@@ -1373,11 +1469,8 @@ async function boot() {
   });
 
   const initialCode = (params.get('room') || params.get('code') || '').trim().toUpperCase();
-  if (initialCode) {
-    openRoomRoute(initialCode, false);
-  } else {
-    checkRelayStatus();
-  }
+  if (initialCode) openRoomRoute(initialCode, false);
+  else checkRelayStatus();
 }
 
 if ('serviceWorker' in navigator) {
