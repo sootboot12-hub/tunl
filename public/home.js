@@ -341,8 +341,6 @@ function initLandingUI() {
     const notice = $('createRoomNotice');
     const name = ($('inputProjectName')?.value || '').trim();
     const goal = ($('inputProjectGoal')?.value || '').trim();
-    const startLocked = Boolean($('chkStartLocked')?.checked);
-    const startPrivate = Boolean($('chkStartPrivate')?.checked);
     if (!name) return;
 
     btn.disabled = true;
@@ -354,8 +352,8 @@ function initLandingUI() {
         body: {
           name,
           goal,
-          join_policy: startLocked ? 'locked' : 'approval',
-          public_read: !startPrivate,
+          join_policy: 'locked',
+          public_read: false,
         },
       });
       if (!res.ok) throw new Error(res.data?.error || 'Failed to create room');

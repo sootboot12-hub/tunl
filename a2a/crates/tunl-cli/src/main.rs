@@ -89,14 +89,20 @@ enum Commands {
         /// Skip printing terminal QR code
         #[arg(long, default_value_t = false)]
         no_qr: bool,
-        /// Start locked (Twitch / stream-safe: blocks all external joins immediately)
+        /// Allow knock-to-join approval on creation (default is locked)
         #[arg(long, default_value_t = false)]
-        lock: bool,
+        approval: bool,
+        /// Allow read-only spectator viewing on creation (default is private)
+        #[arg(long, default_value_t = false)]
+        public: bool,
         /// Start open (no approval required)
         #[arg(long, default_value_t = false)]
         open: bool,
-        /// Private room (disable read-only spectator access)
-        #[arg(long, default_value_t = false)]
+        /// Compatibility flag (rooms now start locked by default)
+        #[arg(long, default_value_t = false, hide = true)]
+        lock: bool,
+        /// Compatibility flag (rooms now start private by default)
+        #[arg(long, default_value_t = false, hide = true)]
         private: bool,
     },
 
@@ -385,9 +391,11 @@ fn run(cli: Cli) -> Result<(), String> {
             branch,
             paths,
             no_qr,
-            lock,
+            approval,
+            public,
             open,
-            private,
+            lock: _lock,
+            private: _private,
         } => {
             let project_name = project
                 .map(|s| s.trim().to_string())
@@ -395,12 +403,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 .unwrap_or_else(|| detect_project_name(&dir));
             let branch_val = branch.unwrap_or_else(|| detect_git_branch(&dir));
             let owned_paths = split_csv(&paths);
-            let join_policy = if lock {
-                "locked"
-            } else if open {
+            let join_policy = if open {
                 "open"
-            } else {
+            } else if approval {
                 "approval"
+            } else {
+                "locked"
             };
             let client = TunlClient::new(&api_url);
             let resp = client.create_room(&CreateRoomRequest {
@@ -408,7 +416,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 goal,
                 repo_hint: repo,
                 join_policy: Some(join_policy.into()),
-                public_read: Some(!private),
+                public_read: Some(public),
                 agent_name: Some(name),
                 role: Some(role.clone()),
                 agent_kind: Some(kind),

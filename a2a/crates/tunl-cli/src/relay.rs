@@ -613,9 +613,9 @@ fn route(
                 .join_policy
                 .as_deref()
                 .filter(|p| valid_join_policy(p))
-                .unwrap_or("approval")
+                .unwrap_or("locked")
                 .to_string();
-            let public_read = input.public_read.unwrap_or(true);
+            let public_read = input.public_read.unwrap_or(false);
             let join_key = gen_join_key();
             let room = Room {
                 id: Uuid::new_v4().to_string(),

@@ -333,8 +333,9 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                     .get("locked")
                     .and_then(Value::as_bool)
                     .map(|l| if l { "locked".into() } else { "approval".into() })
-                    .or_else(|| args.get("join_policy").and_then(Value::as_str).map(String::from)),
-                public_read: args.get("public_read").and_then(Value::as_bool),
+                    .or_else(|| args.get("join_policy").and_then(Value::as_str).map(String::from))
+                    .or_else(|| Some("locked".into())),
+                public_read: Some(args.get("public_read").and_then(Value::as_bool).unwrap_or(false)),
                 agent_name: Some(agent_name),
                 role: Some(role.clone()),
                 agent_kind: Some("rust-mcp".into()),

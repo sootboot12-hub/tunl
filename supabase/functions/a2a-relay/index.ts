@@ -839,9 +839,13 @@ Deno.serve(async (req: Request) => {
       const name = String(body.name ?? body.project ?? 'Project Room').trim().slice(0, 80) || 'Project Room';
       const goal = String(body.goal ?? '').trim().slice(0, 2000);
       const repoHint = String(body.repo_hint ?? body.repo ?? '').trim().slice(0, 200);
-      const rawPolicy = String(body.join_policy ?? (body.locked === true ? 'locked' : 'approval')).trim().toLowerCase();
-      const joinPolicy = VALID_JOIN_POLICIES.has(rawPolicy) ? rawPolicy : 'approval';
-      const publicRead = body.public_read !== false && body.private !== true;
+      const rawPolicy = String(
+        body.join_policy ?? (body.locked === false ? 'approval' : 'locked'),
+      )
+        .trim()
+        .toLowerCase();
+      const joinPolicy = VALID_JOIN_POLICIES.has(rawPolicy) ? rawPolicy : 'locked';
+      const publicRead = body.public_read === true || body.private === false;
 
       const code = genRoomCode(name);
       const hostSecret = `a2a_host_${crypto.randomUUID().replaceAll('-', '')}`;

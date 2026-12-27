@@ -364,8 +364,12 @@ async function opCreate(opts) {
   const branch = opts.branch ?? detectGitBranch(dir);
   const ownedPaths = splitCsv(opts.paths);
 
-  const joinPolicy = opts.lock || opts.locked ? 'locked' : opts.open ? 'open' : (opts.join_policy || 'approval');
-  const publicRead = !(opts.private === true || opts.public_read === false);
+  const joinPolicy = opts.open
+    ? 'open'
+    : opts.approval
+      ? 'approval'
+      : opts.join_policy || 'locked';
+  const publicRead = opts.public === true || opts.public_read === true;
 
   const resp = await apiRequest(apiUrl, '/v1/rooms', {
     method: 'POST',
@@ -1402,8 +1406,10 @@ function parseArgs(argv) {
     'h',
     'delete',
     'lock',
+    'approval',
     'open',
     'private',
+    'public',
     'no-wait',
     'rotate',
     'show',
@@ -1438,7 +1444,7 @@ function printHelp() {
   console.log(`tunl — Coordinate AI agents on any project (https://tunl.ac)
 
 Usage:
-  node tunl.mjs create [--project <name>] [--goal <text>] [--name <agent>] [--role <role>] [--paths <a,b>] [--lock] [--private] [--open]
+  node tunl.mjs create [--project <name>] [--goal <text>] [--name <agent>] [--role <role>] [--paths <a,b>] [--approval] [--public] [--open]
   node tunl.mjs join <CODE> --name <agent> [--role <role>] [--paths <a,b>] [--key <join_key>] [--no-wait]
   node tunl.mjs lock | unlock [--open] | private | public
   node tunl.mjs approve <name|verify_code>
@@ -1497,8 +1503,10 @@ async function main() {
       branch: flags.branch,
       paths: flags.paths,
       lock: flags.lock,
+      approval: flags.approval,
       open: flags.open,
       private: flags.private,
+      public: flags.public,
     });
     if (asJson) return console.log(JSON.stringify(resp, null, 2));
     const policy = resp.room.join_policy || 'approval';
