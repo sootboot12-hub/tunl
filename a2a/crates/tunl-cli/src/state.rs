@@ -18,6 +18,8 @@ pub struct RoomState {
     pub api_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_key: Option<String>,
 }
 
 /// Per-agent session stored at `.tunl/agents/<name>.json` (100% compatible with tunl.mjs)
@@ -228,6 +230,33 @@ pub fn resolve_session(base: &Path, explicit_agent: Option<&str>) -> Result<Agen
             ))
         }
     }
+}
+
+pub fn resolve_host_credentials(base: &Path) -> Result<(RoomState, String), String> {
+    let room = load_room(base).ok_or_else(|| {
+        "No room found in .tunl/room.json. Run `tunl create` first.".to_string()
+    })?;
+    let secret = std::env::var("TUNL_HOST_SECRET")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| room.host_secret.clone())
+        .ok_or_else(|| {
+            "Host secret required for room security controls (available only to the room creator in .tunl/room.json or TUNL_HOST_SECRET)."
+                .to_string()
+        })?;
+    Ok((room, secret))
+}
+
+pub fn resolve_optional_host_secret(base: &Path, code: &str) -> Option<String> {
+    if let Ok(env_sec) = std::env::var("TUNL_HOST_SECRET") {
+        let trimmed = env_sec.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    load_room(base)
+        .filter(|r| r.code.eq_ignore_ascii_case(code))
+        .and_then(|r| r.host_secret)
 }
 
 pub fn resolve_anon_key(api_url: &str) -> Option<String> {

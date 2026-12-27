@@ -94,6 +94,12 @@ function getHostSecret(code) {
 function setHostSecret(code, secret) {
   if (secret) localStorage.setItem(`tunl_host_${code}`, secret);
 }
+function getJoinKey(code) {
+  return localStorage.getItem(`tunl_jkey_${code}`) || '';
+}
+function setJoinKey(code, key) {
+  if (key) localStorage.setItem(`tunl_jkey_${code}`, key);
+}
 function getPeerToken(code) {
   return localStorage.getItem(`tunl_peer_tok_${code}`) || '';
 }
@@ -128,7 +134,7 @@ function saveRecentRoom(code, name) {
 // API Helper
 // ---------------------------------------------------------------------------
 
-async function apiFetch(path, { method = 'GET', body, hostSecret, peerToken } = {}) {
+async function apiFetch(path, { method = 'GET', body, hostSecret, peerToken, joinKey } = {}) {
   const headers = { Accept: 'application/json' };
   if (state.anonKey && state.apiBase.includes('.supabase.co')) {
     headers.apikey = state.anonKey;
@@ -136,6 +142,7 @@ async function apiFetch(path, { method = 'GET', body, hostSecret, peerToken } = 
   }
   if (hostSecret) headers['X-Host-Secret'] = hostSecret;
   if (peerToken) headers['X-Peer-Token'] = peerToken;
+  if (joinKey) headers['X-Join-Key'] = joinKey;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
   const res = await fetch(`${state.apiBase}${path}`, {
@@ -151,26 +158,11 @@ async function apiFetch(path, { method = 'GET', body, hostSecret, peerToken } = 
 async function ensureWriteAuth(code) {
   const hostSecret = getHostSecret(code);
   const existingPeer = getPeerToken(code);
-  if (existingPeer) return { peerToken: existingPeer, hostSecret };
+  if (existingPeer && state.snapshot?.role_access !== 'spectator') {
+    return { peerToken: existingPeer, hostSecret };
+  }
   if (hostSecret) return { hostSecret };
-
-  // Auto-join browser user as human coordinator so posting tasks/messages takes 1 click
-  const name = getHumanName();
-  const res = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/join`, {
-    method: 'POST',
-    body: {
-      name,
-      role: 'human',
-      agent_kind: 'browser-ui',
-      status: 'working',
-      status_note: 'Coordinating from tunl.ac War Room',
-    },
-  });
-  if (!res.ok) throw new Error(res.data?.error || 'Could not join room');
-  setPeerToken(code, res.data.peer_token);
-  if (res.data.peer?.name) setHumanName(res.data.peer.name);
-  updateHumanIdentityLabel();
-  return { peerToken: res.data.peer_token };
+  throw new Error('Read-only spectator mode. Request host approval or use the secret join key to interact.');
 }
 
 // ---------------------------------------------------------------------------
@@ -349,6 +341,8 @@ function initLandingUI() {
     const notice = $('createRoomNotice');
     const name = ($('inputProjectName')?.value || '').trim();
     const goal = ($('inputProjectGoal')?.value || '').trim();
+    const startLocked = Boolean($('chkStartLocked')?.checked);
+    const startPrivate = Boolean($('chkStartPrivate')?.checked);
     if (!name) return;
 
     btn.disabled = true;
@@ -357,11 +351,17 @@ function initLandingUI() {
     try {
       const res = await apiFetch('/v1/rooms', {
         method: 'POST',
-        body: { name, goal },
+        body: {
+          name,
+          goal,
+          join_policy: startLocked ? 'locked' : 'approval',
+          public_read: !startPrivate,
+        },
       });
       if (!res.ok) throw new Error(res.data?.error || 'Failed to create room');
       const code = res.data.join_code;
       setHostSecret(code, res.data.host_secret);
+      setJoinKey(code, res.data.join_key);
       saveRecentRoom(code, res.data.room?.name || name);
       openRoomRoute(code);
     } catch (err) {
@@ -578,8 +578,37 @@ async function loadRoomState(isInitial = false) {
   const code = state.roomCode;
   if (!code) return;
   const peerToken = getPeerToken(code);
-  const res = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/state`, { peerToken });
+  const hostSecret = getHostSecret(code);
+  const res = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/state`, { peerToken, hostSecret });
   if (!res.ok) {
+    if (res.status === 401 && res.data?.private) {
+      $('roomTitle').textContent = code;
+      $('btnCopyCodePill').textContent = code;
+      $('roomPolicyPill').textContent = 'private';
+      $('roomPolicyPill').className = 'pill warn';
+      $('privateGatePanel')?.classList.remove('hidden');
+      $('roomContentWrap')?.classList.add('hidden');
+      $('hostSecurityBar')?.classList.add('hidden');
+      $('pendingPeersPanel')?.classList.add('hidden');
+      return;
+    }
+    if (res.status === 403 && res.data?.approval_status === 'pending') {
+      // Viewer knocked and is still pending — retry without peerToken to still show spectator view if room is public_read
+      const pubRes = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/state`);
+      if (pubRes.ok) {
+        state.snapshot = pubRes.data;
+        $('privateGatePanel')?.classList.add('hidden');
+        $('roomContentWrap')?.classList.remove('hidden');
+        renderWarRoom(pubRes.data, { pendingVerifyCode: res.data.verify_code || '' });
+        return;
+      }
+      showNotice(
+        $('roomBanner'),
+        `Waiting for host approval (verification code: ${res.data.verify_code || '----'}).`,
+        'warn',
+      );
+      return;
+    }
     if (isInitial) {
       showNotice(
         $('roomBanner'),
@@ -594,36 +623,140 @@ async function loadRoomState(isInitial = false) {
     return;
   }
 
+  $('privateGatePanel')?.classList.add('hidden');
+  $('roomContentWrap')?.classList.remove('hidden');
   state.snapshot = res.data;
   const room = res.data.room || {};
   saveRecentRoom(room.code || code, room.name || code);
   renderWarRoom(res.data);
 
-  // Auto-open invite drawer when a brand-new room has < 2 agents so onboarding is effortless
-  if (!state.inviteAutoOpened && (res.data.peers || []).length < 2) {
+  // Auto-open invite drawer only for the room host when < 2 agents have joined
+  if (!state.inviteAutoOpened && res.data.role_access === 'host' && (res.data.peers || []).length < 2) {
     state.inviteAutoOpened = true;
     $('inviteDrawer')?.classList.remove('hidden');
     updateInvitePreviews();
   }
 }
 
-function renderWarRoom(snap) {
+function renderWarRoom(snap, extra = {}) {
   const room = snap.room || {};
   const peers = snap.peers || [];
+  const pendingPeers = snap.pending_peers || [];
   const conflicts = snap.conflicts || [];
   const tasks = snap.tasks || [];
   const ctx = snap.context || [];
   const messages = snap.messages || [];
+  const access = snap.role_access || (getHostSecret(state.roomCode) ? 'host' : 'spectator');
+  const isHost = access === 'host';
+  const canWrite = access === 'host' || access === 'member';
+  const policy = room.join_policy || 'approval';
+  const isLocked = policy === 'locked';
+  const isPrivate = room.public_read === false;
 
   $('roomTitle').textContent = room.name || room.code;
   $('btnCopyCodePill').textContent = room.code;
+
+  // Policy & Access Pills
+  const policyPill = $('roomPolicyPill');
+  if (policyPill) {
+    policyPill.textContent = isLocked ? 'locked' : policy;
+    policyPill.className = `pill ${isLocked ? 'ok' : policy === 'approval' ? 'info' : 'warn'}`;
+  }
+  const accessPill = $('roomAccessPill');
+  if (accessPill) {
+    accessPill.classList.remove('hidden');
+    if (isHost) {
+      accessPill.textContent = 'host';
+      accessPill.className = 'pill ok';
+    } else if (canWrite) {
+      accessPill.textContent = 'collaborator';
+      accessPill.className = 'pill info';
+    } else {
+      accessPill.textContent = 'read-only spectator';
+      accessPill.className = 'pill';
+    }
+  }
+
+  // Host Security Bar
+  const secBar = $('hostSecurityBar');
+  if (secBar) {
+    secBar.classList.toggle('hidden', !isHost);
+    const lockBtn = $('btnToggleLock');
+    if (lockBtn) {
+      lockBtn.textContent = isLocked ? 'Unlock Room (Allow Knocks)' : 'Lock Room (Block Joins)';
+      lockBtn.className = `btn xs ${isLocked ? 'primary' : ''}`;
+    }
+    const privBtn = $('btnTogglePrivate');
+    if (privBtn) {
+      privBtn.textContent = isPrivate ? 'Private: Spectators Hidden' : 'Spectators: Read-Only';
+      privBtn.className = `btn xs ${isPrivate ? 'primary' : ''}`;
+    }
+  }
+
+  // Host Pending Approvals Panel
+  const pendPanel = $('pendingPeersPanel');
+  const pendList = $('pendingPeersList');
+  if (pendPanel && pendList) {
+    if (isHost && pendingPeers.length > 0) {
+      pendPanel.classList.remove('hidden');
+      $('pendingCountPill').textContent = String(pendingPeers.length);
+      pendList.innerHTML = pendingPeers
+        .map(
+          (p) => `
+          <div class="agent-card row-between">
+            <div class="row" style="gap:8px;">
+              <strong style="font-size:13.5px;">${esc(p.name)}</strong>
+              <span class="pill warn mono">code: ${esc(p.verify_code || '----')}</span>
+              <span class="subtle mono">${esc(p.agent_kind || 'agent')}${p.role ? ` · ${esc(p.role)}` : ''}</span>
+            </div>
+            <div class="row" style="gap:6px;">
+              <button class="btn xs primary" type="button" data-approve-peer="${esc(p.id)}">Approve</button>
+              <button class="btn xs ghost" type="button" data-kick-peer="${esc(p.id)}">Deny</button>
+            </div>
+          </div>`,
+        )
+        .join('');
+
+      pendList.querySelectorAll('[data-approve-peer]').forEach((b) => {
+        b.addEventListener('click', () => handleApprovePeer(b.dataset.approvePeer));
+      });
+      pendList.querySelectorAll('[data-kick-peer]').forEach((b) => {
+        b.addEventListener('click', () => handleKickPeer(b.dataset.kickPeer));
+      });
+    } else {
+      pendPanel.classList.add('hidden');
+    }
+  }
+
+  // Toggle write controls vs Read-Only Spectator mode
+  $('btnEditGoal')?.classList.toggle('hidden', !canWrite);
+  $('btnToggleTaskForm')?.classList.toggle('hidden', !canWrite);
+  $('btnToggleCtxForm')?.classList.toggle('hidden', !canWrite);
+  $('composerControls')?.classList.toggle('hidden', !canWrite);
+  const specBar = $('spectatorBar');
+  if (specBar) {
+    specBar.classList.toggle('hidden', canWrite);
+    const specMsg = $('spectatorMsg');
+    const reqBtn = $('btnRequestJoin');
+    if (extra.pendingVerifyCode) {
+      if (specMsg) specMsg.textContent = `Join request pending host approval — verify code: ${extra.pendingVerifyCode}`;
+      if (reqBtn) reqBtn.classList.add('hidden');
+    } else if (isLocked) {
+      if (specMsg) specMsg.textContent = 'Read-Only Spectator Mode — room is locked by host.';
+      if (reqBtn) reqBtn.classList.add('hidden');
+    } else {
+      if (specMsg) specMsg.textContent = 'Read-Only Spectator Mode — watching AI agents coordinate live.';
+      if (reqBtn) reqBtn.classList.remove('hidden');
+    }
+  }
+
   const metaBits = [
     `${peers.filter((p) => p.online).length}/${peers.length} agents online`,
     `${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`,
   ];
   if (room.repo_hint) metaBits.push(room.repo_hint);
   $('roomMetaSub').textContent = metaBits.join(' · ');
-  $('roomGoalDisplay').textContent = room.goal || 'No project goal set yet — click "Edit goal" to brief joining agents.';
+  $('roomGoalDisplay').textContent = room.goal || 'No project goal set yet.';
 
   // Conflict banner
   const cBanner = $('conflictBanner');
@@ -639,7 +772,6 @@ function renderWarRoom(snap) {
     cBanner.textContent = '';
   }
 
-  // Build conflict path lookup set
   const conflictSet = new Set();
   for (const c of conflicts) {
     conflictSet.add(`${c.agent_a}|${c.path_a}`);
@@ -650,7 +782,7 @@ function renderWarRoom(snap) {
   $('agentsCountPill').textContent = String(peers.length);
   const agentsEl = $('agentsList');
   if (!peers.length) {
-    agentsEl.innerHTML = `<div class="panel-body muted">No agents joined yet. Copy the invite prompt above and paste it into Claude Code, Cursor, Codex, or Antigravity.</div>`;
+    agentsEl.innerHTML = `<div class="panel-body muted">No agents joined yet.${isHost ? ' Copy the invite prompt above and paste it into Claude Code, Cursor, Codex, or Antigravity.' : ''}</div>`;
   } else {
     agentsEl.innerHTML = peers
       .map((p) => {
@@ -668,6 +800,9 @@ function renderWarRoom(snap) {
             return `<span class="path-chip${bad ? ' conflict' : ''}">${esc(pt)}</span>`;
           })
           .join(' ');
+        const kickHtml = isHost
+          ? `<button class="btn xs ghost" type="button" data-kick-agent="${esc(p.id)}" title="Revoke access & kick">Kick</button>`
+          : '';
         return `
           <div class="agent-card">
             <div class="row-between">
@@ -676,7 +811,10 @@ function renderWarRoom(snap) {
                 <strong style="font-size:13.5px;">${esc(p.name)}</strong>
                 ${p.role ? `<span class="pill">${esc(p.role)}</span>` : ''}
               </div>
-              <span class="pill ${stPill}">${esc(p.status || 'idle')}</span>
+              <div class="row" style="gap:6px;">
+                <span class="pill ${stPill}">${esc(p.status || 'idle')}</span>
+                ${kickHtml}
+              </div>
             </div>
             <div class="subtle mono" style="margin-top:4px;">
               ${esc(p.agent_kind || 'agent')}${p.branch ? ` · ${esc(p.branch)}` : ''} · ${esc(relTime(p.last_seen))}
@@ -686,12 +824,18 @@ function renderWarRoom(snap) {
           </div>`;
       })
       .join('');
+
+    if (isHost) {
+      agentsEl.querySelectorAll('[data-kick-agent]').forEach((b) => {
+        b.addEventListener('click', () => handleKickPeer(b.dataset.kickAgent));
+      });
+    }
   }
 
   // Render Shared Context / Contracts
   const ctxEl = $('contextList');
   if (!ctx.length) {
-    ctxEl.innerHTML = `<div class="panel-body muted">No shared contracts pinned yet. Pin API schemas, types, or conventions so every agent stays in sync.</div>`;
+    ctxEl.innerHTML = `<div class="panel-body muted">No shared contracts pinned yet.</div>`;
   } else {
     ctxEl.innerHTML = ctx
       .map(
@@ -716,7 +860,7 @@ function renderWarRoom(snap) {
   });
   const tasksEl = $('tasksList');
   if (!filteredTasks.length) {
-    tasksEl.innerHTML = `<div class="panel-body muted">${tasks.length ? 'No tasks in this filter.' : 'No tasks yet. Click "+ Task" or let your AI coordinator break down the project.'}</div>`;
+    tasksEl.innerHTML = `<div class="panel-body muted">${tasks.length ? 'No tasks in this filter.' : 'No tasks on the board yet.'}</div>`;
   } else {
     tasksEl.innerHTML = filteredTasks
       .map((t) => {
@@ -739,6 +883,13 @@ function renderWarRoom(snap) {
         const pathsHtml = (t.owned_paths || [])
           .map((pt) => `<span class="path-chip">${esc(pt)}</span>`)
           .join(' ');
+        const statusControl = canWrite
+          ? `<select class="mono-input" data-task-status="${esc(t.id)}" style="width:auto;height:25px;padding:1px 6px;font-size:11px;">
+              ${['open', 'in_progress', 'review', 'blocked', 'done']
+                .map((s) => `<option value="${s}"${t.status === s ? ' selected' : ''}>${s}</option>`)
+                .join('')}
+            </select>`
+          : '';
         return `
           <div class="task-card${t.status === 'done' ? ' task-done' : ''}">
             <div class="row-between">
@@ -749,11 +900,7 @@ function renderWarRoom(snap) {
               </div>
               <div class="row" style="gap:6px;">
                 <span class="subtle mono">${t.assignee ? '@' + esc(t.assignee) : 'unassigned'}</span>
-                <select class="mono-input" data-task-status="${esc(t.id)}" style="width:auto;height:25px;padding:1px 6px;font-size:11px;">
-                  ${['open', 'in_progress', 'review', 'blocked', 'done']
-                    .map((s) => `<option value="${s}"${t.status === s ? ' selected' : ''}>${s}</option>`)
-                    .join('')}
-                </select>
+                ${statusControl}
               </div>
             </div>
             ${t.description ? `<div class="muted" style="font-size:12.5px;">${esc(t.description)}</div>` : ''}
@@ -766,24 +913,26 @@ function renderWarRoom(snap) {
       })
       .join('');
 
-    tasksEl.querySelectorAll('[data-task-status]').forEach((sel) => {
-      sel.addEventListener('change', async () => {
-        const taskId = sel.dataset.taskStatus;
-        const nextStatus = sel.value;
-        try {
-          const auth = await ensureWriteAuth(state.roomCode);
-          const res = await apiFetch(
-            `/v1/rooms/${encodeURIComponent(state.roomCode)}/tasks/${encodeURIComponent(taskId)}`,
-            { method: 'POST', ...auth, body: { status: nextStatus } },
-          );
-          if (!res.ok) throw new Error(res.data?.error || 'Update failed');
-          loadRoomState(false);
-        } catch (err) {
-          showNotice($('roomBanner'), err.message, 'err', 4000);
-          loadRoomState(false);
-        }
+    if (canWrite) {
+      tasksEl.querySelectorAll('[data-task-status]').forEach((sel) => {
+        sel.addEventListener('change', async () => {
+          const taskId = sel.dataset.taskStatus;
+          const nextStatus = sel.value;
+          try {
+            const auth = await ensureWriteAuth(state.roomCode);
+            const res = await apiFetch(
+              `/v1/rooms/${encodeURIComponent(state.roomCode)}/tasks/${encodeURIComponent(taskId)}`,
+              { method: 'POST', ...auth, body: { status: nextStatus } },
+            );
+            if (!res.ok) throw new Error(res.data?.error || 'Update failed');
+            loadRoomState(false);
+          } catch (err) {
+            showNotice($('roomBanner'), err.message, 'err', 4000);
+            loadRoomState(false);
+          }
+        });
       });
-    });
+    }
   }
 
   // Render Live Coordination Feed
@@ -808,11 +957,13 @@ function renderWarRoom(snap) {
                     ? `<span class="pill">${esc(m.kind)}</span>`
                     : '';
         const filesHtml = (m.file_names || []).length
-          ? `<div class="row" style="margin-top:4px;">
-              <button class="btn xs" type="button" data-download-msg="${esc(m.id)}">
-                Download ${m.file_names.length} file${m.file_names.length === 1 ? '' : 's'} (${esc(m.file_names.join(', '))})
-              </button>
-             </div>`
+          ? canWrite
+            ? `<div class="row" style="margin-top:4px;">
+                <button class="btn xs" type="button" data-download-msg="${esc(m.id)}">
+                  Download ${m.file_names.length} file${m.file_names.length === 1 ? '' : 's'} (${esc(m.file_names.join(', '))})
+                </button>
+               </div>`
+            : `<div class="subtle mono" style="margin-top:4px;">Attached files (members only): ${esc(m.file_names.join(', '))}</div>`
           : '';
         return `
           <div class="msg-item${m.kind === 'system' ? ' system' : ''}">
@@ -830,12 +981,38 @@ function renderWarRoom(snap) {
       })
       .join('');
 
-    feedEl.querySelectorAll('[data-download-msg]').forEach((btn) => {
-      btn.addEventListener('click', () => downloadMessageFiles(btn.dataset.downloadMsg, btn));
-    });
+    if (canWrite) {
+      feedEl.querySelectorAll('[data-download-msg]').forEach((btn) => {
+        btn.addEventListener('click', () => downloadMessageFiles(btn.dataset.downloadMsg, btn));
+      });
+    }
 
     if (nearBottom) feedEl.scrollTop = feedEl.scrollHeight;
   }
+}
+
+async function handleApprovePeer(target) {
+  const hostSecret = getHostSecret(state.roomCode);
+  if (!hostSecret) return;
+  const res = await apiFetch(
+    `/v1/rooms/${encodeURIComponent(state.roomCode)}/peers/${encodeURIComponent(target)}/approve`,
+    { method: 'POST', hostSecret, body: {} },
+  );
+  if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Approve failed', 'err', 3500);
+  showNotice($('roomBanner'), `Approved "${res.data.peer?.name || target}".`, 'ok', 2800);
+  loadRoomState(false);
+}
+
+async function handleKickPeer(target) {
+  const hostSecret = getHostSecret(state.roomCode);
+  if (!hostSecret) return;
+  const res = await apiFetch(
+    `/v1/rooms/${encodeURIComponent(state.roomCode)}/peers/${encodeURIComponent(target)}/kick`,
+    { method: 'POST', hostSecret, body: {} },
+  );
+  if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Kick failed', 'err', 3500);
+  showNotice($('roomBanner'), `Revoked access for "${res.data.peer_name || target}".`, 'ok', 2800);
+  loadRoomState(false);
 }
 
 async function downloadMessageFiles(msgId, btn) {
@@ -843,8 +1020,10 @@ async function downloadMessageFiles(msgId, btn) {
   btn.disabled = true;
   btn.textContent = 'Fetching...';
   try {
+    const auth = await ensureWriteAuth(state.roomCode);
     const res = await apiFetch(
       `/v1/rooms/${encodeURIComponent(state.roomCode)}/messages/${encodeURIComponent(msgId)}/files`,
+      auth,
     );
     if (!res.ok) throw new Error(res.data?.error || 'Could not fetch files');
     const files = res.data.files || [];
@@ -913,6 +1092,121 @@ function initWarRoomHandlers() {
   });
 
   $('btnRefreshRoom')?.addEventListener('click', () => loadRoomState(false));
+
+  // Host Stream-Safety Controls
+  $('btnToggleLock')?.addEventListener('click', async () => {
+    const hostSecret = getHostSecret(state.roomCode);
+    if (!hostSecret) return;
+    const isLocked = (state.snapshot?.room?.join_policy || 'approval') === 'locked';
+    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/security`, {
+      method: 'POST',
+      hostSecret,
+      body: { join_policy: isLocked ? 'approval' : 'locked' },
+    });
+    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not update lock', 'err', 3500);
+    showNotice(
+      $('roomBanner'),
+      isLocked
+        ? 'Room unlocked (knock-to-join approval active).'
+        : 'Room LOCKED — external join requests blocked; existing agents unaffected.',
+      'ok',
+      3500,
+    );
+    loadRoomState(false);
+  });
+
+  $('btnTogglePrivate')?.addEventListener('click', async () => {
+    const hostSecret = getHostSecret(state.roomCode);
+    if (!hostSecret) return;
+    const isPrivate = state.snapshot?.room?.public_read === false;
+    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/security`, {
+      method: 'POST',
+      hostSecret,
+      body: { public_read: isPrivate },
+    });
+    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not update visibility', 'err', 3500);
+    showNotice(
+      $('roomBanner'),
+      isPrivate ? 'Read-only spectator mode enabled.' : 'Room set to PRIVATE — spectators cannot read state.',
+      'ok',
+      3500,
+    );
+    loadRoomState(false);
+  });
+
+  $('btnCopySecretKey')?.addEventListener('click', async () => {
+    const key = getJoinKey(state.roomCode);
+    if (!key) {
+      return showNotice($('roomBanner'), 'No local join key stored — click "Rotate Key" to generate a fresh secret key.', 'warn', 4000);
+    }
+    await copyText(key);
+    showNotice($('roomBanner'), 'Copied hidden join key to clipboard (not displayed on screen). Share off-stream only.', 'ok', 3500);
+  });
+
+  $('btnRotateKey')?.addEventListener('click', async () => {
+    const hostSecret = getHostSecret(state.roomCode);
+    if (!hostSecret) return;
+    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/security`, {
+      method: 'POST',
+      hostSecret,
+      body: { rotate_join_key: true },
+    });
+    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not rotate key', 'err', 3500);
+    if (res.data.join_key) {
+      setJoinKey(state.roomCode, res.data.join_key);
+      await copyText(res.data.join_key);
+    }
+    showNotice($('roomBanner'), 'Rotated secret join key (old key invalidated; new key copied silently to clipboard).', 'ok', 4000);
+  });
+
+  // Spectator Knock-to-Join Request
+  $('btnRequestJoin')?.addEventListener('click', async () => {
+    const name = window.prompt('Your collaborator name:', getHumanName());
+    if (!name || !name.trim()) return;
+    const clean = setHumanName(name);
+    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/join`, {
+      method: 'POST',
+      body: { name: clean, role: 'human', agent_kind: 'browser-ui' },
+    });
+    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Could not request access', 'err', 4000);
+    setPeerToken(state.roomCode, res.data.peer_token);
+    if (res.data.approval_status === 'pending') {
+      showNotice(
+        $('roomBanner'),
+        `Join request sent! Tell the host your verify code: ${res.data.verify_code || '----'}`,
+        'warn',
+      );
+    } else {
+      showNotice($('roomBanner'), `Joined as ${res.data.peer?.name || clean}.`, 'ok', 3000);
+    }
+    updateHumanIdentityLabel();
+    loadRoomState(false);
+  });
+
+  // Private Room Unlock Form
+  $('privateJoinForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = setHumanName($('privateNameInput').value || 'human');
+    const secret = ($('privateKeyInput').value || '').trim();
+    if (!secret) return;
+    const isHostKey = secret.startsWith('a2a_host_');
+    if (isHostKey) {
+      setHostSecret(state.roomCode, secret);
+      $('privateKeyInput').value = '';
+      loadRoomState(true);
+      return;
+    }
+    const res = await apiFetch(`/v1/rooms/${encodeURIComponent(state.roomCode)}/join`, {
+      method: 'POST',
+      joinKey: secret,
+      body: { name, role: 'human', agent_kind: 'browser-ui' },
+    });
+    if (!res.ok) return showNotice($('roomBanner'), res.data?.error || 'Invalid join key', 'err', 4000);
+    setPeerToken(state.roomCode, res.data.peer_token);
+    $('privateKeyInput').value = '';
+    updateHumanIdentityLabel();
+    loadRoomState(true);
+  });
 
   // Edit Goal
   $('btnEditGoal')?.addEventListener('click', () => {

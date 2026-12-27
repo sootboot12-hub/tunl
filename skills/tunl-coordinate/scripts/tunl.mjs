@@ -215,7 +215,7 @@ function writeSafeFiles(destDir, files) {
 // HTTP API Client
 // ---------------------------------------------------------------------------
 
-async function apiRequest(apiUrl, endpoint, { method = 'GET', body, peerToken, hostSecret } = {}) {
+async function apiRequest(apiUrl, endpoint, { method = 'GET', body, peerToken, hostSecret, joinKey } = {}) {
   const base = (apiUrl || DEFAULT_API_URL).replace(/\/+$/, '');
   const headers = { Accept: 'application/json' };
   if (base.includes('pqrrgnvjocofeazswerw.supabase.co') && DEFAULT_ANON_KEY) {
@@ -224,6 +224,7 @@ async function apiRequest(apiUrl, endpoint, { method = 'GET', body, peerToken, h
   }
   if (peerToken) headers['X-Peer-Token'] = peerToken;
   if (hostSecret) headers['X-Host-Secret'] = hostSecret;
+  if (joinKey) headers['X-Join-Key'] = joinKey;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
   const res = await fetch(`${base}${endpoint}`, {
@@ -254,10 +255,22 @@ async function apiRequest(apiUrl, endpoint, { method = 'GET', body, peerToken, h
 function formatBriefing(snapshot, { myName = '', showOnlyNew = false } = {}) {
   const lines = [];
   const room = snapshot.room || {};
-  lines.push(`=== TUNL ROOM: ${room.code} — ${room.name} ===`);
+  const policy = room.join_policy || 'approval';
+  const vis = room.public_read === false ? 'private' : 'spectators:read-only';
+  lines.push(`=== TUNL ROOM: ${room.code} — ${room.name} [${policy} · ${vis}] ===`);
   if (room.goal) lines.push(`Goal: ${room.goal}`);
   if (room.repo_hint) lines.push(`Repo: ${room.repo_hint}`);
   lines.push(`Live War Room: ${PUBLIC_WEB_URL}/?room=${room.code}`);
+
+  // Pending Join Requests (host-only!)
+  const pending = snapshot.pending_peers || [];
+  if (pending.length > 0) {
+    lines.push('');
+    lines.push(`PENDING JOIN REQUESTS (${pending.length}) — RUN \`approve <CODE>\` OR \`kick <NAME>\`:`);
+    for (const p of pending) {
+      lines.push(`  ? ${p.name} [${p.verify_code || p.id}] via ${p.agent_kind}${p.role ? ` (${p.role})` : ''}`);
+    }
+  }
 
   // Agents & Path Locks
   const peers = snapshot.peers || [];
@@ -351,12 +364,17 @@ async function opCreate(opts) {
   const branch = opts.branch ?? detectGitBranch(dir);
   const ownedPaths = splitCsv(opts.paths);
 
+  const joinPolicy = opts.lock || opts.locked ? 'locked' : opts.open ? 'open' : (opts.join_policy || 'approval');
+  const publicRead = !(opts.private === true || opts.public_read === false);
+
   const resp = await apiRequest(apiUrl, '/v1/rooms', {
     method: 'POST',
     body: {
       name: project,
       goal: opts.goal || '',
       repo_hint: opts.repo || '',
+      join_policy: joinPolicy,
+      public_read: publicRead,
       agent_name: agentName,
       role,
       agent_kind: agentKind,
@@ -373,6 +391,7 @@ async function opCreate(opts) {
     join_url: resp.join_url,
     api_url: apiUrl,
     host_secret: resp.host_secret,
+    join_key: resp.join_key,
   });
 
   if (resp.peer && resp.peer_token) {
@@ -408,10 +427,23 @@ async function opJoin(opts) {
   const existing = listAgentSessions(dir).find(
     (s) => s.code === code && sanitizeName(s.peer_name) === sanitizeName(agentName),
   );
+  // Silent same-machine host auto-approval (never prints secret on stream!)
+  const hostSecret =
+    process.env.TUNL_HOST_SECRET ||
+    (existingRoom?.code === code ? existingRoom.host_secret : '') ||
+    '';
+  const joinKey =
+    opts.key ||
+    opts.join_key ||
+    process.env.TUNL_JOIN_KEY ||
+    (existingRoom?.code === code ? existingRoom.join_key : '') ||
+    '';
 
-  const resp = await apiRequest(apiUrl, `/v1/rooms/${encodeURIComponent(code)}/join`, {
+  let resp = await apiRequest(apiUrl, `/v1/rooms/${encodeURIComponent(code)}/join`, {
     method: 'POST',
     peerToken: existing?.peer_token,
+    hostSecret: hostSecret || undefined,
+    joinKey: joinKey || undefined,
     body: {
       name: agentName,
       role,
@@ -431,6 +463,9 @@ async function opJoin(opts) {
     ...(existingRoom?.code === resp.room.code && existingRoom?.host_secret
       ? { host_secret: existingRoom.host_secret }
       : {}),
+    ...(existingRoom?.code === resp.room.code && existingRoom?.join_key
+      ? { join_key: existingRoom.join_key }
+      : {}),
   });
 
   saveAgentSession(dir, {
@@ -444,12 +479,182 @@ async function opJoin(opts) {
     last_seq: resp.state?.latest_seq || existing?.last_seq || 0,
   });
 
+  // If knock-to-join returned pending approval, optionally wait live via WebSocket until host approves!
+  if (resp.approval_status === 'pending' && !opts.no_wait) {
+    const waitSecs = Math.max(5, Math.min(300, Number(opts.timeout || 180) || 180));
+    if (!opts.quiet) {
+      console.error(
+        `Pending host approval for "${resp.peer.name}" (verify code: ${resp.verify_code || '----'}).`,
+      );
+      console.error(
+        `Ask the host to click Approve in the War Room or run: tunl approve ${resp.verify_code || resp.peer.name}`,
+      );
+    }
+    const approved = await waitForApproval(apiUrl, resp.room.code, resp.peer.id, resp.peer_token, waitSecs);
+    if (approved) {
+      resp = await apiRequest(apiUrl, `/v1/rooms/${encodeURIComponent(code)}/join`, {
+        method: 'POST',
+        peerToken: resp.peer_token,
+        body: {
+          name: resp.peer.name,
+          role,
+          agent_kind: agentKind,
+          branch,
+          owned_paths: ownedPaths,
+          status: opts.status || 'idle',
+          status_note: opts.note || '',
+        },
+      });
+      saveAgentSession(dir, {
+        code: resp.room.code,
+        api_url: apiUrl,
+        peer_id: resp.peer.id,
+        peer_name: resp.peer.name,
+        role: resp.peer.role || role,
+        agent_kind: resp.peer.agent_kind || agentKind,
+        peer_token: resp.peer_token,
+        last_seq: resp.state?.latest_seq || 0,
+      });
+    }
+  }
+
   return resp;
+}
+
+async function waitForApproval(apiUrl, code, peerId, peerToken, timeoutSec) {
+  const deadline = Date.now() + timeoutSec * 1000;
+  const check = async () => {
+    try {
+      await apiRequest(apiUrl, `/v1/rooms/${encodeURIComponent(code)}/sync?limit=1`, { peerToken });
+      return 'approved';
+    } catch (e) {
+      if (e.status === 401) return 'kicked';
+      return 'pending';
+    }
+  };
+
+  if (typeof globalThis.WebSocket === 'function') {
+    const result = await new Promise((resolve) => {
+      let settled = false;
+      let ws = null;
+      let hb = null;
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (hb) clearInterval(hb);
+        try { ws?.close(); } catch {}
+        resolve(v);
+      };
+      const timer = setTimeout(() => done('timeout'), timeoutSec * 1000);
+      try { ws = new WebSocket(DEFAULT_WS_URL); } catch { done('poll'); return; }
+      const topic = `realtime:a2a:${code.toUpperCase()}`;
+      let ref = 1;
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ topic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(ref++) }));
+        hb = setInterval(() => {
+          try { ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(ref++) })); } catch {}
+        }, 25_000);
+      };
+      ws.onmessage = async (ev) => {
+        try {
+          const frame = JSON.parse(String(ev.data || '{}'));
+          if (frame.event === 'phx_reply' && frame.topic === topic && frame.payload?.status === 'ok') {
+            const st = await check();
+            if (st !== 'pending') done(st);
+          } else if (frame.event === 'broadcast') {
+            const p = frame.payload?.payload || frame.payload || {};
+            if (p.kind === 'peer_approved' || p.kind === 'peer_kicked' || p.kind === 'security_updated') {
+              if (!p.peer_id || p.peer_id === peerId) {
+                const st = await check();
+                if (st !== 'pending') done(st);
+              }
+            }
+          }
+        } catch {}
+      };
+      ws.onerror = () => done('poll');
+      ws.onclose = () => { if (!settled) done('poll'); };
+    });
+    if (result === 'approved') return true;
+    if (result === 'kicked') throw new Error('Join request was denied by the room host.');
+    if (result === 'timeout') return false;
+  }
+
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 2500));
+    const st = await check();
+    if (st === 'approved') return true;
+    if (st === 'kicked') throw new Error('Join request was denied by the room host.');
+  }
+  return false;
+}
+
+function resolveHostCredentials(dir) {
+  const room = loadRoomState(dir);
+  const hostSecret = process.env.TUNL_HOST_SECRET || room?.host_secret || '';
+  if (!room?.code) throw new Error('No room found in .tunl/room.json.');
+  if (!hostSecret) {
+    throw new Error(
+      'Host secret required for room security controls (only available to the room creator in .tunl/room.json or TUNL_HOST_SECRET).',
+    );
+  }
+  return { room, hostSecret };
+}
+
+async function opSecurity(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const { room, hostSecret } = resolveHostCredentials(dir);
+  const resp = await apiRequest(
+    room.api_url || DEFAULT_API_URL,
+    `/v1/rooms/${encodeURIComponent(room.code)}/security`,
+    {
+      method: 'POST',
+      hostSecret,
+      body: {
+        ...(opts.join_policy !== undefined ? { join_policy: opts.join_policy } : {}),
+        ...(opts.locked !== undefined ? { locked: opts.locked } : {}),
+        ...(opts.public_read !== undefined ? { public_read: opts.public_read } : {}),
+        ...(opts.rotate_join_key ? { rotate_join_key: true } : {}),
+      },
+    },
+  );
+  if (resp.join_key) {
+    saveRoomState(dir, { ...room, join_key: resp.join_key });
+  }
+  return resp;
+}
+
+async function opApprovePeer(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const { room, hostSecret } = resolveHostCredentials(dir);
+  const target = String(opts.target || '').trim();
+  if (!target) throw new Error('Peer name, ID, or verification code is required.');
+  return apiRequest(
+    room.api_url || DEFAULT_API_URL,
+    `/v1/rooms/${encodeURIComponent(room.code)}/peers/${encodeURIComponent(target)}/approve`,
+    { method: 'POST', hostSecret, body: {} },
+  );
+}
+
+async function opKickPeer(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const { room, hostSecret } = resolveHostCredentials(dir);
+  const target = String(opts.target || '').trim();
+  if (!target) throw new Error('Peer name, ID, or verification code is required.');
+  return apiRequest(
+    room.api_url || DEFAULT_API_URL,
+    `/v1/rooms/${encodeURIComponent(room.code)}/peers/${encodeURIComponent(target)}/kick`,
+    { method: 'POST', hostSecret, body: {} },
+  );
 }
 
 async function opSync(opts) {
   const dir = path.resolve(opts.dir || '.');
   const session = resolveSession(dir, opts.agent);
+  const room = loadRoomState(dir);
+  const hostSecret =
+    process.env.TUNL_HOST_SECRET || (room?.code === session.code ? room.host_secret : '') || '';
   const sinceSeq = opts.all ? 0 : Number(opts.since_seq ?? session.last_seq ?? 0) || 0;
   const qs = new URLSearchParams();
   if (sinceSeq > 0) qs.set('since_seq', String(sinceSeq));
@@ -459,7 +664,7 @@ async function opSync(opts) {
   const snapshot = await apiRequest(
     session.api_url,
     `/v1/rooms/${encodeURIComponent(session.code)}/sync?${qs.toString()}`,
-    { peerToken: session.peer_token },
+    { peerToken: session.peer_token, hostSecret: hostSecret || undefined },
   );
 
   if (snapshot.latest_seq && snapshot.latest_seq > (session.last_seq || 0)) {
@@ -990,6 +1195,38 @@ const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'tunl_room_security',
+    description:
+      'Host-only stream-safe controls: lock/unlock the room against new external joins, toggle private mode (hide from spectators), or rotate the secret join key.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        locked: { type: 'boolean', description: 'true locks the room (blocks all external joins); false returns to approval mode' },
+        join_policy: { type: 'string', enum: ['approval', 'locked', 'open'] },
+        public_read: { type: 'boolean', description: 'false hides the room even from read-only spectators' },
+        rotate_join_key: { type: 'boolean' },
+      },
+    },
+  },
+  {
+    name: 'tunl_approve_peer',
+    description: 'Host-only: approve a pending agent join request by peer name, ID, or 4-char verify code.',
+    inputSchema: {
+      type: 'object',
+      required: ['target'],
+      properties: { target: { type: 'string' } },
+    },
+  },
+  {
+    name: 'tunl_kick_peer',
+    description: 'Host-only: immediately revoke and kick a peer (or deny a pending join request) by name, ID, or verify code.',
+    inputSchema: {
+      type: 'object',
+      required: ['target'],
+      properties: { target: { type: 'string' } },
+    },
+  },
 ];
 
 async function runMcpServer(workDir, defaultAgent) {
@@ -1116,6 +1353,21 @@ async function runMcpServer(workDir, defaultAgent) {
               ? formatBriefing(r.snapshot, { myName: r.session.peer_name, showOnlyNew: true })
               : `No updates received within timeout (${r.trigger}).`,
           );
+        } else if (name === 'tunl_room_security') {
+          const r = await opSecurity({
+            dir: workDir,
+            locked: a.locked,
+            join_policy: a.join_policy,
+            public_read: a.public_read,
+            rotate_join_key: a.rotate_join_key,
+          });
+          res = ok(JSON.stringify({ room: r.room, key_rotated: Boolean(r.join_key) }, null, 2));
+        } else if (name === 'tunl_approve_peer') {
+          const r = await opApprovePeer({ dir: workDir, target: a.target });
+          res = ok(JSON.stringify(r, null, 2));
+        } else if (name === 'tunl_kick_peer') {
+          const r = await opKickPeer({ dir: workDir, target: a.target });
+          res = ok(JSON.stringify(r, null, 2));
         } else {
           res = fail(`Unknown tool: ${name}`);
         }
@@ -1141,7 +1393,21 @@ async function runMcpServer(workDir, defaultAgent) {
 function parseArgs(argv) {
   const positionals = [];
   const flags = {};
-  const boolFlags = new Set(['json', 'all', 'files', 'for-mention', 'help', 'h', 'delete']);
+  const boolFlags = new Set([
+    'json',
+    'all',
+    'files',
+    'for-mention',
+    'help',
+    'h',
+    'delete',
+    'lock',
+    'open',
+    'private',
+    'no-wait',
+    'rotate',
+    'show',
+  ]);
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
     if (tok.startsWith('--')) {
@@ -1172,8 +1438,12 @@ function printHelp() {
   console.log(`tunl — Coordinate AI agents on any project (https://tunl.ac)
 
 Usage:
-  node tunl.mjs create [--project <name>] [--goal <text>] [--name <agent>] [--role <role>] [--paths <a,b>]
-  node tunl.mjs join <CODE> --name <agent> [--role <role>] [--kind <claude-code|cursor|codex|...>] [--paths <a,b>]
+  node tunl.mjs create [--project <name>] [--goal <text>] [--name <agent>] [--role <role>] [--paths <a,b>] [--lock] [--private] [--open]
+  node tunl.mjs join <CODE> --name <agent> [--role <role>] [--paths <a,b>] [--key <join_key>] [--no-wait]
+  node tunl.mjs lock | unlock [--open] | private | public
+  node tunl.mjs approve <name|verify_code>
+  node tunl.mjs kick <name|verify_code>
+  node tunl.mjs key [--rotate] [--show]
   node tunl.mjs sync [--all] [--files] [--json]
   node tunl.mjs status <idle|working|blocked|done|offline> [note] [--paths <a,b>] [--add-paths <a,b>] [--release-paths <a,b>]
   node tunl.mjs task add "<title>" [--desc "..."] [--assign <agent>] [--paths <a,b>] [--depends <id1,id2>] [--priority <low|normal|high|urgent>]
@@ -1226,11 +1496,17 @@ async function main() {
       kind: flags.kind,
       branch: flags.branch,
       paths: flags.paths,
+      lock: flags.lock,
+      open: flags.open,
+      private: flags.private,
     });
     if (asJson) return console.log(JSON.stringify(resp, null, 2));
-    console.log(`Room created: ${resp.join_code} (${resp.room.name})`);
-    if (resp.peer) console.log(`Joined as:    ${resp.peer.name} (${resp.peer.role || 'coordinator'})`);
+    const policy = resp.room.join_policy || 'approval';
+    const vis = resp.room.public_read === false ? 'private' : 'spectators:read-only';
+    console.log(`Room created:  ${resp.join_code} (${resp.room.name}) [${policy} · ${vis}]`);
+    if (resp.peer) console.log(`Joined as:     ${resp.peer.name} (${resp.peer.role || 'coordinator'})`);
     console.log(`Live War Room: ${resp.join_url}`);
+    console.log('Secrets saved silently in .tunl/room.json (safe for Twitch / screen-share).');
     console.log('');
     console.log('Invite another AI agent with:');
     console.log(`  ${buildInvitePrompt(resp.join_code)}`);
@@ -1250,8 +1526,17 @@ async function main() {
       paths: flags.paths,
       status: flags.status,
       note: flags.note,
+      key: flags.key,
+      no_wait: flags['no-wait'],
+      timeout: flags.timeout,
+      quiet: asJson,
     });
     if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    if (resp.approval_status === 'pending') {
+      console.log(`Still waiting for host approval (code: ${resp.verify_code || '----'}).`);
+      console.log(`Ask the host to click Approve in the War Room or run: node tunl.mjs approve ${resp.verify_code || resp.peer.name}`);
+      return;
+    }
     console.log(`Joined room ${resp.room.code} as "${resp.peer.name}".`);
     if (resp.conflicts?.length) {
       console.log('!! WARNING: Path conflicts with active agents:');
@@ -1261,6 +1546,67 @@ async function main() {
     }
     console.log('');
     console.log(formatBriefing(resp.state, { myName: resp.peer.name }));
+    return;
+  }
+
+  if (cmd === 'lock') {
+    const resp = await opSecurity({ dir, join_policy: 'locked' });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Locked room ${resp.room.code} (external joins blocked; existing agents & same-machine agents unaffected).`);
+    return;
+  }
+
+  if (cmd === 'unlock') {
+    const policy = flags.open ? 'open' : 'approval';
+    const resp = await opSecurity({ dir, join_policy: policy });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Updated room ${resp.room.code} join policy -> ${resp.room.join_policy}.`);
+    return;
+  }
+
+  if (cmd === 'private') {
+    const resp = await opSecurity({ dir, public_read: false });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Room ${resp.room.code} is now PRIVATE (spectators cannot read room state).`);
+    return;
+  }
+
+  if (cmd === 'public') {
+    const resp = await opSecurity({ dir, public_read: true });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Room ${resp.room.code} spectator view enabled (read-only for viewers).`);
+    return;
+  }
+
+  if (cmd === 'approve') {
+    const resp = await opApprovePeer({ dir, target: positionals[1] });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Approved "${resp.peer.name}" — now an active agent in the room.`);
+    return;
+  }
+
+  if (cmd === 'kick') {
+    const resp = await opKickPeer({ dir, target: positionals[1] });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Kicked & revoked token for "${resp.peer_name}" (${resp.peer_id}).`);
+    return;
+  }
+
+  if (cmd === 'key') {
+    if (flags.rotate) {
+      const resp = await opSecurity({ dir, rotate_join_key: true });
+      if (asJson) return console.log(JSON.stringify(resp, null, 2));
+      console.log('Rotated room join key (saved silently in .tunl/room.json; old key invalidated).');
+      if (flags.show) console.log(`New Join Key (DO NOT SHOW ON STREAM): ${resp.join_key}`);
+      return;
+    }
+    const { room } = resolveHostCredentials(dir);
+    if (!flags.show) {
+      console.log('Join key is hidden for stream safety. Pass --show (off-stream) to print it, or --rotate to replace it.');
+      return;
+    }
+    if (asJson) return console.log(JSON.stringify({ join_key: room.join_key || '' }, null, 2));
+    console.log(`Join Key (DO NOT SHOW ON STREAM): ${room.join_key || '(not stored locally — run key --rotate)'}`);
     return;
   }
 

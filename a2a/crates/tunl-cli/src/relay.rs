@@ -10,6 +10,7 @@ use tunl_core::*;
 use uuid::Uuid;
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const MAX_PENDING_KNOCKS: usize = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredPeer {
@@ -29,6 +30,8 @@ struct StoredRoom {
     room: Room,
     host_secret: String,
     #[serde(default)]
+    join_key: String,
+    #[serde(default)]
     peers: Vec<StoredPeer>,
     #[serde(default)]
     tasks: Vec<CoordTask>,
@@ -38,7 +41,6 @@ struct StoredRoom {
     context: HashMap<String, CoordContext>,
     #[serde(default)]
     next_seq: i64,
-    // Legacy channel envelopes
     #[serde(default)]
     envelopes: Vec<Envelope>,
     #[serde(default)]
@@ -67,6 +69,21 @@ fn gen_room_code(name: &str) -> String {
         .map(|_| CODE_ALPHABET[rng.gen_range(0..CODE_ALPHABET.len())] as char)
         .collect();
     format!("{p}-{suffix}")
+}
+
+fn gen_join_key() -> String {
+    format!("jk_{}", &Uuid::new_v4().simple().to_string()[..20])
+}
+
+fn gen_verify_code() -> String {
+    let mut rng = rand::thread_rng();
+    (0..4)
+        .map(|_| CODE_ALPHABET[rng.gen_range(0..CODE_ALPHABET.len())] as char)
+        .collect()
+}
+
+fn valid_join_policy(s: &str) -> bool {
+    matches!(s, "approval" | "locked" | "open")
 }
 
 fn short_id(prefix: &str) -> String {
@@ -147,7 +164,7 @@ fn json_resp(status: u16, body: &impl Serialize) -> Response<std::io::Cursor<Vec
         ("Access-Control-Allow-Origin", "*"),
         (
             "Access-Control-Allow-Headers",
-            "Content-Type, Authorization, apikey, X-Host-Secret, X-Peer-Token",
+            "Content-Type, Authorization, apikey, X-Host-Secret, X-Peer-Token, X-Join-Key",
         ),
         ("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS"),
         ("Cache-Control", "no-store"),
@@ -238,18 +255,26 @@ fn build_snapshot(
     since_seq: i64,
     include_files: bool,
     for_peer: Option<&str>,
+    is_host: bool,
+    role_access: &str,
 ) -> RoomSnapshot {
     let now = Utc::now();
     let online_cutoff = now - Duration::minutes(5);
-    let peers: Vec<RoomPeer> = sr
-        .peers
-        .iter()
-        .map(|sp| {
-            let mut p = sp.peer.clone();
+    let mut peers = Vec::new();
+    let mut pending_peers = Vec::new();
+    for sp in &sr.peers {
+        let mut p = sp.peer.clone();
+        if p.approval_status == "pending" {
+            if is_host {
+                p.online = false;
+                pending_peers.push(p);
+            }
+        } else {
             p.online = p.status != "offline" && p.last_seen >= online_cutoff;
-            p
-        })
-        .collect();
+            p.verify_code.clear();
+            peers.push(p);
+        }
+    }
     let conflicts = compute_peer_conflicts(&peers, now);
     let mut context: Vec<CoordContext> = sr.context.values().cloned().collect();
     context.sort_by(|a, b| a.key.cmp(&b.key));
@@ -287,12 +312,14 @@ fn build_snapshot(
     RoomSnapshot {
         room: sr.room.clone(),
         peers,
+        pending_peers,
         conflicts,
         tasks: sr.tasks.clone(),
         context,
         messages,
         latest_seq: sr.next_seq,
         server_time: Some(now.to_rfc3339()),
+        role_access: Some(role_access.to_string()),
         mentions_for_me,
     }
 }
@@ -343,6 +370,8 @@ fn insert_peer_unique(
     owned_paths: Vec<String>,
     status: String,
     status_note: String,
+    approval_status: &str,
+    verify_code: String,
 ) -> (RoomPeer, String) {
     let taken: HashSet<String> = sr
         .peers
@@ -369,9 +398,11 @@ fn insert_peer_unique(
         status_note,
         branch,
         owned_paths,
+        approval_status: approval_status.to_string(),
+        verify_code,
         last_seen: now,
         created_at: Some(now),
-        online: true,
+        online: approval_status == "approved",
     };
     sr.peers.push(StoredPeer {
         peer: peer.clone(),
@@ -380,9 +411,25 @@ fn insert_peer_unique(
     (peer, token)
 }
 
+fn is_valid_host(sr: &StoredRoom, req: &Request) -> bool {
+    hdr(req, "X-Host-Secret")
+        .map(|s| s == sr.host_secret)
+        .unwrap_or(false)
+}
+
+fn is_valid_join_key(sr: &StoredRoom, req: &Request) -> bool {
+    !sr.join_key.is_empty()
+        && hdr(req, "X-Join-Key")
+            .map(|k| k == sr.join_key)
+            .unwrap_or(false)
+}
+
 fn resolve_actor(sr: &mut StoredRoom, req: &Request) -> Option<(String, String, Option<usize>)> {
     if let Some(tok) = hdr(req, "X-Peer-Token") {
         if let Some(idx) = sr.peers.iter().position(|p| p.token == tok) {
+            if sr.peers[idx].peer.approval_status != "approved" {
+                return None;
+            }
             sr.peers[idx].peer.last_seen = Utc::now();
             let name = sr.peers[idx].peer.name.clone();
             let role = if sr.peers[idx].peer.role.is_empty() {
@@ -393,10 +440,8 @@ fn resolve_actor(sr: &mut StoredRoom, req: &Request) -> Option<(String, String, 
             return Some((name, role, Some(idx)));
         }
     }
-    if let Some(sec) = hdr(req, "X-Host-Secret") {
-        if sec == sr.host_secret {
-            return Some(("coordinator".into(), "coordinator".into(), None));
-        }
+    if is_valid_host(sr, req) {
+        return Some(("coordinator".into(), "coordinator".into(), None));
     }
     None
 }
@@ -564,6 +609,14 @@ fn route(
                 code = gen_room_code(&name);
             }
             let now = Utc::now();
+            let join_policy = input
+                .join_policy
+                .as_deref()
+                .filter(|p| valid_join_policy(p))
+                .unwrap_or("approval")
+                .to_string();
+            let public_read = input.public_read.unwrap_or(true);
+            let join_key = gen_join_key();
             let room = Room {
                 id: Uuid::new_v4().to_string(),
                 code: code.clone(),
@@ -571,6 +624,9 @@ fn route(
                 goal: input.goal.trim().chars().take(2000).collect(),
                 repo_hint: input.repo_hint.trim().chars().take(200).collect(),
                 mode: "broadcast".into(),
+                join_policy,
+                public_read,
+                has_join_key: true,
                 created_at: now,
                 updated_at: Some(now),
                 expires_at: now + Duration::days(7),
@@ -579,6 +635,7 @@ fn route(
             let mut sr = StoredRoom {
                 room: room.clone(),
                 host_secret: host_secret.clone(),
+                join_key: join_key.clone(),
                 peers: Vec::new(),
                 tasks: Vec::new(),
                 messages: Vec::new(),
@@ -606,6 +663,8 @@ fn route(
                     normalize_path_list(&input.owned_paths),
                     "working".into(),
                     "Initialized project room".into(),
+                    "approved",
+                    String::new(),
                 );
                 joined_peer = Some(p);
                 peer_token = Some(tok);
@@ -684,6 +743,7 @@ fn route(
                     join_code: code.clone(),
                     join_url: format!("{base_public}/?room={code}"),
                     host_secret,
+                    join_key: Some(join_key),
                     peer: joined_peer,
                     peer_token,
                     tasks,
@@ -702,6 +762,9 @@ fn route(
                 return err_resp(404, "room not found");
             };
 
+            let is_host = is_valid_host(sr, req);
+            let has_key = is_valid_join_key(sr, req);
+            let policy = sr.room.join_policy.clone();
             let owned = normalize_path_list(&input.owned_paths);
             let status = if valid_peer_status(&input.status) {
                 input.status.clone()
@@ -709,97 +772,285 @@ fn route(
                 "idle".into()
             };
 
-            let (peer, token, is_new) = if !existing_tok.is_empty() {
-                if let Some(sp) = sr.peers.iter_mut().find(|p| p.token == existing_tok) {
-                    sp.peer.last_seen = Utc::now();
+            // 1. Existing peer reconnect
+            if !existing_tok.is_empty() {
+                if let Some(idx) = sr.peers.iter().position(|p| p.token == existing_tok) {
+                    if sr.peers[idx].peer.approval_status == "pending" && !is_host && !has_key {
+                        let p = sr.peers[idx].peer.clone();
+                        let vc = p.verify_code.clone();
+                        return json_resp(
+                            202,
+                            &JoinRoomResponse {
+                                room: sr.room.clone(),
+                                peer: p,
+                                peer_token: existing_tok,
+                                approval_status: "pending".into(),
+                                verify_code: vc,
+                                message: Some("Still waiting for room host approval.".into()),
+                                conflicts: Vec::new(),
+                                state: None,
+                            },
+                        );
+                    }
+                    sr.peers[idx].peer.approval_status = "approved".into();
+                    sr.peers[idx].peer.verify_code.clear();
+                    sr.peers[idx].peer.last_seen = Utc::now();
                     if !input.role.is_empty() {
-                        sp.peer.role = input.role.clone();
+                        sr.peers[idx].peer.role = input.role.clone();
                     }
                     if !input.branch.is_empty() {
-                        sp.peer.branch = input.branch.clone();
+                        sr.peers[idx].peer.branch = input.branch.clone();
                     }
                     if !owned.is_empty() {
-                        sp.peer.owned_paths = owned.clone();
+                        sr.peers[idx].peer.owned_paths = owned.clone();
                     }
-                    sp.peer.status = status.clone();
+                    sr.peers[idx].peer.status = status;
                     if !input.status_note.is_empty() {
-                        sp.peer.status_note = input.status_note.clone();
+                        sr.peers[idx].peer.status_note = input.status_note.clone();
                     }
-                    (sp.peer.clone(), sp.token.clone(), false)
-                } else {
-                    let desired = clean_peer_name(&input.name, "agent");
-                    let (p, t) = insert_peer_unique(
-                        sr,
-                        &desired,
-                        input.role.clone(),
-                        input.agent_kind.clone(),
-                        input.branch.clone(),
-                        owned.clone(),
-                        status,
-                        input.status_note.clone(),
+                    let peer = sr.peers[idx].peer.clone();
+                    let snap = build_snapshot(sr, 0, false, Some(&peer.name), is_host, if is_host { "host" } else { "member" });
+                    let conflicts = compute_candidate_conflicts(&peer.name, &peer.owned_paths, &snap.peers, Utc::now());
+                    let room = sr.room.clone();
+                    save(state_file, &db);
+                    return json_resp(
+                        200,
+                        &JoinRoomResponse {
+                            room,
+                            peer,
+                            peer_token: existing_tok,
+                            approval_status: "approved".into(),
+                            verify_code: String::new(),
+                            message: None,
+                            conflicts,
+                            state: Some(snap),
+                        },
                     );
-                    (p, t, true)
                 }
-            } else {
-                let desired = clean_peer_name(&input.name, "agent");
-                let (p, t) = insert_peer_unique(
-                    sr,
-                    &desired,
-                    input.role.clone(),
-                    input.agent_kind.clone(),
-                    input.branch.clone(),
-                    owned.clone(),
-                    status,
-                    input.status_note.clone(),
-                );
-                (p, t, true)
-            };
+            }
 
-            if is_new {
-                let role_part = if peer.role.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", peer.role)
-                };
-                let paths_part = if peer.owned_paths.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · paths: {}", peer.owned_paths.join(", "))
-                };
-                push_message(
-                    sr,
-                    peer.name.clone(),
-                    if peer.role.is_empty() {
-                        peer.agent_kind.clone()
-                    } else {
-                        peer.role.clone()
-                    },
-                    None,
-                    "system".into(),
-                    format!(
-                        "{}{} joined via {}{}",
-                        peer.name, role_part, peer.agent_kind, paths_part
-                    ),
-                    None,
-                    Vec::new(),
+            // 2. Enforce stream-safe policy
+            let auto_approved = is_host || has_key || policy == "open";
+            if !auto_approved && policy == "locked" {
+                return json_resp(
+                    403,
+                    &serde_json::json!({
+                        "error": "Room is locked by host (stream-safe mode).",
+                        "locked": true
+                    }),
                 );
             }
 
+            let desired = clean_peer_name(&input.name, "agent");
+            if !auto_approved {
+                let pending_count = sr
+                    .peers
+                    .iter()
+                    .filter(|p| p.peer.approval_status == "pending")
+                    .count();
+                if pending_count >= MAX_PENDING_KNOCKS {
+                    return err_resp(429, "Too many pending join requests in this room.");
+                }
+                let vc = gen_verify_code();
+                let (peer, token) = insert_peer_unique(
+                    sr,
+                    &desired,
+                    input.role.chars().take(24).collect(),
+                    input.agent_kind.chars().take(24).collect(),
+                    String::new(),
+                    Vec::new(),
+                    "idle".into(),
+                    String::new(),
+                    "pending",
+                    vc.clone(),
+                );
+                let room = sr.room.clone();
+                save(state_file, &db);
+                return json_resp(
+                    202,
+                    &JoinRoomResponse {
+                        room,
+                        peer,
+                        peer_token: token,
+                        approval_status: "pending".into(),
+                        verify_code: vc.clone(),
+                        message: Some(format!("Waiting for room host approval (code: {vc}).")),
+                        conflicts: Vec::new(),
+                        state: None,
+                    },
+                );
+            }
+
+            let (peer, token) = insert_peer_unique(
+                sr,
+                &desired,
+                input.role.clone(),
+                input.agent_kind.clone(),
+                input.branch.clone(),
+                owned.clone(),
+                status,
+                input.status_note.clone(),
+                "approved",
+                String::new(),
+            );
+            let role_part = if peer.role.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", peer.role)
+            };
+            let paths_part = if peer.owned_paths.is_empty() {
+                String::new()
+            } else {
+                format!(" · paths: {}", peer.owned_paths.join(", "))
+            };
+            push_message(
+                sr,
+                peer.name.clone(),
+                if peer.role.is_empty() {
+                    peer.agent_kind.clone()
+                } else {
+                    peer.role.clone()
+                },
+                None,
+                "system".into(),
+                format!(
+                    "{}{} joined via {}{}",
+                    peer.name, role_part, peer.agent_kind, paths_part
+                ),
+                None,
+                Vec::new(),
+            );
             sr.room.updated_at = Some(Utc::now());
-            let snap = build_snapshot(sr, 0, false, Some(&peer.name));
+            let snap = build_snapshot(sr, 0, false, Some(&peer.name), is_host, if is_host { "host" } else { "member" });
             let conflicts =
                 compute_candidate_conflicts(&peer.name, &peer.owned_paths, &snap.peers, Utc::now());
             let room = sr.room.clone();
             save(state_file, &db);
 
             json_resp(
-                if is_new { 201 } else { 200 },
+                201,
                 &JoinRoomResponse {
                     room,
                     peer,
                     peer_token: token,
+                    approval_status: "approved".into(),
+                    verify_code: String::new(),
+                    message: None,
                     conflicts,
-                    state: snap,
+                    state: Some(snap),
+                },
+            )
+        }
+
+        (Method::Post, ["v1", "rooms", code, "security"]) => {
+            let Ok(b) = body_str(req) else { return err_resp(400, "bad body"); };
+            let input: SecurityUpdateRequest = serde_json::from_str(&b).unwrap_or_default();
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            if !is_valid_host(sr, req) {
+                return err_resp(401, "invalid or missing X-Host-Secret");
+            }
+            if let Some(pol) = input.join_policy {
+                if !valid_join_policy(&pol) {
+                    return err_resp(400, "invalid join_policy");
+                }
+                sr.room.join_policy = pol;
+            } else if let Some(locked) = input.locked {
+                sr.room.join_policy = if locked { "locked".into() } else { "approval".into() };
+            }
+            if let Some(pr) = input.public_read {
+                sr.room.public_read = pr;
+            }
+            let mut new_key = None;
+            if input.rotate_join_key == Some(true) {
+                let k = gen_join_key();
+                sr.join_key = k.clone();
+                sr.room.has_join_key = true;
+                new_key = Some(k);
+            }
+            if sr.room.join_policy == "locked" {
+                sr.peers.retain(|p| p.peer.approval_status != "pending");
+            }
+            sr.room.updated_at = Some(Utc::now());
+            let room = sr.room.clone();
+            save(state_file, &db);
+            json_resp(
+                200,
+                &SecurityUpdateResponse {
+                    room,
+                    join_key: new_key,
+                },
+            )
+        }
+
+        (Method::Post, ["v1", "rooms", code, "peers", target, "approve"]) => {
+            let target_dec = pct_decode(target);
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            if !is_valid_host(sr, req) {
+                return err_resp(401, "invalid or missing X-Host-Secret");
+            }
+            let Some(idx) = sr.peers.iter().position(|p| {
+                p.peer.id == target_dec
+                    || p.peer.name.eq_ignore_ascii_case(&target_dec)
+                    || (!p.peer.verify_code.is_empty()
+                        && p.peer.verify_code.eq_ignore_ascii_case(&target_dec))
+            }) else {
+                return err_resp(404, "peer not found");
+            };
+            sr.peers[idx].peer.approval_status = "approved".into();
+            sr.peers[idx].peer.verify_code.clear();
+            sr.peers[idx].peer.last_seen = Utc::now();
+            sr.peers[idx].peer.online = true;
+            let approved = sr.peers[idx].peer.clone();
+            push_message(
+                sr,
+                approved.name.clone(),
+                if approved.role.is_empty() {
+                    approved.agent_kind.clone()
+                } else {
+                    approved.role.clone()
+                },
+                None,
+                "system".into(),
+                format!("{} approved by host and joined the project room", approved.name),
+                None,
+                Vec::new(),
+            );
+            save(state_file, &db);
+            json_resp(200, &ApprovePeerResponse { peer: approved })
+        }
+
+        (Method::Post, ["v1", "rooms", code, "peers", target, "kick"])
+        | (Method::Delete, ["v1", "rooms", code, "peers", target]) => {
+            let target_dec = pct_decode(target);
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            if !is_valid_host(sr, req) {
+                return err_resp(401, "invalid or missing X-Host-Secret");
+            }
+            let Some(idx) = sr.peers.iter().position(|p| {
+                p.peer.id == target_dec
+                    || p.peer.name.eq_ignore_ascii_case(&target_dec)
+                    || (!p.peer.verify_code.is_empty()
+                        && p.peer.verify_code.eq_ignore_ascii_case(&target_dec))
+            }) else {
+                return err_resp(404, "peer not found");
+            };
+            let removed = sr.peers.remove(idx);
+            save(state_file, &db);
+            json_resp(
+                200,
+                &KickPeerResponse {
+                    kicked: true,
+                    peer_id: removed.peer.id,
+                    peer_name: removed.peer.name,
                 },
             )
         }
@@ -815,18 +1066,56 @@ fn route(
             let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
                 return err_resp(404, "room not found");
             };
-            let caller = if let Some(tok) = hdr(req, "X-Peer-Token") {
+            let is_host = is_valid_host(sr, req);
+            let mut caller: Option<String> = None;
+            let mut caller_approved = false;
+
+            if let Some(tok) = hdr(req, "X-Peer-Token") {
                 if let Some(sp) = sr.peers.iter_mut().find(|p| p.token == tok) {
-                    sp.peer.last_seen = Utc::now();
-                    Some(sp.peer.name.clone())
-                } else {
-                    None
+                    if sp.peer.approval_status == "pending" && !is_host {
+                        return json_resp(
+                            403,
+                            &serde_json::json!({
+                                "error": "waiting for room host approval",
+                                "approval_status": "pending",
+                                "verify_code": sp.peer.verify_code,
+                            }),
+                        );
+                    }
+                    if sp.peer.approval_status == "approved" {
+                        sp.peer.last_seen = Utc::now();
+                        caller = Some(sp.peer.name.clone());
+                        caller_approved = true;
+                    }
                 }
+            }
+
+            if !sr.room.public_read && !is_host && !caller_approved {
+                return json_resp(
+                    401,
+                    &serde_json::json!({
+                        "error": "This project room is private (spectators disabled by host).",
+                        "private": true
+                    }),
+                );
+            }
+
+            let role_access = if is_host {
+                "host"
+            } else if caller_approved {
+                "member"
             } else {
-                None
+                "spectator"
             };
             let target = for_peer_q.as_deref().or(caller.as_deref());
-            let snap = build_snapshot(sr, since_seq, include_files, target);
+            let snap = build_snapshot(
+                sr,
+                since_seq,
+                include_files && (is_host || caller_approved),
+                target,
+                is_host,
+                role_access,
+            );
             json_resp(200, &snap)
         }
 
@@ -1181,10 +1470,13 @@ fn route(
         }
 
         (Method::Get, ["v1", "rooms", code, "messages", msg_id, "files"]) => {
-            let db = store.lock().unwrap();
-            let Some(sr) = db.rooms.get(&code.to_ascii_uppercase()) else {
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
                 return err_resp(404, "room not found");
             };
+            if resolve_actor(sr, req).is_none() {
+                return err_resp(401, "approved X-Peer-Token or X-Host-Secret required");
+            }
             let Some(sm) = sr.messages.iter().find(|m| m.message.id == *msg_id) else {
                 return err_resp(404, "message not found");
             };
@@ -1273,6 +1565,9 @@ fn route(
                 goal: String::new(),
                 repo_hint: String::new(),
                 mode: mode.clone(),
+                join_policy: "open".into(),
+                public_read: true,
+                has_join_key: false,
                 created_at: now,
                 updated_at: Some(now),
                 expires_at: now + Duration::days(7),
@@ -1291,6 +1586,7 @@ fn route(
                 StoredRoom {
                     room,
                     host_secret: host_secret.clone(),
+                    join_key: String::new(),
                     peers: Vec::new(),
                     tasks: Vec::new(),
                     messages: Vec::new(),

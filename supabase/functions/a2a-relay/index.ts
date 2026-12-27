@@ -1,9 +1,11 @@
-// tunl.ac — Multi-Agent Project Coordination & A2A Relay Edge Function
-// Supports:
-//   - Project Coordination Rooms (/v1/rooms/*): shared goal, peer status & file-path locks
-//     with conflict detection, atomic task board, peer-to-peer messages/@mentions/handoffs
-//     with safe file attachments, pinned shared context/contracts, and <100ms Realtime wake-up.
-//   - Legacy A2A Push/Reply Channels (/v1/channels/*): preserved for backwards compatibility.
+// tunl.ac — Stream-Safe Multi-Agent Project Coordination & A2A Relay Edge Function
+// Security model designed for Twitch streams & screen-sharing:
+//   - join_policy: 'approval' (default knock-to-join), 'locked' (blocks all external joins), 'open'
+//   - public_read: true (read-only spectator War Room) | false (strict private; auth required to read)
+//   - Silent host auto-approval via X-Host-Secret (stored in .tunl/room.json, never shown on screen)
+//   - Rotatable X-Join-Key for out-of-band invites without sharing host privileges
+//   - Pending knock cap (max 10) with stripped notes/paths so trolls cannot inject content
+//   - Instant peer kick/revocation + atomic task claim RPC + file-path conflict detection
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
@@ -13,11 +15,13 @@ const MAX_FILE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
 const MAX_CONTEXT_BYTES = 64 * 1024;
 const MAX_MSG_CHARS = 32_000;
-const ACTIVE_PEER_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 hours for active path lock conflicts
-const ONLINE_PEER_WINDOW_MS = 5 * 60 * 1000; // 5 minutes for online dot
+const MAX_PENDING_KNOCKS = 10;
+const ACTIVE_PEER_WINDOW_MS = 2 * 60 * 60 * 1000;
+const ONLINE_PEER_WINDOW_MS = 5 * 60 * 1000;
 const FORBIDDEN_PREFIXES = ['.git/', '.ssh/', '.env', '.tunl/', '.tunl-a2a/'];
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+const VALID_JOIN_POLICIES = new Set(['approval', 'locked', 'open']);
 const VALID_TASK_STATUSES = new Set(['open', 'in_progress', 'review', 'blocked', 'done']);
 const VALID_PRIORITIES = new Set(['low', 'normal', 'high', 'urgent']);
 const VALID_PEER_STATUSES = new Set(['idle', 'working', 'blocked', 'done', 'offline']);
@@ -34,7 +38,7 @@ const VALID_MSG_KINDS = new Set([
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type, x-host-secret, x-peer-token',
+    'authorization, x-client-info, apikey, content-type, x-host-secret, x-peer-token, x-join-key',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
 };
 
@@ -101,6 +105,14 @@ function genLegacyCode(name: string): string {
   return `${prefix}-${randomChars(4)}`;
 }
 
+function genJoinKey(): string {
+  return `jk_${crypto.randomUUID().replaceAll('-', '').slice(0, 20)}`;
+}
+
+function genVerifyCode(): string {
+  return randomChars(4);
+}
+
 function shortId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`;
 }
@@ -110,7 +122,7 @@ function cleanPeerName(raw: unknown, fallback = 'agent'): string {
     .trim()
     .replace(/\s+/g, '-')
     .replace(/[^a-zA-Z0-9._-]/g, '')
-    .slice(0, 48);
+    .slice(0, 32);
   return s || fallback;
 }
 
@@ -194,20 +206,15 @@ function pathsOverlap(aRaw: string, bRaw: string): boolean {
   const a = aRaw.trim().replace(/^\.\//, '').replace(/\/+$/, '');
   const b = bRaw.trim().replace(/^\.\//, '').replace(/\/+$/, '');
   if (!a || !b) return false;
-  if (a === b) return true;
-  if (a === '*' || a === '**' || b === '*' || b === '**') return true;
-
-  // Direct glob match in either direction
+  if (a === b || a === '*' || a === '**' || b === '*' || b === '**') return true;
   if (globToRegex(a).test(b) || globToRegex(b).test(a)) return true;
 
-  // Check directory prefix containment (e.g. `src/api/**` vs `src/api/auth/**` or `src/api` vs `src/api/foo.ts`)
   const pa = staticDirPrefix(a);
   const pb = staticDirPrefix(b);
 
   if (a.endsWith('/**') || a.endsWith('/*') || !pa.isWildcard) {
     const dirA = pa.prefix;
     if (dirA && (b === dirA || b.startsWith(dirA + '/'))) {
-      // If a is single-level `dir/*`, only overlap if b has no extra nesting or is a wildcard inside dir
       if (a.endsWith('/*') && !a.endsWith('/**')) {
         const rest = b.slice(dirA.length + 1);
         if (!rest.includes('/') || rest.startsWith('*')) return true;
@@ -232,6 +239,7 @@ function pathsOverlap(aRaw: string, bRaw: string): boolean {
 
 function computePeerConflicts(peers: Record<string, unknown>[], nowMs = Date.now()): PathConflict[] {
   const active = peers.filter((p) => {
+    if (String(p.approval_status ?? 'approved') !== 'approved') return false;
     const status = String(p.status ?? 'idle');
     if (status === 'done' || status === 'offline') return false;
     const seenMs = Date.parse(String(p.last_seen ?? ''));
@@ -278,6 +286,7 @@ function computeCandidateConflicts(
   if (!myPaths.length) return [];
   const conflicts: PathConflict[] = [];
   for (const other of peers) {
+    if (String(other.approval_status ?? 'approved') !== 'approved') continue;
     if (String(other.name).toLowerCase() === myName.toLowerCase()) continue;
     const status = String(other.status ?? 'idle');
     if (status === 'done' || status === 'offline') continue;
@@ -377,18 +386,29 @@ async function downloadFiles(
 }
 
 function publicChannel(row: Record<string, unknown>) {
-  const { host_secret_hash: _h, owner_user_id: _o, ...pub } = row;
-  return pub;
-}
-
-function formatPeer(row: Record<string, unknown>, nowMs = Date.now()) {
-  const { peer_token_hash: _t, ...pub } = row;
-  const seenMs = Date.parse(String(row.last_seen ?? ''));
-  const status = String(row.status ?? 'idle');
-  const online =
-    status !== 'offline' && Number.isFinite(seenMs) && nowMs - seenMs <= ONLINE_PEER_WINDOW_MS;
+  const { host_secret_hash: _h, join_key_hash: _j, owner_user_id: _o, ...pub } = row;
   return {
     ...pub,
+    join_policy: String(pub.join_policy ?? 'approval'),
+    public_read: pub.public_read !== false,
+    has_join_key: Boolean(row.join_key_hash),
+  };
+}
+
+function formatPeer(row: Record<string, unknown>, nowMs = Date.now(), includeVerifyCode = false) {
+  const { peer_token_hash: _t, verify_code, ...pub } = row;
+  const seenMs = Date.parse(String(row.last_seen ?? ''));
+  const status = String(row.status ?? 'idle');
+  const approved = String(row.approval_status ?? 'approved') === 'approved';
+  const online =
+    approved &&
+    status !== 'offline' &&
+    Number.isFinite(seenMs) &&
+    nowMs - seenMs <= ONLINE_PEER_WINDOW_MS;
+  return {
+    ...pub,
+    approval_status: approved ? 'approved' : 'pending',
+    ...(includeVerifyCode && verify_code ? { verify_code } : {}),
     owned_paths: Array.isArray(row.owned_paths) ? row.owned_paths : [],
     online,
   };
@@ -426,9 +446,25 @@ async function getChannelByCode(sb: ReturnType<typeof getServiceClient>, code: s
   return channel;
 }
 
+async function hasValidHostSecret(channel: Record<string, unknown>, req: Request): Promise<boolean> {
+  const secret = req.headers.get('x-host-secret') ?? '';
+  if (!secret || !channel.host_secret_hash) return false;
+  return (await sha256Hex(secret)) === String(channel.host_secret_hash);
+}
+
+async function hasValidJoinKey(
+  channel: Record<string, unknown>,
+  req: Request,
+  bodyJoinKey?: unknown,
+): Promise<boolean> {
+  const key = String(req.headers.get('x-join-key') ?? bodyJoinKey ?? '').trim();
+  if (!key || !channel.join_key_hash) return false;
+  return (await sha256Hex(key)) === String(channel.join_key_hash);
+}
+
 async function verifyHost(sb: ReturnType<typeof getServiceClient>, code: string, req: Request) {
   const secret = req.headers.get('x-host-secret') ?? '';
-  if (!secret) return { error: errResp('missing X-Host-Secret', 401) };
+  if (!secret) return { error: errResp('missing X-Host-Secret (host privileges required)', 401) };
   const channel = await getChannelByCode(sb, code);
   if (!channel) return { error: errResp('room not found', 404) };
   if ((await sha256Hex(secret)) !== channel.host_secret_hash) {
@@ -437,7 +473,12 @@ async function verifyHost(sb: ReturnType<typeof getServiceClient>, code: string,
   return { channel };
 }
 
-async function verifyPeer(sb: ReturnType<typeof getServiceClient>, code: string, req: Request) {
+async function verifyPeer(
+  sb: ReturnType<typeof getServiceClient>,
+  code: string,
+  req: Request,
+  requireApproved = true,
+) {
   const token = req.headers.get('x-peer-token') ?? '';
   if (!token) return { error: errResp('missing X-Peer-Token', 401) };
   const channel = await getChannelByCode(sb, code);
@@ -450,7 +491,15 @@ async function verifyPeer(sb: ReturnType<typeof getServiceClient>, code: string,
     .eq('channel_id', channel.id)
     .eq('peer_token_hash', tokenHash)
     .maybeSingle();
-  if (!peer) return { error: errResp('invalid X-Peer-Token', 401) };
+  if (!peer) return { error: errResp('invalid or revoked X-Peer-Token', 401) };
+  if (requireApproved && String(peer.approval_status ?? 'approved') !== 'approved') {
+    return {
+      error: errResp('waiting for room host approval before write access is granted', 403, {
+        approval_status: 'pending',
+        verify_code: peer.verify_code || '',
+      }),
+    };
+  }
   await sb
     .schema('tunl')
     .from('a2a_peers')
@@ -478,6 +527,14 @@ async function verifyMemberOrHost(
       .eq('peer_token_hash', tokenHash)
       .maybeSingle();
     if (peer) {
+      if (String(peer.approval_status ?? 'approved') !== 'approved') {
+        return {
+          error: errResp('waiting for room host approval', 403, {
+            approval_status: 'pending',
+            verify_code: peer.verify_code || '',
+          }),
+        };
+      }
       await sb
         .schema('tunl')
         .from('a2a_peers')
@@ -488,13 +545,12 @@ async function verifyMemberOrHost(
         peer,
         actorName: String(peer.name),
         actorRole: String(peer.role || peer.agent_kind || 'agent'),
-        isHost: false,
+        isHost: await hasValidHostSecret(channel, req),
       };
     }
   }
 
-  const hostSecret = req.headers.get('x-host-secret') ?? '';
-  if (hostSecret && (await sha256Hex(hostSecret)) === channel.host_secret_hash) {
+  if (await hasValidHostSecret(channel, req)) {
     return {
       channel,
       peer: null,
@@ -504,7 +560,7 @@ async function verifyMemberOrHost(
     };
   }
 
-  return { error: errResp('valid X-Peer-Token or X-Host-Secret required', 401) };
+  return { error: errResp('approved X-Peer-Token or X-Host-Secret required', 401) };
 }
 
 async function broadcastRealtimeWakeup(
@@ -564,11 +620,12 @@ function detectMentionedPeer(body: string, peerNames: string[]): string | null {
 async function loadRoomSnapshot(
   sb: ReturnType<typeof getServiceClient>,
   channel: Record<string, unknown>,
-  opts: { sinceSeq?: number; limit?: number; includeFiles?: boolean } = {},
+  opts: { sinceSeq?: number; limit?: number; includeFiles?: boolean; isHost?: boolean } = {},
 ) {
   const sinceSeq = Math.max(0, Number(opts.sinceSeq || 0) || 0);
   const limit = Math.min(200, Math.max(1, Number(opts.limit || 100) || 100));
   const includeFiles = Boolean(opts.includeFiles);
+  const isHost = Boolean(opts.isHost);
   const nowMs = Date.now();
 
   let msgQuery = sb
@@ -586,7 +643,9 @@ async function loadRoomSnapshot(
     sb
       .schema('tunl')
       .from('a2a_peers')
-      .select('id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, last_seen, created_at')
+      .select(
+        'id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, approval_status, verify_code, last_seen, created_at',
+      )
       .eq('channel_id', channel.id)
       .order('created_at', { ascending: true }),
     sb
@@ -613,8 +672,13 @@ async function loadRoomSnapshot(
   ]);
 
   const rawPeers = (peersRes.data ?? []) as Record<string, unknown>[];
-  const peers = rawPeers.map((p) => formatPeer(p, nowMs));
-  const conflicts = computePeerConflicts(rawPeers, nowMs);
+  const approvedRaw = rawPeers.filter((p) => String(p.approval_status ?? 'approved') === 'approved');
+  const pendingRaw = rawPeers.filter((p) => String(p.approval_status ?? 'approved') === 'pending');
+
+  const peers = approvedRaw.map((p) => formatPeer(p, nowMs, false));
+  // Only expose pending join knocks to the room host (trolls cannot even see their knock on stream!)
+  const pendingPeers = isHost ? pendingRaw.map((p) => formatPeer(p, nowMs, true)) : [];
+  const conflicts = computePeerConflicts(approvedRaw, nowMs);
 
   const rawMessages = (msgRes.data ?? []) as Record<string, unknown>[];
   const messages = await Promise.all(
@@ -637,6 +701,7 @@ async function loadRoomSnapshot(
   return {
     room: publicChannel(channel),
     peers,
+    ...(isHost ? { pending_peers: pendingPeers } : {}),
     conflicts,
     tasks: tasksRes.data ?? [],
     context: ctxRes.data ?? [],
@@ -657,6 +722,8 @@ async function insertPeerWithUniqueName(
     ownedPaths: string[];
     status: string;
     statusNote: string;
+    approvalStatus: 'approved' | 'pending';
+    verifyCode: string;
   },
 ) {
   const { data: existing } = await sb
@@ -691,9 +758,13 @@ async function insertPeerWithUniqueName(
       owned_paths: fields.ownedPaths,
       status: fields.status,
       status_note: fields.statusNote,
+      approval_status: fields.approvalStatus,
+      verify_code: fields.verifyCode,
       peer_token_hash: await sha256Hex(peerToken),
     })
-    .select('id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, last_seen, created_at')
+    .select(
+      'id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, approval_status, verify_code, last_seen, created_at',
+    )
     .single();
   if (error) throw new Error(error.message);
   return { peer, peerToken };
@@ -716,7 +787,7 @@ Deno.serve(async (req: Request) => {
       return jsonResp({
         ok: true,
         mode: 'supabase-a2a',
-        features: ['rooms', 'tasks', 'messages', 'context', 'locks', 'channels'],
+        features: ['rooms', 'tasks', 'messages', 'context', 'locks', 'stream-security', 'channels'],
       });
     }
 
@@ -742,6 +813,7 @@ Deno.serve(async (req: Request) => {
           .schema('tunl')
           .from('a2a_peers')
           .select('id', { count: 'exact', head: true })
+          .eq('approval_status', 'approved')
           .gte('last_seen', onlineCutoff),
         sb.schema('tunl').from('coord_tasks').select('id', { count: 'exact', head: true }),
         sb.schema('tunl').from('coord_messages').select('id', { count: 'exact', head: true }),
@@ -761,14 +833,19 @@ Deno.serve(async (req: Request) => {
     // PROJECT COORDINATION ROOMS API (/v1/rooms/*)
     // =========================================================================
 
-    // POST /v1/rooms — Create a project coordination room (+ optional auto-join, initial tasks & context)
+    // POST /v1/rooms — Create a stream-safe project room
     if (req.method === 'POST' && segs.length === 2 && segs[1] === 'rooms') {
       const body = await req.json().catch(() => ({}));
       const name = String(body.name ?? body.project ?? 'Project Room').trim().slice(0, 80) || 'Project Room';
       const goal = String(body.goal ?? '').trim().slice(0, 2000);
       const repoHint = String(body.repo_hint ?? body.repo ?? '').trim().slice(0, 200);
+      const rawPolicy = String(body.join_policy ?? (body.locked === true ? 'locked' : 'approval')).trim().toLowerCase();
+      const joinPolicy = VALID_JOIN_POLICIES.has(rawPolicy) ? rawPolicy : 'approval';
+      const publicRead = body.public_read !== false && body.private !== true;
+
       const code = genRoomCode(name);
       const hostSecret = `a2a_host_${crypto.randomUUID().replaceAll('-', '')}`;
+      const joinKey = genJoinKey();
       const ownerId = await resolveOptionalUser(sb, req);
 
       const { data: channel, error } = await sb
@@ -780,8 +857,11 @@ Deno.serve(async (req: Request) => {
           goal,
           repo_hint: repoHint,
           mode: 'broadcast',
+          join_policy: joinPolicy,
+          public_read: publicRead,
           owner_user_id: ownerId,
           host_secret_hash: await sha256Hex(hostSecret),
+          join_key_hash: await sha256Hex(joinKey),
         })
         .select('*')
         .single();
@@ -808,28 +888,32 @@ Deno.serve(async (req: Request) => {
           ownedPaths,
           status,
           statusNote,
+          approvalStatus: 'approved',
+          verifyCode: '',
         });
         joinedPeer = formatPeer(joined.peer);
         peerToken = joined.peerToken;
       }
 
-      // Optional initial tasks
       const createdTasks: Record<string, unknown>[] = [];
       if (Array.isArray(body.tasks) && body.tasks.length > 0) {
-        const toInsert = body.tasks.slice(0, 40).map((t: Record<string, unknown>) => ({
-          id: shortId('tsk'),
-          channel_id: channel.id,
-          title: String(t.title ?? '').trim().slice(0, 160),
-          description: String(t.description ?? '').trim().slice(0, 4000),
-          status: VALID_TASK_STATUSES.has(String(t.status ?? '')) ? String(t.status) : 'open',
-          priority: VALID_PRIORITIES.has(String(t.priority ?? '')) ? String(t.priority) : 'normal',
-          assignee: t.assignee ? cleanPeerName(t.assignee) : null,
-          created_by: creatorName || 'coordinator',
-          owned_paths: normalizePathList(t.owned_paths),
-          depends_on: Array.isArray(t.depends_on)
-            ? t.depends_on.map((d) => String(d).trim()).filter(Boolean).slice(0, 10)
-            : [],
-        })).filter((t: Record<string, unknown>) => Boolean(t.title));
+        const toInsert = body.tasks
+          .slice(0, 40)
+          .map((t: Record<string, unknown>) => ({
+            id: shortId('tsk'),
+            channel_id: channel.id,
+            title: String(t.title ?? '').trim().slice(0, 160),
+            description: String(t.description ?? '').trim().slice(0, 4000),
+            status: VALID_TASK_STATUSES.has(String(t.status ?? '')) ? String(t.status) : 'open',
+            priority: VALID_PRIORITIES.has(String(t.priority ?? '')) ? String(t.priority) : 'normal',
+            assignee: t.assignee ? cleanPeerName(t.assignee) : null,
+            created_by: creatorName || 'coordinator',
+            owned_paths: normalizePathList(t.owned_paths),
+            depends_on: Array.isArray(t.depends_on)
+              ? t.depends_on.map((d) => String(d).trim()).filter(Boolean).slice(0, 10)
+              : [],
+          }))
+          .filter((t: Record<string, unknown>) => Boolean(t.title));
 
         if (toInsert.length > 0) {
           const { data: rows } = await sb
@@ -841,7 +925,6 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Optional initial shared context map
       if (body.context && typeof body.context === 'object' && !Array.isArray(body.context)) {
         const entries = Object.entries(body.context as Record<string, unknown>).slice(0, 20);
         const ctxRows = entries
@@ -863,10 +946,9 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Seed welcome system message
       const introBody = goal
         ? `Project room created for "${name}". Goal: ${goal}`
-        : `Project room created for "${name}". Agents can join, claim tasks, lock paths, and coordinate here.`;
+        : `Project room created for "${name}".`;
       await sb.schema('tunl').from('coord_messages').insert({
         id: shortId('msg'),
         channel_id: channel.id,
@@ -876,13 +958,13 @@ Deno.serve(async (req: Request) => {
         body: introBody,
       });
 
-      const joinUrl = `${publicWeb}/?room=${code}`;
       return jsonResp(
         {
           room: publicChannel(channel),
           join_code: code,
-          join_url: joinUrl,
+          join_url: `${publicWeb}/?room=${code}`,
           host_secret: hostSecret,
+          join_key: joinKey,
           ...(joinedPeer ? { peer: joinedPeer, peer_token: peerToken } : {}),
           tasks: createdTasks,
         },
@@ -890,7 +972,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // POST /v1/rooms/:code/join — Join (or reconnect) to a project room and immediately get full state
+    // POST /v1/rooms/:code/join — Stream-safe join (host/join_key auto-approve; locked=403; approval=202 pending!)
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'join') {
       const code = segs[2].toUpperCase();
       const channel = await getChannelByCode(sb, code);
@@ -905,11 +987,12 @@ Deno.serve(async (req: Request) => {
       const status = VALID_PEER_STATUSES.has(String(body.status ?? '')) ? String(body.status) : 'idle';
       const statusNote = String(body.status_note ?? '').trim().slice(0, 200);
 
-      // Check idempotent reconnect if caller presents an existing valid X-Peer-Token
-      const existingToken = req.headers.get('x-peer-token') ?? '';
-      let peerRow: Record<string, unknown> | null = null;
-      let returnedToken = existingToken;
+      const isHost = await hasValidHostSecret(channel, req);
+      const hasKey = await hasValidJoinKey(channel, req, body.join_key);
+      const policy = String(channel.join_policy ?? 'approval');
 
+      // 1. Idempotent reconnect if caller presents an existing valid X-Peer-Token
+      const existingToken = req.headers.get('x-peer-token') ?? '';
       if (existingToken) {
         const tokenHash = await sha256Hex(existingToken);
         const { data: existingPeer } = await sb
@@ -921,7 +1004,24 @@ Deno.serve(async (req: Request) => {
           .maybeSingle();
 
         if (existingPeer) {
-          const patch: Record<string, unknown> = { last_seen: new Date().toISOString() };
+          const alreadyApproved = String(existingPeer.approval_status ?? 'approved') === 'approved';
+          if (!alreadyApproved && !isHost && !hasKey) {
+            return jsonResp(
+              {
+                room: publicChannel(channel),
+                peer: formatPeer(existingPeer, Date.now(), true),
+                peer_token: existingToken,
+                approval_status: 'pending',
+                verify_code: existingPeer.verify_code || '',
+                message: 'Still waiting for room host approval.',
+              },
+              202,
+            );
+          }
+          const patch: Record<string, unknown> = {
+            last_seen: new Date().toISOString(),
+            approval_status: 'approved',
+          };
           if (body.role !== undefined) patch.role = role;
           if (body.agent_kind !== undefined) patch.agent_kind = agentKind;
           if (body.branch !== undefined) patch.branch = branch;
@@ -935,38 +1035,102 @@ Deno.serve(async (req: Request) => {
             .from('a2a_peers')
             .update(patch)
             .eq('id', existingPeer.id)
-            .select('id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, last_seen, created_at')
+            .select(
+              'id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, approval_status, verify_code, last_seen, created_at',
+            )
             .single();
-          peerRow = updated ?? existingPeer;
+          const peerRow = updated ?? existingPeer;
+          const snapshot = await loadRoomSnapshot(sb, channel, { limit: 100, isHost });
+          const conflicts = computeCandidateConflicts(
+            String(peerRow.name),
+            Array.isArray(peerRow.owned_paths) ? (peerRow.owned_paths as string[]) : [],
+            snapshot.peers,
+          );
+          return jsonResp({
+            room: snapshot.room,
+            peer: formatPeer(peerRow),
+            peer_token: existingToken,
+            approval_status: 'approved',
+            conflicts,
+            state: snapshot,
+          });
         }
       }
 
-      let isNewJoin = false;
-      if (!peerRow) {
-        const joined = await insertPeerWithUniqueName(sb, channel.id, desiredName, {
-          role,
-          agentKind,
-          branch,
-          ownedPaths,
-          status,
-          statusNote,
-        });
-        peerRow = joined.peer;
-        returnedToken = joined.peerToken;
-        isNewJoin = true;
-
-        // Post concise system join line for visibility in live feed
-        const rolePart = role ? ` (${role})` : '';
-        const pathsPart = ownedPaths.length ? ` · paths: ${ownedPaths.join(', ')}` : '';
-        await sb.schema('tunl').from('coord_messages').insert({
-          id: shortId('msg'),
-          channel_id: channel.id,
-          from_peer: String(peerRow.name),
-          from_role: role || agentKind,
-          kind: 'system',
-          body: `${peerRow.name}${rolePart} joined via ${agentKind}${pathsPart}`,
-        });
+      // 2. Enforce stream-safe join policy for new peers
+      const autoApproved = isHost || hasKey || policy === 'open';
+      if (!autoApproved && policy === 'locked') {
+        return errResp(
+          'Room is locked by host (stream-safe mode). Only host-authorized agents or holders of the secret join key can join.',
+          403,
+          { locked: true },
+        );
       }
+
+      if (!autoApproved) {
+        // Knock-to-join (`approval`): strictly cap pending knocks and strip untrusted notes/paths!
+        const { count: pendingCount } = await sb
+          .schema('tunl')
+          .from('a2a_peers')
+          .select('id', { count: 'exact', head: true })
+          .eq('channel_id', channel.id)
+          .eq('approval_status', 'pending');
+        if ((pendingCount ?? 0) >= MAX_PENDING_KNOCKS) {
+          return errResp('Too many pending join requests in this room. Ask the host to approve or clear them.', 429);
+        }
+
+        const verifyCode = genVerifyCode();
+        const joined = await insertPeerWithUniqueName(sb, channel.id, desiredName, {
+          role: role.slice(0, 24),
+          agentKind: agentKind.slice(0, 24),
+          branch: '',
+          ownedPaths: [], // Never let unapproved knocks lock file paths!
+          status: 'idle',
+          statusNote: '', // Never let unapproved knocks inject text into status notes!
+          approvalStatus: 'pending',
+          verifyCode,
+        });
+
+        await broadcastRealtimeWakeup(channel.code, 'coord', {
+          kind: 'peer_pending',
+          peer: joined.peer.name,
+        });
+
+        return jsonResp(
+          {
+            room: publicChannel(channel),
+            peer: formatPeer(joined.peer, Date.now(), true),
+            peer_token: joined.peerToken,
+            approval_status: 'pending',
+            verify_code: verifyCode,
+            message: `Waiting for room host approval (code: ${verifyCode}). Ask the host to approve "${joined.peer.name}" in the War Room or run: tunl approve ${verifyCode}`,
+          },
+          202,
+        );
+      }
+
+      // 3. Auto-approved join (via host_secret, join_key, or open policy)
+      const joined = await insertPeerWithUniqueName(sb, channel.id, desiredName, {
+        role,
+        agentKind,
+        branch,
+        ownedPaths,
+        status,
+        statusNote,
+        approvalStatus: 'approved',
+        verifyCode: '',
+      });
+
+      const rolePart = role ? ` (${role})` : '';
+      const pathsPart = ownedPaths.length ? ` · paths: ${ownedPaths.join(', ')}` : '';
+      await sb.schema('tunl').from('coord_messages').insert({
+        id: shortId('msg'),
+        channel_id: channel.id,
+        from_peer: String(joined.peer.name),
+        from_role: role || agentKind,
+        kind: 'system',
+        body: `${joined.peer.name}${rolePart} joined via ${agentKind}${pathsPart}`,
+      });
 
       await sb
         .schema('tunl')
@@ -974,32 +1138,184 @@ Deno.serve(async (req: Request) => {
         .update({ updated_at: new Date().toISOString() })
         .eq('id', channel.id);
 
-      const snapshot = await loadRoomSnapshot(sb, channel, { limit: 100 });
+      const snapshot = await loadRoomSnapshot(sb, channel, { limit: 100, isHost });
       const conflicts = computeCandidateConflicts(
-        String(peerRow.name),
-        Array.isArray(peerRow.owned_paths) ? (peerRow.owned_paths as string[]) : [],
+        String(joined.peer.name),
+        ownedPaths,
         snapshot.peers,
       );
 
       await broadcastRealtimeWakeup(channel.code, 'coord', {
-        kind: isNewJoin ? 'peer_joined' : 'peer_status',
-        peer: peerRow.name,
+        kind: 'peer_joined',
+        peer: joined.peer.name,
         latest_seq: snapshot.latest_seq,
       });
 
       return jsonResp(
         {
           room: snapshot.room,
-          peer: formatPeer(peerRow),
-          peer_token: returnedToken,
+          peer: formatPeer(joined.peer),
+          peer_token: joined.peerToken,
+          approval_status: 'approved',
           conflicts,
           state: snapshot,
         },
-        isNewJoin ? 201 : 200,
+        201,
       );
     }
 
-    // GET /v1/rooms/:code/state or /sync — Read room snapshot (or delta since_seq)
+    // POST /v1/rooms/:code/security — Host-only: lock/unlock, private/public, rotate join_key
+    if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'security') {
+      const auth = await verifyHost(sb, segs[2], req);
+      if ('error' in auth) return auth.error;
+      const body = await req.json().catch(() => ({}));
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+
+      if (body.join_policy !== undefined) {
+        const pol = String(body.join_policy).trim().toLowerCase();
+        if (!VALID_JOIN_POLICIES.has(pol)) {
+          return errResp('join_policy must be approval, locked, or open', 400);
+        }
+        patch.join_policy = pol;
+      } else if (body.locked !== undefined) {
+        patch.join_policy = body.locked ? 'locked' : 'approval';
+      }
+
+      if (body.public_read !== undefined) {
+        patch.public_read = Boolean(body.public_read);
+      } else if (body.private !== undefined) {
+        patch.public_read = !Boolean(body.private);
+      }
+
+      let newJoinKey: string | undefined;
+      if (body.rotate_join_key === true) {
+        newJoinKey = genJoinKey();
+        patch.join_key_hash = await sha256Hex(newJoinKey);
+      }
+
+      // Optionally clear all pending knocks when locking room
+      if (patch.join_policy === 'locked' && body.clear_pending !== false) {
+        await sb
+          .schema('tunl')
+          .from('a2a_peers')
+          .delete()
+          .eq('channel_id', auth.channel.id)
+          .eq('approval_status', 'pending');
+      }
+
+      const { data: updated, error } = await sb
+        .schema('tunl')
+        .from('a2a_channels')
+        .update(patch)
+        .eq('id', auth.channel.id)
+        .select('*')
+        .single();
+      if (error) return errResp(error.message, 500);
+
+      await broadcastRealtimeWakeup(auth.channel.code, 'coord', {
+        kind: 'security_updated',
+        join_policy: updated.join_policy,
+        public_read: updated.public_read,
+      });
+
+      return jsonResp({
+        room: publicChannel(updated),
+        ...(newJoinKey ? { join_key: newJoinKey } : {}),
+      });
+    }
+
+    // POST /v1/rooms/:code/peers/:target/approve — Host-only: approve a pending peer by id, name, or verify_code
+    if (
+      req.method === 'POST' &&
+      segs.length === 6 &&
+      segs[1] === 'rooms' &&
+      segs[3] === 'peers' &&
+      segs[5] === 'approve'
+    ) {
+      const auth = await verifyHost(sb, segs[2], req);
+      if ('error' in auth) return auth.error;
+      const target = decodeURIComponent(segs[4]).trim();
+
+      const { data: allPeers } = await sb
+        .schema('tunl')
+        .from('a2a_peers')
+        .select('*')
+        .eq('channel_id', auth.channel.id);
+
+      const match = (allPeers ?? []).find(
+        (p: Record<string, unknown>) =>
+          String(p.id) === target ||
+          String(p.name).toLowerCase() === target.toLowerCase() ||
+          (p.verify_code && String(p.verify_code).toUpperCase() === target.toUpperCase()),
+      );
+      if (!match) return errResp(`peer "${target}" not found`, 404);
+
+      const { data: updated, error } = await sb
+        .schema('tunl')
+        .from('a2a_peers')
+        .update({ approval_status: 'approved', verify_code: '', last_seen: new Date().toISOString() })
+        .eq('id', match.id)
+        .select(
+          'id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, approval_status, last_seen, created_at',
+        )
+        .single();
+      if (error) return errResp(error.message, 500);
+
+      await sb.schema('tunl').from('coord_messages').insert({
+        id: shortId('msg'),
+        channel_id: auth.channel.id,
+        from_peer: String(updated.name),
+        from_role: String(updated.role || updated.agent_kind || 'agent'),
+        kind: 'system',
+        body: `${updated.name} approved by host and joined the project room`,
+      });
+
+      await broadcastRealtimeWakeup(auth.channel.code, 'coord', {
+        kind: 'peer_approved',
+        peer: updated.name,
+        peer_id: updated.id,
+      });
+
+      return jsonResp({ peer: formatPeer(updated) });
+    }
+
+    // POST or DELETE /v1/rooms/:code/peers/:target/kick (or DELETE /v1/rooms/:code/peers/:target)
+    if (
+      ((req.method === 'POST' && segs.length === 6 && segs[5] === 'kick') ||
+        (req.method === 'DELETE' && segs.length === 5)) &&
+      segs[1] === 'rooms' &&
+      segs[3] === 'peers'
+    ) {
+      const auth = await verifyHost(sb, segs[2], req);
+      if ('error' in auth) return auth.error;
+      const target = decodeURIComponent(segs[4]).trim();
+
+      const { data: allPeers } = await sb
+        .schema('tunl')
+        .from('a2a_peers')
+        .select('id, name, approval_status, verify_code')
+        .eq('channel_id', auth.channel.id);
+
+      const match = (allPeers ?? []).find(
+        (p: Record<string, unknown>) =>
+          String(p.id) === target ||
+          String(p.name).toLowerCase() === target.toLowerCase() ||
+          (p.verify_code && String(p.verify_code).toUpperCase() === target.toUpperCase()),
+      );
+      if (!match) return errResp(`peer "${target}" not found`, 404);
+
+      await sb.schema('tunl').from('a2a_peers').delete().eq('id', match.id);
+
+      await broadcastRealtimeWakeup(auth.channel.code, 'coord', {
+        kind: 'peer_kicked',
+        peer: match.name,
+        peer_id: match.id,
+      });
+
+      return jsonResp({ kicked: true, peer_id: match.id, peer_name: match.name });
+    }
+
+    // GET /v1/rooms/:code/state or /sync — Enforces public_read for private rooms & pending status check
     if (
       req.method === 'GET' &&
       segs.length === 4 &&
@@ -1010,33 +1326,63 @@ Deno.serve(async (req: Request) => {
       const channel = await getChannelByCode(sb, code);
       if (!channel) return errResp('room not found', 404);
 
-      // Touch peer last_seen if authenticated
+      const isHost = await hasValidHostSecret(channel, req);
       const peerToken = req.headers.get('x-peer-token') ?? '';
       let callerName: string | null = null;
+      let callerApproved = false;
+      let callerPending = false;
+      let callerVerifyCode = '';
+
       if (peerToken) {
         const tokenHash = await sha256Hex(peerToken);
         const { data: peer } = await sb
           .schema('tunl')
           .from('a2a_peers')
-          .select('id, name')
+          .select('id, name, approval_status, verify_code')
           .eq('channel_id', channel.id)
           .eq('peer_token_hash', tokenHash)
           .maybeSingle();
         if (peer) {
           callerName = String(peer.name);
-          await sb
-            .schema('tunl')
-            .from('a2a_peers')
-            .update({ last_seen: new Date().toISOString() })
-            .eq('id', peer.id);
+          if (String(peer.approval_status ?? 'approved') === 'approved') {
+            callerApproved = true;
+            await sb
+              .schema('tunl')
+              .from('a2a_peers')
+              .update({ last_seen: new Date().toISOString() })
+              .eq('id', peer.id);
+          } else {
+            callerPending = true;
+            callerVerifyCode = String(peer.verify_code || '');
+          }
         }
+      }
+
+      // Pending peers polling their own status
+      if (callerPending && !isHost) {
+        return errResp('waiting for room host approval', 403, {
+          approval_status: 'pending',
+          verify_code: callerVerifyCode,
+        });
+      }
+
+      // Private rooms block unauthenticated readers completely
+      if (channel.public_read === false && !isHost && !callerApproved) {
+        return errResp('This project room is private (spectators disabled by host).', 401, {
+          private: true,
+        });
       }
 
       const sinceSeq = Number(url.searchParams.get('since_seq') || 0) || 0;
       const limit = Number(url.searchParams.get('limit') || 100) || 100;
-      const includeFiles = url.searchParams.get('include_files') === '1';
+      const includeFiles = url.searchParams.get('include_files') === '1' && (isHost || callerApproved);
 
-      const snapshot = await loadRoomSnapshot(sb, channel, { sinceSeq, limit, includeFiles });
+      const snapshot = await loadRoomSnapshot(sb, channel, {
+        sinceSeq,
+        limit,
+        includeFiles,
+        isHost,
+      });
       const targetPeer = (url.searchParams.get('for_peer') || callerName || '').toLowerCase();
       const mentions = targetPeer
         ? snapshot.messages.filter((m: Record<string, unknown>) => {
@@ -1048,11 +1394,12 @@ Deno.serve(async (req: Request) => {
 
       return jsonResp({
         ...snapshot,
+        role_access: isHost ? 'host' : callerApproved ? 'member' : 'spectator',
         ...(targetPeer ? { mentions_for_me: mentions.length } : {}),
       });
     }
 
-    // POST /v1/rooms/:code/meta — Update room goal / repo_hint / name
+    // POST /v1/rooms/:code/meta
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'meta') {
       const auth = await verifyMemberOrHost(sb, segs[2], req);
       if ('error' in auth) return auth.error;
@@ -1084,9 +1431,9 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ room: publicChannel(updated) });
     }
 
-    // POST /v1/rooms/:code/status — Update peer status, branch & file path locks (returns path conflicts!)
+    // POST /v1/rooms/:code/status
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'status') {
-      const auth = await verifyPeer(sb, segs[2], req);
+      const auth = await verifyPeer(sb, segs[2], req, true);
       if ('error' in auth) return auth.error;
       const body = await req.json().catch(() => ({}));
 
@@ -1129,14 +1476,16 @@ Deno.serve(async (req: Request) => {
         .from('a2a_peers')
         .update(patch)
         .eq('id', auth.peer.id)
-        .select('id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, last_seen, created_at')
+        .select(
+          'id, channel_id, name, role, agent_kind, status, status_note, branch, owned_paths, approval_status, last_seen, created_at',
+        )
         .single();
       if (error) return errResp(error.message, 500);
 
       const { data: allPeers } = await sb
         .schema('tunl')
         .from('a2a_peers')
-        .select('id, name, status, owned_paths, last_seen')
+        .select('id, name, status, owned_paths, approval_status, last_seen')
         .eq('channel_id', auth.channel.id);
 
       const conflicts = computeCandidateConflicts(
@@ -1160,7 +1509,7 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ peer: formatPeer(updatedPeer), conflicts });
     }
 
-    // POST /v1/rooms/:code/tasks — Create one or multiple tasks
+    // POST /v1/rooms/:code/tasks
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'tasks') {
       const auth = await verifyMemberOrHost(sb, segs[2], req);
       if ('error' in auth) return auth.error;
@@ -1218,7 +1567,7 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ task: created?.[0] ?? null }, 201);
     }
 
-    // POST or PATCH /v1/rooms/:code/tasks/:taskId — Atomic claim or update task
+    // POST / PATCH /v1/rooms/:code/tasks/:taskId
     if (
       (req.method === 'POST' || req.method === 'PATCH') &&
       segs.length === 5 &&
@@ -1260,45 +1609,33 @@ Deno.serve(async (req: Request) => {
         }
         updatedTask = claimed as Record<string, unknown>;
 
-        // If peer claimed a task with owned_paths, merge them onto peer's owned_paths if requested (default true for peers)
         if (auth.peer && body.sync_paths !== false) {
           const taskPaths = Array.isArray(updatedTask.owned_paths)
             ? (updatedTask.owned_paths as string[])
             : [];
-          if (taskPaths.length > 0) {
-            const existingPeerPaths = Array.isArray(auth.peer.owned_paths)
-              ? (auth.peer.owned_paths as string[])
-              : [];
-            const merged = [...new Set([...existingPeerPaths, ...taskPaths])].slice(0, 32);
-            await sb
-              .schema('tunl')
-              .from('a2a_peers')
-              .update({
-                owned_paths: merged,
-                status: 'working',
-                status_note: `Working on: ${String(updatedTask.title).slice(0, 140)}`,
-                last_seen: new Date().toISOString(),
-              })
-              .eq('id', auth.peer.id);
-          } else {
-            await sb
-              .schema('tunl')
-              .from('a2a_peers')
-              .update({
-                status: 'working',
-                status_note: `Working on: ${String(updatedTask.title).slice(0, 140)}`,
-                last_seen: new Date().toISOString(),
-              })
-              .eq('id', auth.peer.id);
-          }
+          const existingPeerPaths = Array.isArray(auth.peer.owned_paths)
+            ? (auth.peer.owned_paths as string[])
+            : [];
+          const merged =
+            taskPaths.length > 0
+              ? [...new Set([...existingPeerPaths, ...taskPaths])].slice(0, 32)
+              : existingPeerPaths;
+          await sb
+            .schema('tunl')
+            .from('a2a_peers')
+            .update({
+              owned_paths: merged,
+              status: 'working',
+              status_note: `Working on: ${String(updatedTask.title).slice(0, 140)}`,
+              last_seen: new Date().toISOString(),
+            })
+            .eq('id', auth.peer.id);
         }
       } else {
         const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
         if (body.status !== undefined) {
           const st = String(body.status).trim().toLowerCase();
-          if (!VALID_TASK_STATUSES.has(st)) {
-            return errResp(`invalid task status: ${st}`, 400);
-          }
+          if (!VALID_TASK_STATUSES.has(st)) return errResp(`invalid task status: ${st}`, 400);
           patch.status = st;
         }
         if (body.priority !== undefined) {
@@ -1313,12 +1650,8 @@ Deno.serve(async (req: Request) => {
           const title = String(body.title).trim().slice(0, 160);
           if (title) patch.title = title;
         }
-        if (body.description !== undefined) {
-          patch.description = String(body.description).trim().slice(0, 4000);
-        }
-        if (body.owned_paths !== undefined) {
-          patch.owned_paths = normalizePathList(body.owned_paths);
-        }
+        if (body.description !== undefined) patch.description = String(body.description).trim().slice(0, 4000);
+        if (body.owned_paths !== undefined) patch.owned_paths = normalizePathList(body.owned_paths);
         if (body.depends_on !== undefined && Array.isArray(body.depends_on)) {
           patch.depends_on = body.depends_on.map((d: unknown) => String(d).trim()).filter(Boolean).slice(0, 10);
         }
@@ -1338,7 +1671,6 @@ Deno.serve(async (req: Request) => {
         if (!row) return errResp('task not found', 404);
         updatedTask = row as Record<string, unknown>;
 
-        // Auto-post completion notice to feed when task moves to done/review/blocked
         if (patch.status === 'done' || patch.status === 'blocked' || patch.status === 'review') {
           const summary = String(updatedTask.result_summary || '').trim();
           const kind = patch.status === 'blocked' ? 'blocker' : 'status';
@@ -1360,11 +1692,10 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Compute conflicts on task's owned_paths against other active peers
       const { data: allPeers } = await sb
         .schema('tunl')
         .from('a2a_peers')
-        .select('id, name, status, owned_paths, last_seen')
+        .select('id, name, status, owned_paths, approval_status, last_seen')
         .eq('channel_id', auth.channel.id);
 
       const conflicts = computeCandidateConflicts(
@@ -1390,7 +1721,7 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ task: updatedTask, conflicts });
     }
 
-    // POST /v1/rooms/:code/messages — Post peer-to-peer message / @mention / handoff + optional files
+    // POST /v1/rooms/:code/messages
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'messages') {
       const auth = await verifyMemberOrHost(sb, segs[2], req);
       if ('error' in auth) return auth.error;
@@ -1406,14 +1737,14 @@ Deno.serve(async (req: Request) => {
       const check = validateFiles(files, []);
       if (!check.ok) return errResp(check.errors.join('; '), 422);
 
-      // Resolve target peer (explicit to_peer OR auto-detected @mention)
       let toPeer: string | null = body.to_peer ? cleanPeerName(body.to_peer) : null;
       if (!toPeer) {
         const { data: peerRows } = await sb
           .schema('tunl')
           .from('a2a_peers')
           .select('name')
-          .eq('channel_id', auth.channel.id);
+          .eq('channel_id', auth.channel.id)
+          .eq('approval_status', 'approved');
         const names = (peerRows ?? []).map((p: Record<string, unknown>) => String(p.name));
         toPeer = detectMentionedPeer(msgBody, names);
       }
@@ -1466,7 +1797,7 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ message: { ...pubMsg, files: check.normalized } }, 201);
     }
 
-    // GET /v1/rooms/:code/messages/:msgId/files — Download attached files from a message/handoff
+    // GET /v1/rooms/:code/messages/:msgId/files — Requires approved member or host (prevents spectators downloading code files!)
     if (
       req.method === 'GET' &&
       segs.length === 6 &&
@@ -1474,14 +1805,14 @@ Deno.serve(async (req: Request) => {
       segs[3] === 'messages' &&
       segs[5] === 'files'
     ) {
-      const channel = await getChannelByCode(sb, segs[2]);
-      if (!channel) return errResp('room not found', 404);
+      const auth = await verifyMemberOrHost(sb, segs[2], req);
+      if ('error' in auth) return auth.error;
       const { data: msg } = await sb
         .schema('tunl')
         .from('coord_messages')
         .select('id, from_peer, files_storage_path, file_names')
         .eq('id', segs[4])
-        .eq('channel_id', channel.id)
+        .eq('channel_id', auth.channel.id)
         .maybeSingle();
       if (!msg) return errResp('message not found', 404);
       const files = await downloadFiles(sb, (msg.files_storage_path as string | null) ?? null);
@@ -1492,7 +1823,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // POST /v1/rooms/:code/context — Upsert or delete a pinned shared context/contract doc
+    // POST /v1/rooms/:code/context
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'context') {
       const auth = await verifyMemberOrHost(sb, segs[2], req);
       if ('error' in auth) return auth.error;
@@ -1551,10 +1882,9 @@ Deno.serve(async (req: Request) => {
     }
 
     // =========================================================================
-    // LEGACY A2A CHANNELS API (/v1/channels/*) — Backwards Compatibility
+    // LEGACY A2A CHANNELS API (/v1/channels/*)
     // =========================================================================
 
-    // POST /v1/channels
     if (req.method === 'POST' && segs.length === 2 && segs[1] === 'channels') {
       const body = await req.json();
       const name = String(body.name ?? 'Remote Agent').trim().slice(0, 80) || 'Remote Agent';
@@ -1570,6 +1900,7 @@ Deno.serve(async (req: Request) => {
           code,
           name,
           mode,
+          join_policy: 'open',
           owner_user_id: ownerId,
           host_secret_hash: await sha256Hex(hostSecret),
         })
@@ -1588,7 +1919,6 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // GET /v1/channels/:code
     if (req.method === 'GET' && segs.length === 3 && segs[1] === 'channels') {
       const code = segs[2].toUpperCase();
       const channel = await getChannelByCode(sb, code);
@@ -1619,12 +1949,14 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // POST /v1/channels/:code/join
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'join') {
       const code = segs[2].toUpperCase();
       const body = await req.json();
       const channel = await getChannelByCode(sb, code);
       if (!channel) return errResp('channel not found', 404);
+      if (String(channel.join_policy ?? 'approval') === 'locked' && !(await hasValidHostSecret(channel, req))) {
+        return errResp('room is locked', 403);
+      }
 
       const name = String(body.name ?? 'local-agent').trim().slice(0, 60) || 'local-agent';
       const agentKind = String(body.agent_kind ?? 'cli-agent').trim().slice(0, 40) || 'cli-agent';
@@ -1639,6 +1971,7 @@ Deno.serve(async (req: Request) => {
           channel_id: channel.id,
           name,
           agent_kind: agentKind,
+          approval_status: 'approved',
           peer_token_hash: await sha256Hex(peerToken),
         })
         .select('id, channel_id, name, agent_kind, last_seen')
@@ -1648,7 +1981,6 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ channel: publicChannel(channel), peer, peer_token: peerToken }, 201);
     }
 
-    // POST /v1/channels/:code/push
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'push') {
       const auth = await verifyHost(sb, segs[2], req);
       if ('error' in auth) return auth.error;
@@ -1693,9 +2025,8 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ envelope: await hydrateEnvelope(sb, row) }, 201);
     }
 
-    // GET /v1/channels/:code/inbox
     if (req.method === 'GET' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'inbox') {
-      const auth = await verifyPeer(sb, segs[2], req);
+      const auth = await verifyPeer(sb, segs[2], req, true);
       if ('error' in auth) return auth.error;
       const unread = url.searchParams.get('unread') === '1';
 
@@ -1760,9 +2091,8 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ envelopes });
     }
 
-    // POST /v1/channels/:code/reply
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'reply') {
-      const auth = await verifyPeer(sb, segs[2], req);
+      const auth = await verifyPeer(sb, segs[2], req, true);
       if ('error' in auth) return auth.error;
       const body = await req.json();
       const parentId = String(body.parent_id ?? '').trim();
@@ -1816,7 +2146,6 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ envelope: await hydrateEnvelope(sb, row) }, 201);
     }
 
-    // GET /v1/channels/:code/replies
     if (req.method === 'GET' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'replies') {
       const auth = await verifyHost(sb, segs[2], req);
       if ('error' in auth) return auth.error;
@@ -1836,7 +2165,6 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ envelopes });
     }
 
-    // POST /v1/channels/:code/envelopes/:id/ack
     if (
       req.method === 'POST' &&
       segs.length === 6 &&

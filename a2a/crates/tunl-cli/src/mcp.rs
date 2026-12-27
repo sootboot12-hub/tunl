@@ -3,8 +3,8 @@ use crate::format::format_briefing;
 use crate::realtime::run_wait;
 use crate::state::{
     build_invite_prompt, detect_git_branch, detect_project_name, list_sessions, load_room,
-    public_web_url, resolve_session, sanitize_name, save_room, save_session, state_dir,
-    AgentSession, RoomState,
+    public_web_url, resolve_host_credentials, resolve_optional_host_secret, resolve_session,
+    sanitize_name, save_room, save_session, state_dir, AgentSession, RoomState,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -261,6 +261,37 @@ fn mcp_tools() -> Value {
                     "agent": { "type": "string" }
                 }
             }
+        },
+        {
+            "name": "tunl_room_security",
+            "description": "Host-only stream-safe controls: lock/unlock room against external joins, toggle private mode (hide from spectators), or rotate join key.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "locked": { "type": "boolean" },
+                    "join_policy": { "type": "string", "enum": ["approval", "locked", "open"] },
+                    "public_read": { "type": "boolean" },
+                    "rotate_join_key": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "tunl_approve_peer",
+            "description": "Host-only: approve a pending peer join request by name, ID, or 4-char verify code.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["target"],
+                "properties": { "target": { "type": "string" } }
+            }
+        },
+        {
+            "name": "tunl_kick_peer",
+            "description": "Host-only: revoke and kick a peer (or deny a pending knock) by name, ID, or verify code.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["target"],
+                "properties": { "target": { "type": "string" } }
+            }
         }
     ])
 }
@@ -298,6 +329,12 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                 name: project,
                 goal: args.get("goal").and_then(Value::as_str).unwrap_or("").into(),
                 repo_hint: args.get("repo").and_then(Value::as_str).unwrap_or("").into(),
+                join_policy: args
+                    .get("locked")
+                    .and_then(Value::as_bool)
+                    .map(|l| if l { "locked".into() } else { "approval".into() })
+                    .or_else(|| args.get("join_policy").and_then(Value::as_str).map(String::from)),
+                public_read: args.get("public_read").and_then(Value::as_bool),
                 agent_name: Some(agent_name),
                 role: Some(role.clone()),
                 agent_kind: Some("rust-mcp".into()),
@@ -317,6 +354,7 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                             join_url: r.join_url.clone(),
                             api_url: cfg.api_url.clone(),
                             host_secret: Some(r.host_secret.clone()),
+                            join_key: r.join_key.clone(),
                         },
                     );
                     if let (Some(peer), Some(tok)) = (&r.peer, &r.peer_token) {
@@ -379,6 +417,19 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                 .find(|s| s.code == code_up && sanitize_name(&s.peer_name) == sanitize_name(&agent_name))
                 .map(|s| s.peer_token);
 
+            let host_sec = resolve_optional_host_secret(&cfg.work_dir, &code_up);
+            let join_key = args
+                .get("join_key")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .or_else(|| std::env::var("TUNL_JOIN_KEY").ok())
+                .or_else(|| {
+                    existing_room
+                        .as_ref()
+                        .filter(|er| er.code == code_up)
+                        .and_then(|er| er.join_key.clone())
+                });
+
             let client = TunlClient::new(&api_url);
             match client.join_room(
                 &code_up,
@@ -392,6 +443,8 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                     status_note: String::new(),
                 },
                 existing_tok.as_deref(),
+                host_sec.as_deref(),
+                join_key.as_deref(),
             ) {
                 Ok(r) => {
                     let _ = save_room(
@@ -402,10 +455,15 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                             join_url: format!("{}/?room={}", public_web_url(), r.room.code),
                             api_url: api_url.clone(),
                             host_secret: existing_room
+                                .as_ref()
                                 .filter(|er| er.code == r.room.code)
-                                .and_then(|er| er.host_secret),
+                                .and_then(|er| er.host_secret.clone()),
+                            join_key: existing_room
+                                .filter(|er| er.code == r.room.code)
+                                .and_then(|er| er.join_key),
                         },
                     );
+                    let latest = r.state.as_ref().map(|s| s.latest_seq).unwrap_or(0);
                     let _ = save_session(
                         &cfg.work_dir,
                         &AgentSession {
@@ -420,10 +478,19 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                             },
                             agent_kind: r.peer.agent_kind.clone(),
                             peer_token: r.peer_token,
-                            last_seq: r.state.latest_seq,
+                            last_seq: latest,
                         },
                     );
-                    ok(format_briefing(&r.state, &r.peer.name, false))
+                    if r.approval_status == "pending" {
+                        ok(format!(
+                            "Join request pending host approval for '{}' (verify code: {}). Ask the host to approve in War Room or run `tunl approve {}`.",
+                            r.peer.name, r.verify_code, r.verify_code
+                        ))
+                    } else if let Some(snap) = r.state {
+                        ok(format_briefing(&snap, &r.peer.name, false))
+                    } else {
+                        ok(format!("Joined room {} as '{}'.", r.room.code, r.peer.name))
+                    }
                 }
                 Err(e) => err(e),
             }
@@ -434,12 +501,14 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                 Ok(s) => s,
                 Err(e) => return err(e),
             };
+            let host_sec = resolve_optional_host_secret(&cfg.work_dir, &session.code);
             let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
             let since = if all { 0 } else { session.last_seq };
             let client = TunlClient::new(&session.api_url);
             match client.sync_room(
                 &session.code,
                 Some(&session.peer_token),
+                host_sec.as_deref(),
                 since,
                 false,
                 Some(&session.peer_name),
@@ -680,6 +749,67 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                         ok(format!("No updates received within timeout ({}).", out.trigger))
                     }
                 }
+                Err(e) => err(e),
+            }
+        }
+
+        "tunl_room_security" => {
+            let (mut room, host_sec) = match resolve_host_credentials(&cfg.work_dir) {
+                Ok(v) => v,
+                Err(e) => return err(e),
+            };
+            let client = TunlClient::new(&room.api_url);
+            match client.update_security(
+                &room.code,
+                &host_sec,
+                &SecurityUpdateRequest {
+                    join_policy: args.get("join_policy").and_then(Value::as_str).map(String::from),
+                    locked: args.get("locked").and_then(Value::as_bool),
+                    public_read: args.get("public_read").and_then(Value::as_bool),
+                    rotate_join_key: args.get("rotate_join_key").and_then(Value::as_bool),
+                },
+            ) {
+                Ok(r) => {
+                    if let Some(ref jk) = r.join_key {
+                        room.join_key = Some(jk.clone());
+                        let _ = save_room(&cfg.work_dir, &room);
+                    }
+                    ok(serde_json::to_string_pretty(&json!({
+                        "room": r.room,
+                        "key_rotated": r.join_key.is_some()
+                    }))
+                    .unwrap_or_default())
+                }
+                Err(e) => err(e),
+            }
+        }
+
+        "tunl_approve_peer" => {
+            let (room, host_sec) = match resolve_host_credentials(&cfg.work_dir) {
+                Ok(v) => v,
+                Err(e) => return err(e),
+            };
+            let Some(target) = args.get("target").and_then(Value::as_str) else {
+                return err("target is required".into());
+            };
+            let client = TunlClient::new(&room.api_url);
+            match client.approve_peer(&room.code, target, &host_sec) {
+                Ok(r) => ok(serde_json::to_string_pretty(&r).unwrap_or_default()),
+                Err(e) => err(e),
+            }
+        }
+
+        "tunl_kick_peer" => {
+            let (room, host_sec) = match resolve_host_credentials(&cfg.work_dir) {
+                Ok(v) => v,
+                Err(e) => return err(e),
+            };
+            let Some(target) = args.get("target").and_then(Value::as_str) else {
+                return err("target is required".into());
+            };
+            let client = TunlClient::new(&room.api_url);
+            match client.kick_peer(&room.code, target, &host_sec) {
+                Ok(r) => ok(serde_json::to_string_pretty(&r).unwrap_or_default()),
                 Err(e) => err(e),
             }
         }

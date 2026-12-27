@@ -147,7 +147,7 @@ pub fn paths_overlap(a_raw: &str, b_raw: &str) -> bool {
 }
 
 fn is_active_lock_peer(peer: &RoomPeer, now: DateTime<Utc>) -> bool {
-    if peer.status == "done" || peer.status == "offline" {
+    if peer.approval_status != "approved" || peer.status == "done" || peer.status == "offline" {
         return false;
     }
     now.signed_duration_since(peer.last_seen) <= Duration::hours(2) && !peer.owned_paths.is_empty()

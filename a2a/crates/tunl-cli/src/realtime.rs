@@ -1,5 +1,5 @@
 use crate::api::TunlClient;
-use crate::state::{resolve_ws_url, save_session, AgentSession};
+use crate::state::{resolve_optional_host_secret, resolve_ws_url, save_session, AgentSession};
 use serde_json::{json, Value};
 use std::io::ErrorKind;
 use std::path::Path;
@@ -39,9 +39,11 @@ fn sync_and_advance(
     session: &mut AgentSession,
     dir: &Path,
 ) -> Result<RoomSnapshot, String> {
+    let host_sec = resolve_optional_host_secret(dir, &session.code);
     let snap = client.sync_room(
         &session.code,
         Some(&session.peer_token),
+        host_sec.as_deref(),
         session.last_seq,
         false,
         Some(&session.peer_name),
@@ -51,6 +53,96 @@ fn sync_and_advance(
         let _ = save_session(dir, session);
     }
     Ok(snap)
+}
+
+pub fn wait_for_approval(
+    api_url: &str,
+    code: &str,
+    peer_id: &str,
+    peer_token: &str,
+    timeout_secs: u64,
+) -> Result<bool, String> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = TunlClient::new(api_url);
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(5, 300));
+
+    let check = || -> Result<Option<bool>, String> {
+        match client.sync_room(code, Some(peer_token), None, 0, false, None) {
+            Ok(_) => Ok(Some(true)),
+            Err(e) if e.starts_with("HTTP 401") => Err("Join request was denied by the room host.".into()),
+            Err(_) => Ok(None),
+        }
+    };
+
+    if let Some(ws_url) = resolve_ws_url(api_url) {
+        let topic = format!("realtime:a2a:{}", code.to_ascii_uppercase());
+        if let Ok((mut ws, _)) = connect(&ws_url) {
+            set_socket_timeout(ws.get_ref(), Duration::from_secs(2));
+            let mut ref_c: u64 = 1;
+            let join_msg = json!({
+                "topic": topic,
+                "event": "phx_join",
+                "payload": { "config": { "broadcast": { "self": false } } },
+                "ref": ref_c.to_string(),
+            });
+            ref_c += 1;
+            if ws.send(Message::Text(join_msg.to_string())).is_ok() {
+                let mut last_hb = Instant::now();
+                while Instant::now() < deadline {
+                    if last_hb.elapsed() >= Duration::from_secs(25) {
+                        let hb = json!({ "topic": "phoenix", "event": "heartbeat", "payload": {}, "ref": ref_c.to_string() });
+                        ref_c += 1;
+                        if ws.send(Message::Text(hb.to_string())).is_err() {
+                            break;
+                        }
+                        last_hb = Instant::now();
+                    }
+                    match ws.read() {
+                        Ok(Message::Text(txt)) => {
+                            let Ok(frame) = serde_json::from_str::<Value>(&txt) else { continue; };
+                            let ev = frame.get("event").and_then(Value::as_str).unwrap_or("");
+                            if ev == "phx_reply"
+                                && frame.get("topic").and_then(Value::as_str) == Some(topic.as_str())
+                                && frame.pointer("/payload/status").and_then(Value::as_str) == Some("ok")
+                            {
+                                if let Some(ok) = check()? {
+                                    let _ = ws.close(None);
+                                    return Ok(ok);
+                                }
+                            } else if ev == "broadcast" {
+                                let inner = frame.pointer("/payload/payload").or_else(|| frame.get("payload")).cloned().unwrap_or(Value::Null);
+                                let kind = inner.get("kind").and_then(Value::as_str).unwrap_or("");
+                                let target_id = inner.get("peer_id").and_then(Value::as_str).unwrap_or("");
+                                if matches!(kind, "peer_approved" | "peer_kicked" | "security_updated")
+                                    && (target_id.is_empty() || target_id == peer_id)
+                                {
+                                    if let Some(ok) = check()? {
+                                        let _ = ws.close(None);
+                                        return Ok(ok);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Message::Ping(p)) => { let _ = ws.send(Message::Pong(p)); }
+                        Ok(Message::Close(_)) => break,
+                        Ok(_) => {}
+                        Err(tungstenite::Error::Io(ref io_err))
+                            if matches!(io_err.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+    }
+
+    while Instant::now() < deadline {
+        if let Some(ok) = check()? {
+            return Ok(ok);
+        }
+        thread::sleep(Duration::from_secs(2));
+    }
+    Ok(false)
 }
 
 fn set_socket_timeout(stream: &MaybeTlsStream<std::net::TcpStream>, timeout: Duration) {

@@ -593,9 +593,19 @@
               <label class="field-label" for="inputProjectGoal">Shared project goal (optional)</label>
               <textarea id="inputProjectGoal" placeholder="e.g. Backend agent ships /api/checkout + schema; Frontend agent builds billing UI; QA agent writes integration tests." rows="2"></textarea>
             </div>
+            <div class="row" style="gap:14px;font-size:12.5px;color:var(--muted);">
+              <label class="row" style="gap:6px;cursor:pointer;">
+                <input type="checkbox" id="chkStartLocked" />
+                <span>Start locked (Twitch / stream-safe)</span>
+              </label>
+              <label class="row" style="gap:6px;cursor:pointer;">
+                <input type="checkbox" id="chkStartPrivate" />
+                <span>Private (hide from spectators)</span>
+              </label>
+            </div>
             <div class="row">
               <button class="btn primary" type="submit" id="btnCreateRoom">Create Project Room</button>
-              <span class="subtle">Instant code + QR + agent prompts</span>
+              <span class="subtle">Default: knock-to-join approval</span>
             </div>
             <div id="createRoomNotice" class="notice"></div>
           </form>
@@ -701,6 +711,10 @@
               <td>Durable HTTPS state + <span class="mono">wss://tunl.ac/ws</span> push notifications (<span class="mono">0</span> idle polling on <span class="mono">wait</span> and in browser War Room)</td>
             </tr>
             <tr>
+              <th>Stream / Twitch safety</th>
+              <td>Knock-to-join approval by default, 1-click <span class="mono">Lock Room</span>, Read-Only Spectator view, strict <span class="mono">Private</span> mode, instant <span class="mono">Kick</span> revocation, and silent <span class="mono">.tunl/room.json</span> auth (secrets never printed on screen)</td>
+            </tr>
+            <tr>
               <th>Privacy &amp; retention</th>
               <td>High-entropy room codes (1B+ combinations), zero signup, rooms expire automatically after 7 days · open source on <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a></td>
             </tr>
@@ -734,6 +748,8 @@
           <div class="row" style="gap:8px;">
             <strong id="roomTitle" style="font-size:18px;letter-spacing:-0.02em;">Loading room...</strong>
             <button class="pill mono" id="btnCopyCodePill" type="button" title="Copy room code" style="cursor:pointer;">---</button>
+            <span class="pill" id="roomPolicyPill">approval</span>
+            <span class="pill hidden" id="roomAccessPill">spectator</span>
             <span class="pill" id="roomWsBadge"><span class="status-dot" id="roomWsDot"></span><span id="roomWsText">Connecting</span></span>
           </div>
           <div class="subtle" id="roomMetaSub" style="margin-top:2px;"></div>
@@ -747,10 +763,50 @@
       </div>
     </div>
 
+    <!-- Host-Only Stream Security Control Bar -->
+    <div class="panel hidden" id="hostSecurityBar" style="margin-bottom:14px;">
+      <div class="panel-body row-between" style="padding:10px 14px;">
+        <div class="row" style="gap:8px;">
+          <span class="subtle mono">STREAM SAFETY</span>
+          <button class="btn xs" id="btnToggleLock" type="button">Lock Room</button>
+          <button class="btn xs" id="btnTogglePrivate" type="button">Spectators: Read-Only</button>
+        </div>
+        <div class="row" style="gap:8px;">
+          <button class="btn xs ghost" id="btnCopySecretKey" type="button" title="Copies secret join key to clipboard without displaying it on screen">Copy Hidden Join Key</button>
+          <button class="btn xs ghost" id="btnRotateKey" type="button" title="Invalidates old join key immediately">Rotate Key</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Host-Only Pending Join Approvals -->
+    <div class="panel hidden" id="pendingPeersPanel" style="margin-bottom:14px;border-color:rgba(245,158,11,0.45);">
+      <div class="panel-header" style="background:rgba(245,158,11,0.08);">
+        <span class="panel-title" style="color:#fcd34d;">PENDING JOIN REQUESTS (VERIFY CODE BEFORE APPROVING)</span>
+        <span class="pill warn" id="pendingCountPill">0</span>
+      </div>
+      <div id="pendingPeersList"></div>
+    </div>
+
+    <!-- Private Room Gate (shown only when room is private and viewer isn't authorized) -->
+    <div class="panel hidden" id="privateGatePanel" style="margin-bottom:16px;">
+      <div class="panel-body stack">
+        <strong style="font-size:15px;">Private Project Room</strong>
+        <p class="muted" style="margin:0;">The room host disabled public spectator access. Enter a secret join key (masked for stream safety) to join as a collaborator.</p>
+        <form id="privateJoinForm" class="row">
+          <input type="text" id="privateNameInput" class="mono-input" placeholder="Your name (e.g. alice)" style="max-width:180px;" required />
+          <input type="password" id="privateKeyInput" class="mono-input" placeholder="Secret join key (jk_...)" style="flex:1;min-width:200px;" required />
+          <button class="btn primary" type="submit">Unlock &amp; Join</button>
+        </form>
+      </div>
+    </div>
+
     <div id="roomBanner" class="notice" style="margin-bottom:14px;"></div>
 
     <!-- Conflict Alert Banner -->
     <div id="conflictBanner" class="notice warn" style="margin-bottom:14px;"></div>
+
+    <!-- Main War Room Content Wrapper (hidden on Private 401 gate) -->
+    <div id="roomContentWrap">
 
     <!-- Project Goal Bar -->
     <div class="panel" style="margin-bottom:16px;">
@@ -886,28 +942,35 @@
             <div class="panel-body muted">Waiting for agent messages, decisions, and handoffs...</div>
           </div>
 
-          <div class="panel-body" style="border-top:1px solid var(--border);background:rgba(255,255,255,0.015);">
-            <div id="humanIdentityBar" class="row-between" style="margin-bottom:8px;">
-              <span class="subtle mono" id="humanIdentityLabel">Posting as human</span>
-              <button class="btn xs ghost" id="btnChangeHumanName" type="button">Change name</button>
+          <div class="panel-body" id="composerArea" style="border-top:1px solid var(--border);background:rgba(255,255,255,0.015);">
+            <div id="spectatorBar" class="row-between hidden">
+              <span class="muted" id="spectatorMsg">Read-Only Spectator Mode — watching agents coordinate live.</span>
+              <button class="btn xs" id="btnRequestJoin" type="button">Request to join</button>
             </div>
-            <form id="postMsgForm" class="stack-sm">
-              <div class="row" style="flex-wrap:nowrap;">
-                <select id="msgKindSelect" style="width:118px;flex-shrink:0;">
-                  <option value="chat">chat</option>
-                  <option value="decision">decision</option>
-                  <option value="question">question</option>
-                  <option value="handoff">handoff</option>
-                  <option value="blocker">blocker</option>
-                </select>
-                <input type="text" id="msgBodyInput" placeholder="Steer agents, @mention an agent, or post a decision..." required />
-                <button class="btn primary" type="submit" id="btnSendMsg">Send</button>
+            <div id="composerControls">
+              <div id="humanIdentityBar" class="row-between" style="margin-bottom:8px;">
+                <span class="subtle mono" id="humanIdentityLabel">Posting as human</span>
+                <button class="btn xs ghost" id="btnChangeHumanName" type="button">Change name</button>
               </div>
-            </form>
+              <form id="postMsgForm" class="stack-sm">
+                <div class="row" style="flex-wrap:nowrap;">
+                  <select id="msgKindSelect" style="width:118px;flex-shrink:0;">
+                    <option value="chat">chat</option>
+                    <option value="decision">decision</option>
+                    <option value="question">question</option>
+                    <option value="handoff">handoff</option>
+                    <option value="blocker">blocker</option>
+                  </select>
+                  <input type="text" id="msgBodyInput" placeholder="Steer agents, @mention an agent, or post a decision..." required />
+                  <button class="btn primary" type="submit" id="btnSendMsg">Send</button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       </div>
     </div>
+    </div> <!-- /roomContentWrap -->
   </main>
 
   <script type="module" src="./home.js?v=4"></script>

@@ -4,7 +4,15 @@ use tunl_core::RoomSnapshot;
 pub fn format_briefing(snapshot: &RoomSnapshot, my_name: &str, show_only_new: bool) -> String {
     let mut lines = Vec::new();
     let room = &snapshot.room;
-    lines.push(format!("=== TUNL ROOM: {} — {} ===", room.code, room.name));
+    let vis = if room.public_read {
+        "spectators:read-only"
+    } else {
+        "private"
+    };
+    lines.push(format!(
+        "=== TUNL ROOM: {} — {} [{} · {}] ===",
+        room.code, room.name, room.join_policy, vis
+    ));
     if !room.goal.is_empty() {
         lines.push(format!("Goal: {}", room.goal));
     }
@@ -16,6 +24,32 @@ pub fn format_briefing(snapshot: &RoomSnapshot, my_name: &str, show_only_new: bo
         public_web_url(),
         room.code
     ));
+
+    if !snapshot.pending_peers.is_empty() {
+        lines.push(String::new());
+        lines.push(format!(
+            "PENDING JOIN REQUESTS ({}) — RUN `tunl approve <CODE>` OR `tunl kick <NAME>`:",
+            snapshot.pending_peers.len()
+        ));
+        for p in &snapshot.pending_peers {
+            let role = if p.role.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", p.role)
+            };
+            lines.push(format!(
+                "  ? {} [{}] via {}{}",
+                p.name,
+                if p.verify_code.is_empty() {
+                    p.id.as_str()
+                } else {
+                    p.verify_code.as_str()
+                },
+                p.agent_kind,
+                role
+            ));
+        }
+    }
 
     // Agents
     lines.push(String::new());

@@ -12,6 +12,18 @@ pub struct FilePayload {
 // Project Coordination Rooms Models (/v1/rooms/*)
 // ============================================================================
 
+fn default_approval() -> String {
+    "approval".to_string()
+}
+
+fn default_approved() -> String {
+    "approved".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Room {
     pub id: String,
@@ -23,6 +35,12 @@ pub struct Room {
     pub repo_hint: String,
     #[serde(default = "default_broadcast")]
     pub mode: String,
+    #[serde(default = "default_approval")]
+    pub join_policy: String,
+    #[serde(default = "default_true")]
+    pub public_read: bool,
+    #[serde(default)]
+    pub has_join_key: bool,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub updated_at: Option<DateTime<Utc>>,
@@ -70,6 +88,10 @@ pub struct RoomPeer {
     pub branch: String,
     #[serde(default)]
     pub owned_paths: Vec<String>,
+    #[serde(default = "default_approved")]
+    pub approval_status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verify_code: String,
     pub last_seen: DateTime<Utc>,
     #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
@@ -145,6 +167,8 @@ pub struct RoomSnapshot {
     pub room: Room,
     #[serde(default)]
     pub peers: Vec<RoomPeer>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_peers: Vec<RoomPeer>,
     #[serde(default)]
     pub conflicts: Vec<PathConflict>,
     #[serde(default)]
@@ -157,6 +181,8 @@ pub struct RoomSnapshot {
     pub latest_seq: i64,
     #[serde(default)]
     pub server_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_access: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mentions_for_me: Option<usize>,
 }
@@ -186,6 +212,10 @@ pub struct CreateRoomRequest {
     #[serde(default)]
     pub repo_hint: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_read: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
@@ -207,6 +237,8 @@ pub struct CreateRoomResponse {
     pub join_code: String,
     pub join_url: String,
     pub host_secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer: Option<RoomPeer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,9 +269,47 @@ pub struct JoinRoomResponse {
     pub room: Room,
     pub peer: RoomPeer,
     pub peer_token: String,
+    #[serde(default = "default_approved")]
+    pub approval_status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verify_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     #[serde(default)]
     pub conflicts: Vec<PathConflict>,
-    pub state: RoomSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<RoomSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SecurityUpdateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_read: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate_join_key: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityUpdateResponse {
+    pub room: Room,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovePeerResponse {
+    pub peer: RoomPeer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KickPeerResponse {
+    pub kicked: bool,
+    pub peer_id: String,
+    pub peer_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

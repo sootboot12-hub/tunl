@@ -11,11 +11,12 @@ use clap::{Parser, Subcommand};
 use format::format_briefing;
 use mcp::{read_local_files, run_mcp_stdio, write_files_safely, McpConfig};
 use qr::render_terminal_qr;
-use realtime::run_wait;
+use realtime::{run_wait, wait_for_approval};
 use state::{
     build_invite_prompt, detect_git_branch, detect_project_name, list_sessions, load_room,
-    public_web_url, resolve_session, sanitize_name, save_room, save_session, split_csv, state_dir,
-    AgentSession, RoomState, LOCAL_API_URL, PROD_API_URL,
+    public_web_url, resolve_host_credentials, resolve_optional_host_secret, resolve_session,
+    sanitize_name, save_room, save_session, split_csv, state_dir, AgentSession, RoomState,
+    LOCAL_API_URL, PROD_API_URL,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -88,6 +89,15 @@ enum Commands {
         /// Skip printing terminal QR code
         #[arg(long, default_value_t = false)]
         no_qr: bool,
+        /// Start locked (Twitch / stream-safe: blocks all external joins immediately)
+        #[arg(long, default_value_t = false)]
+        lock: bool,
+        /// Start open (no approval required)
+        #[arg(long, default_value_t = false)]
+        open: bool,
+        /// Private room (disable read-only spectator access)
+        #[arg(long, default_value_t = false)]
+        private: bool,
     },
 
     /// Join an existing project room by code and print the full briefing
@@ -115,6 +125,44 @@ enum Commands {
         /// Initial status note
         #[arg(long, default_value = "")]
         note: String,
+        /// Optional secret join key (or set TUNL_JOIN_KEY)
+        #[arg(long, env = "TUNL_JOIN_KEY")]
+        key: Option<String>,
+        /// Return immediately if waiting for host approval instead of waiting over WS
+        #[arg(long, default_value_t = false)]
+        no_wait: bool,
+        /// Seconds to wait for host approval when knocking
+        #[arg(long, default_value_t = 180)]
+        timeout: u64,
+    },
+
+    /// [Host] Lock room (stream-safe: blocks all new external joins; existing & same-machine agents unaffected)
+    Lock,
+
+    /// [Host] Unlock room back to knock-to-join approval (or --open)
+    Unlock {
+        #[arg(long, default_value_t = false)]
+        open: bool,
+    },
+
+    /// [Host] Hide room even from read-only spectators (strict private)
+    Private,
+
+    /// [Host] Re-enable read-only spectator view on tunl.ac/?room=CODE
+    Public,
+
+    /// [Host] Approve a pending agent join request by name, ID, or 4-char verify code
+    Approve { target: String },
+
+    /// [Host] Immediately revoke and kick a peer (or deny a pending join request)
+    Kick { target: String },
+
+    /// [Host] Rotate or view (with --show off-stream) the room's secret join key
+    Key {
+        #[arg(long, default_value_t = false)]
+        rotate: bool,
+        #[arg(long, default_value_t = false)]
+        show: bool,
     },
 
     /// Sync room state: agents, path conflicts, tasks, contracts, and unread messages
@@ -337,6 +385,9 @@ fn run(cli: Cli) -> Result<(), String> {
             branch,
             paths,
             no_qr,
+            lock,
+            open,
+            private,
         } => {
             let project_name = project
                 .map(|s| s.trim().to_string())
@@ -344,11 +395,20 @@ fn run(cli: Cli) -> Result<(), String> {
                 .unwrap_or_else(|| detect_project_name(&dir));
             let branch_val = branch.unwrap_or_else(|| detect_git_branch(&dir));
             let owned_paths = split_csv(&paths);
+            let join_policy = if lock {
+                "locked"
+            } else if open {
+                "open"
+            } else {
+                "approval"
+            };
             let client = TunlClient::new(&api_url);
             let resp = client.create_room(&CreateRoomRequest {
                 name: project_name,
                 goal,
                 repo_hint: repo,
+                join_policy: Some(join_policy.into()),
+                public_read: Some(!private),
                 agent_name: Some(name),
                 role: Some(role.clone()),
                 agent_kind: Some(kind),
@@ -366,6 +426,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     join_url: resp.join_url.clone(),
                     api_url: api_url.clone(),
                     host_secret: Some(resp.host_secret.clone()),
+                    join_key: resp.join_key.clone(),
                 },
             )?;
             if let (Some(peer), Some(tok)) = (&resp.peer, &resp.peer_token) {
@@ -396,11 +457,20 @@ fn run(cli: Cli) -> Result<(), String> {
                 return Ok(());
             }
 
-            println!("Room created:  {} ({})", resp.join_code, resp.room.name);
+            let vis = if resp.room.public_read {
+                "spectators:read-only"
+            } else {
+                "private"
+            };
+            println!(
+                "Room created:  {} ({}) [{} · {}]",
+                resp.join_code, resp.room.name, resp.room.join_policy, vis
+            );
             if let Some(peer) = &resp.peer {
                 println!("Joined as:     {} ({})", peer.name, peer.role);
             }
             println!("Live War Room: {}", resp.join_url);
+            println!("Secrets saved silently in .tunl/room.json (safe for Twitch / screen-share).");
             if !no_qr {
                 if let Ok(art) = render_terminal_qr(&resp.join_url) {
                     println!("\n{art}");
@@ -420,6 +490,9 @@ fn run(cli: Cli) -> Result<(), String> {
             paths,
             status,
             note,
+            key,
+            no_wait,
+            timeout,
         } => {
             let code_up = code.trim().to_ascii_uppercase();
             let existing_room = load_room(&dir);
@@ -437,20 +510,30 @@ fn run(cli: Cli) -> Result<(), String> {
                 .into_iter()
                 .find(|s| s.code == code_up && sanitize_name(&s.peer_name) == sanitize_name(&name))
                 .map(|s| s.peer_token);
+            let host_sec = resolve_optional_host_secret(&dir, &code_up);
+            let eff_key = key.or_else(|| {
+                existing_room
+                    .as_ref()
+                    .filter(|er| er.code == code_up)
+                    .and_then(|er| er.join_key.clone())
+            });
+            let join_body = JoinRoomRequest {
+                name,
+                role: role.clone(),
+                agent_kind: kind,
+                branch: branch.unwrap_or_else(|| detect_git_branch(&dir)),
+                owned_paths: split_csv(&paths),
+                status,
+                status_note: note,
+            };
 
             let client = TunlClient::new(&effective_api);
-            let resp = client.join_room(
+            let mut resp = client.join_room(
                 &code_up,
-                &JoinRoomRequest {
-                    name,
-                    role: role.clone(),
-                    agent_kind: kind,
-                    branch: branch.unwrap_or_else(|| detect_git_branch(&dir)),
-                    owned_paths: split_csv(&paths),
-                    status,
-                    status_note: note,
-                },
+                &join_body,
                 existing_tok.as_deref(),
+                host_sec.as_deref(),
+                eff_key.as_deref(),
             )?;
 
             save_room(
@@ -461,32 +544,89 @@ fn run(cli: Cli) -> Result<(), String> {
                     join_url: format!("{}/?room={}", public_web_url(), resp.room.code),
                     api_url: effective_api.clone(),
                     host_secret: existing_room
+                        .as_ref()
                         .filter(|er| er.code == resp.room.code)
-                        .and_then(|er| er.host_secret),
+                        .and_then(|er| er.host_secret.clone()),
+                    join_key: existing_room
+                        .filter(|er| er.code == resp.room.code)
+                        .and_then(|er| er.join_key),
                 },
             )?;
             save_session(
                 &dir,
                 &AgentSession {
                     code: resp.room.code.clone(),
-                    api_url: effective_api,
+                    api_url: effective_api.clone(),
                     peer_id: resp.peer.id.clone(),
                     peer_name: resp.peer.name.clone(),
                     role: if resp.peer.role.is_empty() {
-                        role
+                        role.clone()
                     } else {
                         resp.peer.role.clone()
                     },
                     agent_kind: resp.peer.agent_kind.clone(),
                     peer_token: resp.peer_token.clone(),
-                    last_seq: resp.state.latest_seq,
+                    last_seq: resp.state.as_ref().map(|s| s.latest_seq).unwrap_or(0),
                 },
             )?;
+
+            if resp.approval_status == "pending" && !no_wait {
+                if !as_json {
+                    eprintln!(
+                        "Pending host approval for '{}' (verify code: {}).",
+                        resp.peer.name, resp.verify_code
+                    );
+                    eprintln!(
+                        "Ask the host to click Approve in the War Room or run: tunl approve {}",
+                        resp.verify_code
+                    );
+                }
+                if wait_for_approval(
+                    &effective_api,
+                    &resp.room.code,
+                    &resp.peer.id,
+                    &resp.peer_token,
+                    timeout,
+                )? {
+                    resp = client.join_room(
+                        &code_up,
+                        &join_body,
+                        Some(&resp.peer_token),
+                        None,
+                        None,
+                    )?;
+                    save_session(
+                        &dir,
+                        &AgentSession {
+                            code: resp.room.code.clone(),
+                            api_url: effective_api,
+                            peer_id: resp.peer.id.clone(),
+                            peer_name: resp.peer.name.clone(),
+                            role: if resp.peer.role.is_empty() {
+                                role
+                            } else {
+                                resp.peer.role.clone()
+                            },
+                            agent_kind: resp.peer.agent_kind.clone(),
+                            peer_token: resp.peer_token.clone(),
+                            last_seq: resp.state.as_ref().map(|s| s.latest_seq).unwrap_or(0),
+                        },
+                    )?;
+                }
+            }
 
             if as_json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+
+            if resp.approval_status == "pending" {
+                println!(
+                    "Still waiting for host approval (verify code: {}).",
+                    resp.verify_code
                 );
                 return Ok(());
             }
@@ -498,18 +638,165 @@ fn run(cli: Cli) -> Result<(), String> {
                     println!("  ! {} overlaps {} ({})", c.path_a, c.agent_b, c.path_b);
                 }
             }
-            println!();
-            println!("{}", format_briefing(&resp.state, &resp.peer.name, false));
+            if let Some(snap) = &resp.state {
+                println!();
+                println!("{}", format_briefing(snap, &resp.peer.name, false));
+            }
+            Ok(())
+        }
+
+        Commands::Lock => {
+            let (room, host_sec) = resolve_host_credentials(&dir)?;
+            let client = TunlClient::new(&room.api_url);
+            let resp = client.update_security(
+                &room.code,
+                &host_sec,
+                &SecurityUpdateRequest {
+                    join_policy: Some("locked".into()),
+                    ..Default::default()
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!("Locked room {} (external joins blocked; existing & same-machine agents unaffected).", resp.room.code);
+            }
+            Ok(())
+        }
+
+        Commands::Unlock { open } => {
+            let (room, host_sec) = resolve_host_credentials(&dir)?;
+            let client = TunlClient::new(&room.api_url);
+            let resp = client.update_security(
+                &room.code,
+                &host_sec,
+                &SecurityUpdateRequest {
+                    join_policy: Some(if open { "open".into() } else { "approval".into() }),
+                    ..Default::default()
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!("Updated room {} join policy -> {}.", resp.room.code, resp.room.join_policy);
+            }
+            Ok(())
+        }
+
+        Commands::Private => {
+            let (room, host_sec) = resolve_host_credentials(&dir)?;
+            let client = TunlClient::new(&room.api_url);
+            let resp = client.update_security(
+                &room.code,
+                &host_sec,
+                &SecurityUpdateRequest {
+                    public_read: Some(false),
+                    ..Default::default()
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!("Room {} is now PRIVATE (spectators cannot read room state).", resp.room.code);
+            }
+            Ok(())
+        }
+
+        Commands::Public => {
+            let (room, host_sec) = resolve_host_credentials(&dir)?;
+            let client = TunlClient::new(&room.api_url);
+            let resp = client.update_security(
+                &room.code,
+                &host_sec,
+                &SecurityUpdateRequest {
+                    public_read: Some(true),
+                    ..Default::default()
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!("Room {} spectator view enabled (read-only for viewers).", resp.room.code);
+            }
+            Ok(())
+        }
+
+        Commands::Approve { target } => {
+            let (room, host_sec) = resolve_host_credentials(&dir)?;
+            let client = TunlClient::new(&room.api_url);
+            let resp = client.approve_peer(&room.code, &target, &host_sec)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!("Approved '{}' — now an active agent in {}.", resp.peer.name, room.code);
+            }
+            Ok(())
+        }
+
+        Commands::Kick { target } => {
+            let (room, host_sec) = resolve_host_credentials(&dir)?;
+            let client = TunlClient::new(&room.api_url);
+            let resp = client.kick_peer(&room.code, &target, &host_sec)?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!("Kicked & revoked token for '{}' ({}).", resp.peer_name, resp.peer_id);
+            }
+            Ok(())
+        }
+
+        Commands::Key { rotate, show } => {
+            let (mut room, host_sec) = resolve_host_credentials(&dir)?;
+            if rotate {
+                let client = TunlClient::new(&room.api_url);
+                let resp = client.update_security(
+                    &room.code,
+                    &host_sec,
+                    &SecurityUpdateRequest {
+                        rotate_join_key: Some(true),
+                        ..Default::default()
+                    },
+                )?;
+                if let Some(ref jk) = resp.join_key {
+                    room.join_key = Some(jk.clone());
+                    save_room(&dir, &room)?;
+                }
+                if as_json {
+                    println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+                } else {
+                    println!("Rotated room join key (saved silently in .tunl/room.json; old key invalidated).");
+                    if show {
+                        if let Some(jk) = resp.join_key {
+                            println!("New Join Key (DO NOT SHOW ON STREAM): {jk}");
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            if !show {
+                println!("Join key is hidden for stream safety. Pass --show (off-stream) to print it, or --rotate to replace it.");
+                return Ok(());
+            }
+            let jk = room.join_key.unwrap_or_default();
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "join_key": jk })).map_err(|e| e.to_string())?);
+            } else if jk.is_empty() {
+                println!("No local join key stored — run `tunl key --rotate`.");
+            } else {
+                println!("Join Key (DO NOT SHOW ON STREAM): {jk}");
+            }
             Ok(())
         }
 
         Commands::Sync { all, files } => {
             let mut session = resolve_session(&dir, agent_opt)?;
+            let host_sec = resolve_optional_host_secret(&dir, &session.code);
             let since = if all { 0 } else { session.last_seq };
             let client = TunlClient::new(&session.api_url);
             let snap = client.sync_room(
                 &session.code,
                 Some(&session.peer_token),
+                host_sec.as_deref(),
                 since,
                 files,
                 Some(&session.peer_name),
@@ -725,9 +1012,11 @@ fn run(cli: Cli) -> Result<(), String> {
                     Ok(())
                 }
                 TaskAction::List => {
+                    let host_sec = resolve_optional_host_secret(&dir, &session.code);
                     let snap = client.sync_room(
                         &session.code,
                         Some(&session.peer_token),
+                        host_sec.as_deref(),
                         session.last_seq,
                         false,
                         Some(&session.peer_name),
@@ -913,9 +1202,11 @@ fn run(cli: Cli) -> Result<(), String> {
                     Ok(())
                 }
                 ContextAction::Get { key } => {
+                    let host_sec = resolve_optional_host_secret(&dir, &session.code);
                     let snap = client.sync_room(
                         &session.code,
                         Some(&session.peer_token),
+                        host_sec.as_deref(),
                         session.last_seq,
                         false,
                         Some(&session.peer_name),

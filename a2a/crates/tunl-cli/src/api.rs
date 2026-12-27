@@ -32,6 +32,7 @@ impl TunlClient {
         mut req: ureq::Request,
         host_secret: Option<&str>,
         peer_token: Option<&str>,
+        join_key: Option<&str>,
     ) -> ureq::Request {
         req = req.set("Accept", "application/json");
         if let Some(k) = &self.anon_key {
@@ -44,6 +45,9 @@ impl TunlClient {
         }
         if let Some(p) = peer_token {
             req = req.set("X-Peer-Token", p);
+        }
+        if let Some(jk) = join_key {
+            req = req.set("X-Join-Key", jk);
         }
         req
     }
@@ -73,8 +77,19 @@ impl TunlClient {
         host_secret: Option<&str>,
         peer_token: Option<&str>,
     ) -> Result<Res, String> {
+        self.post_with_key(path, body, host_secret, peer_token, None)
+    }
+
+    fn post_with_key<Req: Serialize, Res: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &Req,
+        host_secret: Option<&str>,
+        peer_token: Option<&str>,
+        join_key: Option<&str>,
+    ) -> Result<Res, String> {
         let url = format!("{}{}", self.base_url, path);
-        let req = self.with_headers(self.agent.post(&url), host_secret, peer_token);
+        let req = self.with_headers(self.agent.post(&url), host_secret, peer_token, join_key);
         Self::decode(req.send_json(serde_json::to_value(body).map_err(|e| e.to_string())?))
     }
 
@@ -85,7 +100,7 @@ impl TunlClient {
         peer_token: Option<&str>,
     ) -> Result<Res, String> {
         let url = format!("{}{}", self.base_url, path);
-        let req = self.with_headers(self.agent.get(&url), host_secret, peer_token);
+        let req = self.with_headers(self.agent.get(&url), host_secret, peer_token, None);
         Self::decode(req.call())
     }
 
@@ -105,12 +120,57 @@ impl TunlClient {
         code: &str,
         req: &JoinRoomRequest,
         existing_peer_token: Option<&str>,
+        host_secret: Option<&str>,
+        join_key: Option<&str>,
     ) -> Result<JoinRoomResponse, String> {
-        self.post(
+        self.post_with_key(
             &format!("/v1/rooms/{code}/join"),
             req,
-            None,
+            host_secret,
             existing_peer_token,
+            join_key,
+        )
+    }
+
+    pub fn update_security(
+        &self,
+        code: &str,
+        host_secret: &str,
+        req: &SecurityUpdateRequest,
+    ) -> Result<SecurityUpdateResponse, String> {
+        self.post(
+            &format!("/v1/rooms/{code}/security"),
+            req,
+            Some(host_secret),
+            None,
+        )
+    }
+
+    pub fn approve_peer(
+        &self,
+        code: &str,
+        target: &str,
+        host_secret: &str,
+    ) -> Result<ApprovePeerResponse, String> {
+        self.post(
+            &format!("/v1/rooms/{code}/peers/{target}/approve"),
+            &serde_json::json!({}),
+            Some(host_secret),
+            None,
+        )
+    }
+
+    pub fn kick_peer(
+        &self,
+        code: &str,
+        target: &str,
+        host_secret: &str,
+    ) -> Result<KickPeerResponse, String> {
+        self.post(
+            &format!("/v1/rooms/{code}/peers/{target}/kick"),
+            &serde_json::json!({}),
+            Some(host_secret),
+            None,
         )
     }
 
@@ -118,6 +178,7 @@ impl TunlClient {
         &self,
         code: &str,
         peer_token: Option<&str>,
+        host_secret: Option<&str>,
         since_seq: i64,
         include_files: bool,
         for_peer: Option<&str>,
@@ -141,7 +202,7 @@ impl TunlClient {
         };
         self.get(
             &format!("/v1/rooms/{code}/sync{suffix}"),
-            None,
+            host_secret,
             peer_token,
         )
     }
