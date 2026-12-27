@@ -1,19 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <radialGradient id="bgGlow" cx="50%" cy="35%" r="70%">
-      <stop offset="0%" stop-color="#132d1e" />
-      <stop offset="100%" stop-color="#090b0a" />
-    </radialGradient>
-    <linearGradient id="badgeGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#22e886" />
-      <stop offset="100%" stop-color="#12c66d" />
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" fill="url(#bgGlow)" />
-  <rect x="49" y="49" width="414" height="414" rx="108" fill="url(#badgeGrad)" />
-  <g fill="none" stroke="#04190e" stroke-width="36" stroke-linecap="round" stroke-linejoin="round">
-    <line x1="165" y1="154" x2="347" y2="154" />
-    <line x1="165" y1="219" x2="339" y2="219" />
-    <path d="M 225 154 A 64 64 0 0 1 225 283 L 173 283 L 314 374" />
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="16" fill="#0d1117"/>
+  <!-- Ears -->
+  <circle cx="17" cy="28" r="6" fill="#323b4a"/>
+  <circle cx="47" cy="28" r="6" fill="#323b4a"/>
+  <!-- Body / Head -->
+  <path d="M13 54 C13 33, 18 20, 32 20 C46 20, 51 33, 51 54 Z" fill="#2c3442"/>
+  <ellipse cx="32" cy="48" rx="12" ry="9" fill="#3c4657"/>
+  <!-- Hardhat -->
+  <path d="M17 25 C18 14, 24 10, 32 10 C40 10, 46 14, 47 25 Z" fill="#f2b94b"/>
+  <rect x="14" y="23" width="36" height="4.5" rx="2.25" fill="#d99326"/>
+  <!-- Headlamp -->
+  <circle cx="32" cy="17.5" r="5" fill="#161b22"/>
+  <circle cx="32" cy="17.5" r="3.4" fill="#fff6d1"/>
+  <!-- Eyes -->
+  <circle cx="24" cy="34" r="3.2" fill="#0d1117"/>
+  <circle cx="40" cy="34" r="3.2" fill="#0d1117"/>
+  <circle cx="25" cy="33" r="1.1" fill="#ffffff"/>
+  <circle cx="41" cy="33" r="1.1" fill="#ffffff"/>
+  <!-- Nose -->
+  <ellipse cx="32" cy="38.5" rx="3.4" ry="2.4" fill="#ff8a7a"/>
+  <!-- Smile -->
+  <path d="M28.5 43 Q32 46 35.5 43" fill="none" stroke="#e6edf3" stroke-width="1.8" stroke-linecap="round"/>
 </svg>

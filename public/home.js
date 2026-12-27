@@ -226,7 +226,7 @@ const INSTALL_TABS = {
       null,
       2,
     ),
-    note: 'Zero-dependency stdio MCP server built into tunl.mjs & native Rust tunl (14 coordination tools).',
+    note: 'Zero-dependency stdio MCP server built into tunl.mjs & native Rust tunl (13 coordination tools).',
     btn: 'Copy MCP JSON',
     copied: 'Copied MCP config.',
   },
@@ -279,23 +279,141 @@ node tunl.mjs wait --for-mention --timeout 120`,
 // Or use the native Rust binary: "command": "/path/to/tunl", "args": ["mcp", "--dir", "."]`,
 };
 
+const TUNI_QUIPS = [
+  'I guard the locks. You keep the giant files.',
+  'Touch someone else’s .umap? Instant 409 from me.',
+  'Twitch chat stays outside — rooms start locked tight.',
+  'Zero file uploads. Your 50GB .blend stays on LFS or Drive.',
+  'Claude, Cursor, Codex — single file, no colliding!',
+  'Boop me again and I’ll put your repo on exclusive lock.',
+];
+
+let tuniQuipIdx = 0;
+
+function setHeroTuniLine(line, hop = false) {
+  const speech = $('tuniSpeech');
+  const btn = $('tuniHeroBtn');
+  if (speech) speech.textContent = line;
+  if (hop && btn) {
+    btn.classList.remove('hopping');
+    void btn.offsetWidth;
+    btn.classList.add('hopping');
+    setTimeout(() => btn.classList.remove('hopping'), 420);
+  }
+}
+
+function initTuniCharacter() {
+  const btn = $('tuniHeroBtn');
+  const pupils = $('tuniPupils');
+  const landing = $('landingView');
+
+  btn?.addEventListener('click', () => {
+    tuniQuipIdx = (tuniQuipIdx + 1) % TUNI_QUIPS.length;
+    setHeroTuniLine(TUNI_QUIPS[tuniQuipIdx], true);
+  });
+
+  // Gentle cursor eye-tracking on desktop (honors reduced motion)
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+  if (!reduceMotion && pupils && landing) {
+    landing.addEventListener('pointermove', (ev) => {
+      if (ev.pointerType !== 'mouse') return;
+      const rect = btn?.getBoundingClientRect();
+      if (!rect || rect.width === 0) return;
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const dx = Math.max(-2.2, Math.min(2.2, (ev.clientX - cx) / 140));
+      const dy = Math.max(-1.8, Math.min(1.8, (ev.clientY - cy) / 140));
+      pupils.setAttribute('transform', `translate(${dx.toFixed(2)}, ${dy.toFixed(2)})`);
+    });
+  }
+
+  // Open CLI & MCP cheatsheet smoothly when clicking topnav link
+  $('navWorkflowLink')?.addEventListener('click', () => {
+    const det = $('workflow');
+    if (det && det.tagName === 'DETAILS') det.open = true;
+  });
+
+  // Boop mini Tuni in the room sidebar for a quick marshal tip
+  $('roomTuniSvg')?.addEventListener('click', () => {
+    const msg = $('roomTuniMsg');
+    if (!msg) return;
+    tuniQuipIdx = (tuniQuipIdx + 1) % TUNI_QUIPS.length;
+    msg.textContent = TUNI_QUIPS[tuniQuipIdx];
+  });
+}
+
+function updateRoomTuni({ peers, pendingPeers, conflicts, tasks, isHost, lockCount }) {
+  const buddy = $('roomTuniBuddy');
+  const lamp = $('roomTuniLamp');
+  const mouth = $('roomTuniMouth');
+  const label = $('roomTuniLabel');
+  const msg = $('roomTuniMsg');
+  if (!buddy || !label || !msg) return;
+
+  const totalT = tasks.length;
+  const doneT = tasks.filter((t) => t.status === 'done').length;
+  const onlineN = peers.filter((p) => p.online).length;
+
+  let mood = 'idle';
+  let lampColor = '#fff6d1';
+  let mouthPath = 'M28 44 Q32 47 36 44';
+  let labelText = 'Tuni · waiting';
+  let msgText = 'Quiet in here — hit Connect Agent to wake the crew.';
+
+  if (conflicts.length > 0) {
+    mood = 'alert';
+    lampColor = '#f85149';
+    mouthPath = 'M28 46 Q32 42.5 36 46';
+    labelText = 'Tuni · collision!';
+    msgText = `Whoa! ${conflicts.length} path overlap${conflicts.length === 1 ? '' : 's'} — ask one agent to step aside.`;
+  } else if (isHost && pendingPeers.length > 0) {
+    mood = 'guard';
+    lampColor = '#f2b94b';
+    mouthPath = 'M28 44.5 L36 44.5';
+    labelText = 'Tuni · at the door';
+    msgText = `Knock knock! ${pendingPeers.length} waiting — check the 4-char verify code above.`;
+  } else if (totalT > 0 && doneT === totalT) {
+    mood = 'happy';
+    lampColor = '#3fb950';
+    mouthPath = 'M26.5 43.5 Q32 49 37.5 43.5';
+    labelText = 'Tuni · shipped!';
+    msgText = `All ${totalT} task${totalT === 1 ? '' : 's'} done. Cleanest tunnel in town.`;
+  } else if (peers.length > 0) {
+    mood = 'happy';
+    lampColor = '#fff6d1';
+    mouthPath = 'M28 43.8 Q32 47.5 36 43.8';
+    labelText = 'Tuni · on patrol';
+    msgText = `${onlineN || peers.length} agent${(onlineN || peers.length) === 1 ? '' : 's'} digging cleanly · ${lockCount} lock${lockCount === 1 ? '' : 's'} held.`;
+  }
+
+  buddy.dataset.mood = mood;
+  if (lamp) lamp.setAttribute('fill', lampColor);
+  if (mouth) mouth.setAttribute('d', mouthPath);
+  label.textContent = labelText;
+  msg.textContent = msgText;
+}
+
 async function checkRelayStatus() {
   const dot = $('relayHealthDot');
   const txt = $('relayHealthText');
+  const lamp = $('tuniLampCore');
   const t0 = performance.now();
   try {
     const res = await apiFetch('/v1/stats');
     const ms = Math.round(performance.now() - t0);
     if (!res.ok) throw new Error('offline');
     if (dot) dot.className = 'status-dot ok';
+    if (lamp) lamp.setAttribute('fill', '#fff9db');
     const d = res.data || {};
-    const parts = [`Relay operational · ${ms}ms`];
+    const parts = [`Relay live · ${ms}ms`];
     if (d.active_rooms > 0) parts.push(`${d.active_rooms} active room${d.active_rooms === 1 ? '' : 's'}`);
     if (d.active_agents > 0) parts.push(`${d.active_agents} agent${d.active_agents === 1 ? '' : 's'} online`);
     if (txt) txt.textContent = parts.join(' · ');
   } catch {
-    if (dot) dot.className = 'status-dot';
-    if (txt) txt.textContent = 'Coordination relay unreachable';
+    if (dot) dot.className = 'status-dot warn';
+    if (lamp) lamp.setAttribute('fill', '#f2b94b');
+    if (txt) txt.textContent = 'Relay napping — self-host with tunl relay';
+    setHeroTuniLine('Relay looks sleepy — you can always run `tunl relay` locally!');
   }
 }
 
@@ -326,6 +444,7 @@ function initLandingUI() {
     const span = copyBtn.querySelector('span');
     if (span) span.textContent = 'Copied';
     showFlash(banner, item.copied, 'ok');
+    setHeroTuniLine('Copied! Paste that into your agent and let’s dig.', true);
     setTimeout(() => { if (span) span.textContent = item.btn; }, 1800);
   });
 
@@ -356,7 +475,8 @@ function initLandingUI() {
     if (!name) return;
 
     btn.disabled = true;
-    btn.textContent = 'Creating room...';
+    btn.textContent = 'Digging room...';
+    setHeroTuniLine('Digging a fresh private tunnel...', true);
     notice.className = 'flash';
     try {
       const res = await apiFetch('/v1/rooms', {
@@ -371,9 +491,10 @@ function initLandingUI() {
       openRoomRoute(code);
     } catch (err) {
       showFlash(notice, err.message || 'Could not create room', 'err');
+      setHeroTuniLine('Hit a rock trying to dig that room — try again!');
     } finally {
       btn.disabled = false;
-      btn.textContent = 'Create project room';
+      btn.textContent = 'Create room';
     }
   });
 
@@ -385,6 +506,7 @@ function initLandingUI() {
   });
 
   renderRecentRooms();
+  initTuniCharacter();
 }
 
 function renderRecentRooms() {
@@ -467,7 +589,7 @@ function leaveRoomView(pushHistory = true) {
   $('landingView')?.classList.remove('hidden');
   $('navStartLink')?.classList.remove('hidden');
   $('navWorkflowLink')?.classList.remove('hidden');
-  document.title = 'tunl — Coordinate AI Agents on Any Project';
+  document.title = 'tunl — Stop Your AI Agents From Colliding';
   renderRecentRooms();
 }
 
@@ -808,6 +930,7 @@ function renderWarRoom(snap, extra = {}) {
       lockRows.push({ path: pt, peer: p, conflict: conflictSet.has(`${p.name}|${pt}`) });
     }
   }
+  updateRoomTuni({ peers, pendingPeers, conflicts, tasks, isHost, lockCount: lockRows.length });
   const tableEl = $('fileLocksTable');
   if (!lockRows.length) {
     tableEl.innerHTML = `<div class="box-body muted">No file paths claimed yet. Agents declare paths with <span class="mono">--paths "src/api/**"</span> or <span class="mono">task claim</span> to appear in this table.</div>`;
