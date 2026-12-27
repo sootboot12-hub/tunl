@@ -1,7 +1,7 @@
 use chrono::{Duration, Utc};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,38 +9,134 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use tunl_core::*;
 use uuid::Uuid;
 
+const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredPeer {
-    peer: Peer,
+    peer: RoomPeer,
     token: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredChannel {
-    channel: Channel,
-    host_secret: String,
-    peers: Vec<StoredPeer>,
-    envelopes: Vec<Envelope>,
-    /// Per-peer delivered envelope keys (`peer_id::envelope_id`) for broadcast fan-out.
+struct StoredMessage {
+    message: CoordMessage,
     #[serde(default)]
-    delivered_keys: std::collections::HashSet<String>,
+    files: Vec<FilePayload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredRoom {
+    room: Room,
+    host_secret: String,
+    #[serde(default)]
+    peers: Vec<StoredPeer>,
+    #[serde(default)]
+    tasks: Vec<CoordTask>,
+    #[serde(default)]
+    messages: Vec<StoredMessage>,
+    #[serde(default)]
+    context: HashMap<String, CoordContext>,
+    #[serde(default)]
+    next_seq: i64,
+    // Legacy channel envelopes
+    #[serde(default)]
+    envelopes: Vec<Envelope>,
+    #[serde(default)]
+    delivered_keys: HashSet<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Store {
-    channels: HashMap<String, StoredChannel>,
+    rooms: HashMap<String, StoredRoom>,
 }
 
-fn gen_code(name: &str) -> String {
+fn gen_room_code(name: &str) -> String {
     let prefix: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .take(3)
         .collect::<String>()
         .to_ascii_uppercase();
-    let p = if prefix.len() >= 2 { prefix } else { "TNL".into() };
-    let n: u16 = rand::thread_rng().gen_range(100..1000);
-    format!("{p}-{n}")
+    let p = if prefix.len() >= 2 {
+        prefix
+    } else {
+        "PRJ".to_string()
+    };
+    let mut rng = rand::thread_rng();
+    let suffix: String = (0..6)
+        .map(|_| CODE_ALPHABET[rng.gen_range(0..CODE_ALPHABET.len())] as char)
+        .collect();
+    format!("{p}-{suffix}")
+}
+
+fn short_id(prefix: &str) -> String {
+    format!("{prefix}_{}", &Uuid::new_v4().simple().to_string()[..8])
+}
+
+fn clean_peer_name(raw: &str, fallback: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+            out.push(ch);
+            prev_dash = false;
+        } else if ch.is_whitespace() && !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let clean = out.trim_matches('-').to_string();
+    if clean.is_empty() {
+        fallback.to_string()
+    } else {
+        clean
+    }
+}
+
+fn clean_context_key(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() || matches!(lower, '.' | '_' | '-') {
+            out.push(lower);
+            prev_dash = false;
+        } else if ch.is_whitespace() && !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    let clean = out.trim_matches('-').to_string();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn valid_task_status(s: &str) -> bool {
+    matches!(s, "open" | "in_progress" | "review" | "blocked" | "done")
+}
+
+fn valid_priority(s: &str) -> bool {
+    matches!(s, "low" | "normal" | "high" | "urgent")
+}
+
+fn valid_peer_status(s: &str) -> bool {
+    matches!(s, "idle" | "working" | "blocked" | "done" | "offline")
+}
+
+fn valid_msg_kind(s: &str) -> bool {
+    matches!(
+        s,
+        "chat" | "handoff" | "decision" | "question" | "blocker" | "status" | "system"
+    )
 }
 
 fn json_resp(status: u16, body: &impl Serialize) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -53,7 +149,8 @@ fn json_resp(status: u16, body: &impl Serialize) -> Response<std::io::Cursor<Vec
             "Access-Control-Allow-Headers",
             "Content-Type, Authorization, apikey, X-Host-Secret, X-Peer-Token",
         ),
-        ("Access-Control-Allow-Methods", "GET,POST,OPTIONS"),
+        ("Access-Control-Allow-Methods", "GET,POST,PATCH,DELETE,OPTIONS"),
+        ("Cache-Control", "no-store"),
     ] {
         if let Ok(h) = Header::from_bytes(k, v) {
             resp = resp.with_header(h);
@@ -79,6 +176,11 @@ fn body_str(req: &mut Request) -> Result<String, String> {
         .read_to_string(&mut s)
         .map_err(|e| e.to_string())?;
     Ok(s)
+}
+
+fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+    let prefix = format!("{key}=");
+    query?.split('&').find_map(|kv| kv.strip_prefix(&prefix))
 }
 
 fn pct_decode(input: &str) -> String {
@@ -112,7 +214,8 @@ fn static_resp(path: &Path) -> Response<std::io::Cursor<Vec<u8>>> {
     let mime = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
-        "js" => "application/javascript; charset=utf-8",
+        "js" | "mjs" => "application/javascript; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
         "json" => "application/json; charset=utf-8",
         "svg" => "image/svg+xml",
         _ => "application/octet-stream",
@@ -130,6 +233,174 @@ fn save(path: &Path, store: &Store) {
     }
 }
 
+fn build_snapshot(
+    sr: &StoredRoom,
+    since_seq: i64,
+    include_files: bool,
+    for_peer: Option<&str>,
+) -> RoomSnapshot {
+    let now = Utc::now();
+    let online_cutoff = now - Duration::minutes(5);
+    let peers: Vec<RoomPeer> = sr
+        .peers
+        .iter()
+        .map(|sp| {
+            let mut p = sp.peer.clone();
+            p.online = p.status != "offline" && p.last_seen >= online_cutoff;
+            p
+        })
+        .collect();
+    let conflicts = compute_peer_conflicts(&peers, now);
+    let mut context: Vec<CoordContext> = sr.context.values().cloned().collect();
+    context.sort_by(|a, b| a.key.cmp(&b.key));
+
+    let messages: Vec<CoordMessage> = sr
+        .messages
+        .iter()
+        .filter(|sm| sm.message.seq > since_seq)
+        .map(|sm| {
+            let mut m = sm.message.clone();
+            if include_files && !sm.files.is_empty() {
+                m.files = Some(sm.files.clone());
+            } else {
+                m.files = None;
+            }
+            m
+        })
+        .collect();
+
+    let mentions_for_me = for_peer.map(|target| {
+        let low = target.to_ascii_lowercase();
+        let tag = format!("@{low}");
+        messages
+            .iter()
+            .filter(|m| {
+                m.to_peer
+                    .as_deref()
+                    .map(|t| t.eq_ignore_ascii_case(target))
+                    .unwrap_or(false)
+                    || m.body.to_ascii_lowercase().contains(&tag)
+            })
+            .count()
+    });
+
+    RoomSnapshot {
+        room: sr.room.clone(),
+        peers,
+        conflicts,
+        tasks: sr.tasks.clone(),
+        context,
+        messages,
+        latest_seq: sr.next_seq,
+        server_time: Some(now.to_rfc3339()),
+        mentions_for_me,
+    }
+}
+
+fn push_message(
+    sr: &mut StoredRoom,
+    from_peer: String,
+    from_role: String,
+    to_peer: Option<String>,
+    kind: String,
+    body: String,
+    task_id: Option<String>,
+    files: Vec<FilePayload>,
+) -> CoordMessage {
+    sr.next_seq += 1;
+    let file_names: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    let msg = CoordMessage {
+        id: short_id("msg"),
+        seq: sr.next_seq,
+        channel_id: sr.room.id.clone(),
+        from_peer,
+        from_role,
+        to_peer,
+        kind,
+        body,
+        task_id,
+        file_names,
+        files: None,
+        created_at: Utc::now(),
+    };
+    sr.messages.push(StoredMessage {
+        message: msg.clone(),
+        files: files.clone(),
+    });
+    let mut out = msg;
+    if !files.is_empty() {
+        out.files = Some(files);
+    }
+    out
+}
+
+fn insert_peer_unique(
+    sr: &mut StoredRoom,
+    desired_name: &str,
+    role: String,
+    agent_kind: String,
+    branch: String,
+    owned_paths: Vec<String>,
+    status: String,
+    status_note: String,
+) -> (RoomPeer, String) {
+    let taken: HashSet<String> = sr
+        .peers
+        .iter()
+        .map(|p| p.peer.name.to_ascii_lowercase())
+        .collect();
+    let mut final_name = desired_name.to_string();
+    if taken.contains(&final_name.to_ascii_lowercase()) {
+        let mut idx = 2usize;
+        while taken.contains(&format!("{desired_name}-{idx}").to_ascii_lowercase()) && idx < 99 {
+            idx += 1;
+        }
+        final_name = format!("{desired_name}-{idx}");
+    }
+    let now = Utc::now();
+    let token = format!("a2a_peer_{}", Uuid::new_v4().simple());
+    let peer = RoomPeer {
+        id: short_id("peer"),
+        channel_id: sr.room.id.clone(),
+        name: final_name,
+        role,
+        agent_kind,
+        status,
+        status_note,
+        branch,
+        owned_paths,
+        last_seen: now,
+        created_at: Some(now),
+        online: true,
+    };
+    sr.peers.push(StoredPeer {
+        peer: peer.clone(),
+        token: token.clone(),
+    });
+    (peer, token)
+}
+
+fn resolve_actor(sr: &mut StoredRoom, req: &Request) -> Option<(String, String, Option<usize>)> {
+    if let Some(tok) = hdr(req, "X-Peer-Token") {
+        if let Some(idx) = sr.peers.iter().position(|p| p.token == tok) {
+            sr.peers[idx].peer.last_seen = Utc::now();
+            let name = sr.peers[idx].peer.name.clone();
+            let role = if sr.peers[idx].peer.role.is_empty() {
+                sr.peers[idx].peer.agent_kind.clone()
+            } else {
+                sr.peers[idx].peer.role.clone()
+            };
+            return Some((name, role, Some(idx)));
+        }
+    }
+    if let Some(sec) = hdr(req, "X-Host-Secret") {
+        if sec == sr.host_secret {
+            return Some(("coordinator".into(), "coordinator".into(), None));
+        }
+    }
+    None
+}
+
 pub fn run_relay(
     bind: &str,
     public_url: Option<&str>,
@@ -145,7 +416,7 @@ pub fn run_relay(
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
     let store = Arc::new(Mutex::new(init));
-    eprintln!("tunl relay listening on {base_public}");
+    eprintln!("tunl Rust coordination relay listening on {base_public}");
 
     for mut req in server.incoming_requests() {
         let method = req.method().clone();
@@ -160,12 +431,18 @@ pub fn run_relay(
             continue;
         }
         if path == "/v1/health" {
-            let _ = req.respond(json_resp(200, &serde_json::json!({ "ok": true })));
+            let _ = req.respond(json_resp(
+                200,
+                &serde_json::json!({
+                    "ok": true,
+                    "mode": "rust-relay",
+                    "features": ["rooms", "tasks", "messages", "context", "locks", "channels"]
+                }),
+            ));
             continue;
         }
         if method == Method::Get && path == "/v1/qr.svg" {
-            let text = query
-                .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("text=")))
+            let text = query_param(query, "text")
                 .map(pct_decode)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| base_public.clone());
@@ -226,38 +503,801 @@ fn route(
     state_file: &Path,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
     match (method, segs) {
+        // ---------------------------------------------------------------------
+        // STATS
+        // ---------------------------------------------------------------------
+        (Method::Get, ["v1", "stats"]) => {
+            let db = store.lock().unwrap();
+            let now = Utc::now();
+            let online_cutoff = now - Duration::minutes(5);
+            let active_cutoff = now - Duration::hours(24);
+            let total_rooms = db.rooms.len();
+            let active_rooms = db
+                .rooms
+                .values()
+                .filter(|r| r.room.updated_at.unwrap_or(r.room.created_at) >= active_cutoff)
+                .count();
+            let active_agents: usize = db
+                .rooms
+                .values()
+                .map(|r| {
+                    r.peers
+                        .iter()
+                        .filter(|p| p.peer.status != "offline" && p.peer.last_seen >= online_cutoff)
+                        .count()
+                })
+                .sum();
+            let total_tasks: usize = db.rooms.values().map(|r| r.tasks.len()).sum();
+            let total_messages: usize = db.rooms.values().map(|r| r.messages.len()).sum();
+            json_resp(
+                200,
+                &RelayStatsResponse {
+                    ok: true,
+                    total_rooms,
+                    active_rooms,
+                    active_agents,
+                    total_tasks,
+                    total_messages,
+                },
+            )
+        }
+
+        // ---------------------------------------------------------------------
+        // PROJECT COORDINATION ROOMS (/v1/rooms/*)
+        // ---------------------------------------------------------------------
+        (Method::Post, ["v1", "rooms"]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: CreateRoomRequest = serde_json::from_str(&b).unwrap_or_default();
+            let name = {
+                let n = input.name.trim();
+                if n.is_empty() {
+                    "Project Room".to_string()
+                } else {
+                    n.chars().take(80).collect()
+                }
+            };
+            let mut db = store.lock().unwrap();
+            let mut code = gen_room_code(&name);
+            while db.rooms.contains_key(&code) {
+                code = gen_room_code(&name);
+            }
+            let now = Utc::now();
+            let room = Room {
+                id: Uuid::new_v4().to_string(),
+                code: code.clone(),
+                name: name.clone(),
+                goal: input.goal.trim().chars().take(2000).collect(),
+                repo_hint: input.repo_hint.trim().chars().take(200).collect(),
+                mode: "broadcast".into(),
+                created_at: now,
+                updated_at: Some(now),
+                expires_at: now + Duration::days(7),
+            };
+            let host_secret = format!("a2a_host_{}", Uuid::new_v4().simple());
+            let mut sr = StoredRoom {
+                room: room.clone(),
+                host_secret: host_secret.clone(),
+                peers: Vec::new(),
+                tasks: Vec::new(),
+                messages: Vec::new(),
+                context: HashMap::new(),
+                next_seq: 0,
+                envelopes: Vec::new(),
+                delivered_keys: HashSet::new(),
+            };
+
+            let mut joined_peer = None;
+            let mut peer_token = None;
+            let creator_name = input
+                .agent_name
+                .as_deref()
+                .map(|s| clean_peer_name(s, ""))
+                .filter(|s| !s.is_empty());
+
+            if let Some(ref cname) = creator_name {
+                let (p, tok) = insert_peer_unique(
+                    &mut sr,
+                    cname,
+                    input.role.unwrap_or_else(|| "coordinator".into()),
+                    input.agent_kind.unwrap_or_else(|| "rust-cli".into()),
+                    input.branch.unwrap_or_default(),
+                    normalize_path_list(&input.owned_paths),
+                    "working".into(),
+                    "Initialized project room".into(),
+                );
+                joined_peer = Some(p);
+                peer_token = Some(tok);
+            }
+
+            let created_by = creator_name
+                .clone()
+                .unwrap_or_else(|| "coordinator".to_string());
+            for t in input.tasks.into_iter().take(40) {
+                let title = t.title.trim().to_string();
+                if title.is_empty() {
+                    continue;
+                }
+                let pri = t
+                    .priority
+                    .filter(|p| valid_priority(p))
+                    .unwrap_or_else(|| "normal".into());
+                sr.tasks.push(CoordTask {
+                    id: short_id("tsk"),
+                    channel_id: room.id.clone(),
+                    title,
+                    description: t.description.trim().to_string(),
+                    status: "open".into(),
+                    priority: pri,
+                    assignee: t.assignee.map(|a| clean_peer_name(&a, "agent")),
+                    created_by: created_by.clone(),
+                    owned_paths: normalize_path_list(&t.owned_paths),
+                    depends_on: t.depends_on,
+                    result_summary: String::new(),
+                    created_at: now,
+                    updated_at: now,
+                });
+            }
+
+            for (k, v) in input.context {
+                if let Some(key) = clean_context_key(&k) {
+                    let val = v.trim().to_string();
+                    if !val.is_empty() {
+                        sr.context.insert(
+                            key.clone(),
+                            CoordContext {
+                                key,
+                                value: val,
+                                updated_by: created_by.clone(),
+                                updated_at: now,
+                            },
+                        );
+                    }
+                }
+            }
+
+            let intro = if room.goal.is_empty() {
+                format!("Project room created for \"{}\".", room.name)
+            } else {
+                format!("Project room created for \"{}\". Goal: {}", room.name, room.goal)
+            };
+            push_message(
+                &mut sr,
+                creator_name.unwrap_or_else(|| "system".into()),
+                "system".into(),
+                None,
+                "system".into(),
+                intro,
+                None,
+                Vec::new(),
+            );
+
+            let tasks = sr.tasks.clone();
+            db.rooms.insert(code.clone(), sr);
+            save(state_file, &db);
+
+            json_resp(
+                201,
+                &CreateRoomResponse {
+                    room,
+                    join_code: code.clone(),
+                    join_url: format!("{base_public}/?room={code}"),
+                    host_secret,
+                    peer: joined_peer,
+                    peer_token,
+                    tasks,
+                },
+            )
+        }
+
+        (Method::Post, ["v1", "rooms", code, "join"]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: JoinRoomRequest = serde_json::from_str(&b).unwrap_or_default();
+            let existing_tok = hdr(req, "X-Peer-Token").unwrap_or_default();
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+
+            let owned = normalize_path_list(&input.owned_paths);
+            let status = if valid_peer_status(&input.status) {
+                input.status.clone()
+            } else {
+                "idle".into()
+            };
+
+            let (peer, token, is_new) = if !existing_tok.is_empty() {
+                if let Some(sp) = sr.peers.iter_mut().find(|p| p.token == existing_tok) {
+                    sp.peer.last_seen = Utc::now();
+                    if !input.role.is_empty() {
+                        sp.peer.role = input.role.clone();
+                    }
+                    if !input.branch.is_empty() {
+                        sp.peer.branch = input.branch.clone();
+                    }
+                    if !owned.is_empty() {
+                        sp.peer.owned_paths = owned.clone();
+                    }
+                    sp.peer.status = status.clone();
+                    if !input.status_note.is_empty() {
+                        sp.peer.status_note = input.status_note.clone();
+                    }
+                    (sp.peer.clone(), sp.token.clone(), false)
+                } else {
+                    let desired = clean_peer_name(&input.name, "agent");
+                    let (p, t) = insert_peer_unique(
+                        sr,
+                        &desired,
+                        input.role.clone(),
+                        input.agent_kind.clone(),
+                        input.branch.clone(),
+                        owned.clone(),
+                        status,
+                        input.status_note.clone(),
+                    );
+                    (p, t, true)
+                }
+            } else {
+                let desired = clean_peer_name(&input.name, "agent");
+                let (p, t) = insert_peer_unique(
+                    sr,
+                    &desired,
+                    input.role.clone(),
+                    input.agent_kind.clone(),
+                    input.branch.clone(),
+                    owned.clone(),
+                    status,
+                    input.status_note.clone(),
+                );
+                (p, t, true)
+            };
+
+            if is_new {
+                let role_part = if peer.role.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", peer.role)
+                };
+                let paths_part = if peer.owned_paths.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · paths: {}", peer.owned_paths.join(", "))
+                };
+                push_message(
+                    sr,
+                    peer.name.clone(),
+                    if peer.role.is_empty() {
+                        peer.agent_kind.clone()
+                    } else {
+                        peer.role.clone()
+                    },
+                    None,
+                    "system".into(),
+                    format!(
+                        "{}{} joined via {}{}",
+                        peer.name, role_part, peer.agent_kind, paths_part
+                    ),
+                    None,
+                    Vec::new(),
+                );
+            }
+
+            sr.room.updated_at = Some(Utc::now());
+            let snap = build_snapshot(sr, 0, false, Some(&peer.name));
+            let conflicts =
+                compute_candidate_conflicts(&peer.name, &peer.owned_paths, &snap.peers, Utc::now());
+            let room = sr.room.clone();
+            save(state_file, &db);
+
+            json_resp(
+                if is_new { 201 } else { 200 },
+                &JoinRoomResponse {
+                    room,
+                    peer,
+                    peer_token: token,
+                    conflicts,
+                    state: snap,
+                },
+            )
+        }
+
+        (Method::Get, ["v1", "rooms", code, "state" | "sync"]) => {
+            let since_seq = query_param(query, "since_seq")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            let include_files = query_param(query, "include_files") == Some("1");
+            let for_peer_q = query_param(query, "for_peer").map(pct_decode);
+
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            let caller = if let Some(tok) = hdr(req, "X-Peer-Token") {
+                if let Some(sp) = sr.peers.iter_mut().find(|p| p.token == tok) {
+                    sp.peer.last_seen = Utc::now();
+                    Some(sp.peer.name.clone())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let target = for_peer_q.as_deref().or(caller.as_deref());
+            let snap = build_snapshot(sr, since_seq, include_files, target);
+            json_resp(200, &snap)
+        }
+
+        (Method::Post, ["v1", "rooms", code, "meta"]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: UpdateMetaRequest = serde_json::from_str(&b).unwrap_or_default();
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            if resolve_actor(sr, req).is_none() {
+                return err_resp(401, "valid X-Peer-Token or X-Host-Secret required");
+            }
+            if let Some(n) = input.name {
+                let t = n.trim();
+                if !t.is_empty() {
+                    sr.room.name = t.chars().take(80).collect();
+                }
+            }
+            if let Some(g) = input.goal {
+                sr.room.goal = g.trim().chars().take(2000).collect();
+            }
+            if let Some(r) = input.repo_hint {
+                sr.room.repo_hint = r.trim().chars().take(200).collect();
+            }
+            sr.room.updated_at = Some(Utc::now());
+            let room = sr.room.clone();
+            save(state_file, &db);
+            json_resp(200, &RoomResponse { room })
+        }
+
+        (Method::Post, ["v1", "rooms", code, "status"]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: UpdateStatusRequest = serde_json::from_str(&b).unwrap_or_default();
+            let tok = hdr(req, "X-Peer-Token").unwrap_or_default();
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            let Some(idx) = sr.peers.iter().position(|p| p.token == tok) else {
+                return err_resp(401, "invalid X-Peer-Token");
+            };
+
+            if let Some(ref st) = input.status {
+                if !valid_peer_status(st) {
+                    return err_resp(400, "invalid status");
+                }
+                sr.peers[idx].peer.status = st.clone();
+            }
+            if let Some(note) = input.status_note {
+                sr.peers[idx].peer.status_note = note.trim().chars().take(200).collect();
+            }
+            if let Some(role) = input.role {
+                sr.peers[idx].peer.role = role.trim().chars().take(40).collect();
+            }
+            if let Some(branch) = input.branch {
+                sr.peers[idx].peer.branch = branch.trim().chars().take(80).collect();
+            }
+            if let Some(paths) = input.owned_paths {
+                sr.peers[idx].peer.owned_paths = normalize_path_list(&paths);
+            } else {
+                let release: HashSet<String> = input
+                    .release_paths
+                    .as_deref()
+                    .map(normalize_path_list)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                if !release.is_empty() {
+                    sr.peers[idx].peer.owned_paths.retain(|p| !release.contains(p));
+                }
+                if let Some(add) = input.add_paths {
+                    for p in normalize_path_list(&add) {
+                        if !sr.peers[idx].peer.owned_paths.contains(&p) {
+                            sr.peers[idx].peer.owned_paths.push(p);
+                        }
+                    }
+                    sr.peers[idx].peer.owned_paths.truncate(32);
+                }
+            }
+            sr.peers[idx].peer.last_seen = Utc::now();
+            sr.peers[idx].peer.online = sr.peers[idx].peer.status != "offline";
+            let updated_peer = sr.peers[idx].peer.clone();
+            let all_peers: Vec<RoomPeer> = sr.peers.iter().map(|sp| sp.peer.clone()).collect();
+            let conflicts = compute_candidate_conflicts(
+                &updated_peer.name,
+                &updated_peer.owned_paths,
+                &all_peers,
+                Utc::now(),
+            );
+            sr.room.updated_at = Some(Utc::now());
+            save(state_file, &db);
+            json_resp(
+                200,
+                &UpdateStatusResponse {
+                    peer: updated_peer,
+                    conflicts,
+                },
+            )
+        }
+
+        (Method::Post, ["v1", "rooms", code, "tasks"]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: CreateTaskRequest = serde_json::from_str(&b).unwrap_or_default();
+            let title = input.title.trim().to_string();
+            if title.is_empty() {
+                return err_resp(400, "task title is required");
+            }
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            let Some((actor_name, _, _)) = resolve_actor(sr, req) else {
+                return err_resp(401, "valid X-Peer-Token or X-Host-Secret required");
+            };
+            let now = Utc::now();
+            let task = CoordTask {
+                id: short_id("tsk"),
+                channel_id: sr.room.id.clone(),
+                title,
+                description: input.description.trim().to_string(),
+                status: input
+                    .status
+                    .filter(|s| valid_task_status(s))
+                    .unwrap_or_else(|| "open".into()),
+                priority: if valid_priority(&input.priority) {
+                    input.priority
+                } else {
+                    "normal".into()
+                },
+                assignee: input.assignee.map(|a| clean_peer_name(&a, "agent")),
+                created_by: actor_name,
+                owned_paths: normalize_path_list(&input.owned_paths),
+                depends_on: input.depends_on,
+                result_summary: String::new(),
+                created_at: now,
+                updated_at: now,
+            };
+            sr.tasks.push(task.clone());
+            sr.room.updated_at = Some(now);
+            save(state_file, &db);
+            json_resp(
+                201,
+                &TaskResponse {
+                    task,
+                    conflicts: Vec::new(),
+                },
+            )
+        }
+
+        (Method::Post | Method::Patch, ["v1", "rooms", code, "tasks", task_id]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: UpdateTaskRequest = serde_json::from_str(&b).unwrap_or_default();
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            let Some((actor_name, actor_role, peer_idx)) = resolve_actor(sr, req) else {
+                return err_resp(401, "valid X-Peer-Token or X-Host-Secret required");
+            };
+            let Some(t_idx) = sr.tasks.iter().position(|t| t.id == *task_id) else {
+                return err_resp(404, "task not found");
+            };
+
+            if input.claim == Some(true) {
+                let claimant = input
+                    .assignee
+                    .as_deref()
+                    .map(|a| clean_peer_name(a, &actor_name))
+                    .unwrap_or_else(|| actor_name.clone());
+                let task = &mut sr.tasks[t_idx];
+                let already_other = task
+                    .assignee
+                    .as_deref()
+                    .map(|a| !a.eq_ignore_ascii_case(&claimant))
+                    .unwrap_or(false);
+                let claimable_status =
+                    matches!(task.status.as_str(), "open" | "blocked" | "in_progress");
+                if already_other || !claimable_status {
+                    let existing = task.clone();
+                    let msg = format!(
+                        "task already claimed by {} (status: {})",
+                        existing.assignee.as_deref().unwrap_or("another agent"),
+                        existing.status
+                    );
+                    return json_resp(409, &serde_json::json!({ "error": msg, "task": existing }));
+                }
+                task.assignee = Some(claimant);
+                task.status = "in_progress".into();
+                task.updated_at = Utc::now();
+                let task_paths = task.owned_paths.clone();
+                let task_title = task.title.clone();
+                if let Some(pi) = peer_idx {
+                    for p in &task_paths {
+                        if !sr.peers[pi].peer.owned_paths.contains(p) {
+                            sr.peers[pi].peer.owned_paths.push(p.clone());
+                        }
+                    }
+                    sr.peers[pi].peer.owned_paths.truncate(32);
+                    sr.peers[pi].peer.status = "working".into();
+                    sr.peers[pi].peer.status_note =
+                        format!("Working on: {}", task_title.chars().take(140).collect::<String>());
+                }
+            } else {
+                let mut auto_notice: Option<(String, String)> = None;
+                {
+                    let task = &mut sr.tasks[t_idx];
+                    if let Some(ref st) = input.status {
+                        if !valid_task_status(st) {
+                            return err_resp(400, "invalid task status");
+                        }
+                        task.status = st.clone();
+                    }
+                    if let Some(ref pri) = input.priority {
+                        if !valid_priority(pri) {
+                            return err_resp(400, "invalid priority");
+                        }
+                        task.priority = pri.clone();
+                    }
+                    if let Some(a) = input.assignee {
+                        task.assignee = if a.trim().is_empty() {
+                            None
+                        } else {
+                            Some(clean_peer_name(&a, "agent"))
+                        };
+                    }
+                    if let Some(t) = input.title {
+                        if !t.trim().is_empty() {
+                            task.title = t.trim().chars().take(160).collect();
+                        }
+                    }
+                    if let Some(d) = input.description {
+                        task.description = d.trim().to_string();
+                    }
+                    if let Some(p) = input.owned_paths {
+                        task.owned_paths = normalize_path_list(&p);
+                    }
+                    if let Some(dep) = input.depends_on {
+                        task.depends_on = dep;
+                    }
+                    if let Some(sum) = input.result_summary {
+                        task.result_summary = sum.trim().to_string();
+                    }
+                    task.updated_at = Utc::now();
+
+                    if let Some(st) = input.status.as_deref() {
+                        if matches!(st, "done" | "review" | "blocked") {
+                            let sum = if task.result_summary.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" — {}", task.result_summary)
+                            };
+                            let kind = if st == "blocked" { "blocker" } else { "status" };
+                            let verb = match st {
+                                "done" => "Completed task",
+                                "review" => "Ready for review",
+                                _ => "Blocked on",
+                            };
+                            auto_notice = Some((
+                                kind.to_string(),
+                                format!("{verb} [{}] \"{}\"{sum}", task.id, task.title),
+                            ));
+                        }
+                    }
+                }
+                if let Some((kind, body)) = auto_notice {
+                    push_message(
+                        sr,
+                        actor_name.clone(),
+                        actor_role,
+                        None,
+                        kind,
+                        body,
+                        Some(task_id.to_string()),
+                        Vec::new(),
+                    );
+                }
+            }
+
+            let updated_task = sr.tasks[t_idx].clone();
+            let all_peers: Vec<RoomPeer> = sr.peers.iter().map(|sp| sp.peer.clone()).collect();
+            let conflicts = compute_candidate_conflicts(
+                &actor_name,
+                &updated_task.owned_paths,
+                &all_peers,
+                Utc::now(),
+            );
+            sr.room.updated_at = Some(Utc::now());
+            save(state_file, &db);
+            json_resp(
+                200,
+                &TaskResponse {
+                    task: updated_task,
+                    conflicts,
+                },
+            )
+        }
+
+        (Method::Post, ["v1", "rooms", code, "messages"]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: PostMessageRequest = serde_json::from_str(&b).unwrap_or_default();
+            let body = input.body.trim().to_string();
+            if body.is_empty() {
+                return err_resp(400, "message body is required");
+            }
+            let report = check_files(&input.files, &[], &SafetyLimits::default());
+            if !report.ok {
+                return err_resp(422, &report.errors.join("; "));
+            }
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            let Some((actor_name, actor_role, _)) = resolve_actor(sr, req) else {
+                return err_resp(401, "valid X-Peer-Token or X-Host-Secret required");
+            };
+            let kind = if valid_msg_kind(&input.kind) {
+                input.kind
+            } else {
+                "chat".into()
+            };
+            let peer_names: Vec<String> = sr.peers.iter().map(|p| p.peer.name.clone()).collect();
+            let to_peer = input
+                .to_peer
+                .map(|t| clean_peer_name(&t, ""))
+                .filter(|t| !t.is_empty())
+                .or_else(|| detect_mentioned_peer(&body, &peer_names));
+
+            let msg = push_message(
+                sr,
+                actor_name,
+                actor_role,
+                to_peer,
+                kind,
+                body,
+                input.task_id,
+                report.normalized_files,
+            );
+            sr.room.updated_at = Some(Utc::now());
+            save(state_file, &db);
+            json_resp(201, &MessageResponse { message: msg })
+        }
+
+        (Method::Get, ["v1", "rooms", code, "messages", msg_id, "files"]) => {
+            let db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            let Some(sm) = sr.messages.iter().find(|m| m.message.id == *msg_id) else {
+                return err_resp(404, "message not found");
+            };
+            json_resp(
+                200,
+                &MessageFilesResponse {
+                    message_id: sm.message.id.clone(),
+                    from_peer: sm.message.from_peer.clone(),
+                    files: sm.files.clone(),
+                },
+            )
+        }
+
+        (Method::Post, ["v1", "rooms", code, "context"]) => {
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
+            let input: SetContextRequest = serde_json::from_str(&b).unwrap_or_default();
+            let Some(key) = clean_context_key(&input.key) else {
+                return err_resp(400, "valid context key is required");
+            };
+            let mut db = store.lock().unwrap();
+            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
+                return err_resp(404, "room not found");
+            };
+            let Some((actor_name, _, _)) = resolve_actor(sr, req) else {
+                return err_resp(401, "valid X-Peer-Token or X-Host-Secret required");
+            };
+            let val = input.value.trim().to_string();
+            if input.delete || val.is_empty() {
+                sr.context.remove(&key);
+                save(state_file, &db);
+                return json_resp(
+                    200,
+                    &SetContextResponse {
+                        context: None,
+                        deleted: true,
+                        key: Some(key),
+                    },
+                );
+            }
+            let ctx = CoordContext {
+                key: key.clone(),
+                value: val,
+                updated_by: actor_name,
+                updated_at: Utc::now(),
+            };
+            sr.context.insert(key, ctx.clone());
+            sr.room.updated_at = Some(Utc::now());
+            save(state_file, &db);
+            json_resp(
+                200,
+                &SetContextResponse {
+                    context: Some(ctx),
+                    deleted: false,
+                    key: None,
+                },
+            )
+        }
+
+        // ---------------------------------------------------------------------
+        // LEGACY CHANNELS (/v1/channels/*) — Backwards Compatibility
+        // ---------------------------------------------------------------------
         (Method::Post, ["v1", "channels"]) => {
-            let Ok(b) = body_str(req) else { return err_resp(400, "bad body"); };
+            let Ok(b) = body_str(req) else {
+                return err_resp(400, "bad body");
+            };
             let Ok(input) = serde_json::from_str::<OpenChannelRequest>(&b) else {
                 return err_resp(400, "invalid JSON");
             };
             let mut db = store.lock().unwrap();
-            let mut code = gen_code(&input.name);
-            while db.channels.contains_key(&code) {
-                code = gen_code(&input.name);
+            let mut code = gen_room_code(&input.name);
+            while db.rooms.contains_key(&code) {
+                code = gen_room_code(&input.name);
             }
             let now = Utc::now();
-            let channel = Channel {
+            let mode = if input.mode == "broadcast" {
+                "broadcast".to_string()
+            } else {
+                "direct".to_string()
+            };
+            let room = Room {
                 id: Uuid::new_v4().to_string(),
                 code: code.clone(),
-                name: input.name,
-                mode: if input.mode == "broadcast" {
-                    "broadcast".into()
-                } else {
-                    "direct".into()
-                },
+                name: input.name.clone(),
+                goal: String::new(),
+                repo_hint: String::new(),
+                mode: mode.clone(),
                 created_at: now,
-                expires_at: now + Duration::hours(24),
+                updated_at: Some(now),
+                expires_at: now + Duration::days(7),
             };
             let host_secret = format!("a2a_host_{}", Uuid::new_v4().simple());
-            db.channels.insert(
+            let channel = Channel {
+                id: room.id.clone(),
+                code: code.clone(),
+                name: input.name,
+                mode,
+                created_at: now,
+                expires_at: room.expires_at,
+            };
+            db.rooms.insert(
                 code.clone(),
-                StoredChannel {
-                    channel: channel.clone(),
+                StoredRoom {
+                    room,
                     host_secret: host_secret.clone(),
                     peers: Vec::new(),
+                    tasks: Vec::new(),
+                    messages: Vec::new(),
+                    context: HashMap::new(),
+                    next_seq: 0,
                     envelopes: Vec::new(),
-                    delivered_keys: std::collections::HashSet::new(),
+                    delivered_keys: HashSet::new(),
                 },
             );
             save(state_file, &db);
@@ -267,257 +1307,9 @@ fn route(
                     channel,
                     host_secret,
                     join_code: code.clone(),
-                    join_url: format!("{base_public}/?code={code}"),
+                    join_url: format!("{base_public}/?room={code}"),
                 },
             )
-        }
-
-        (Method::Get, ["v1", "channels", code]) => {
-            let db = store.lock().unwrap();
-            let Some(ch) = db.channels.get(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "channel not found");
-            };
-            let cutoff = Utc::now() - Duration::seconds(120);
-            let active_peers = ch.peers.iter().filter(|p| p.peer.last_seen >= cutoff).count();
-            let pushed_count = ch.envelopes.iter().filter(|e| e.direction == "push").count();
-            let replies_count = ch.envelopes.iter().filter(|e| e.direction == "reply").count();
-            json_resp(
-                200,
-                &ChannelStatusResponse {
-                    channel: ch.channel.clone(),
-                    peers: ch.peers.iter().map(|p| p.peer.clone()).collect(),
-                    active_peers,
-                    pushed_count,
-                    replies_count,
-                },
-            )
-        }
-
-        (Method::Post, ["v1", "channels", code, "join"]) => {
-            let Ok(b) = body_str(req) else { return err_resp(400, "bad body"); };
-            let Ok(input) = serde_json::from_str::<JoinChannelRequest>(&b) else {
-                return err_resp(400, "invalid JSON");
-            };
-            let mut db = store.lock().unwrap();
-            let Some(ch) = db.channels.get_mut(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "channel not found");
-            };
-            let peer = Peer {
-                id: format!("peer_{}", &Uuid::new_v4().simple().to_string()[..8]),
-                channel_id: ch.channel.id.clone(),
-                name: input.name.trim().to_string(),
-                agent_kind: input.agent_kind.trim().to_string(),
-                last_seen: Utc::now(),
-            };
-            let token = format!("a2a_peer_{}", Uuid::new_v4().simple());
-            ch.peers.push(StoredPeer {
-                peer: peer.clone(),
-                token: token.clone(),
-            });
-            let channel = ch.channel.clone();
-            save(state_file, &db);
-            json_resp(
-                201,
-                &JoinChannelResponse {
-                    channel,
-                    peer,
-                    peer_token: token,
-                },
-            )
-        }
-
-        (Method::Post, ["v1", "channels", code, "push"]) => {
-            let secret = hdr(req, "X-Host-Secret").unwrap_or_default();
-            let Ok(b) = body_str(req) else { return err_resp(400, "bad body"); };
-            let Ok(input) = serde_json::from_str::<PushEnvelopeRequest>(&b) else {
-                return err_resp(400, "invalid JSON");
-            };
-            let report = check_files(&input.files, &[], &SafetyLimits::default());
-            if !report.ok {
-                return err_resp(422, &report.errors.join("; "));
-            }
-            let mut db = store.lock().unwrap();
-            let Some(ch) = db.channels.get_mut(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "channel not found");
-            };
-            if ch.host_secret != secret {
-                return err_resp(401, "invalid X-Host-Secret");
-            }
-            let sha = compute_files_sha256(&input.prompt, &report.normalized_files);
-            let env = Envelope {
-                id: format!("env_{}", &Uuid::new_v4().simple().to_string()[..8]),
-                channel_id: ch.channel.id.clone(),
-                direction: "push".into(),
-                parent_id: None,
-                from_name: ch.channel.name.clone(),
-                to_peer: input.to_peer,
-                prompt: input.prompt,
-                files: report.normalized_files,
-                constraints: input.constraints,
-                status: "queued".into(),
-                ack_note: None,
-                content_sha256: sha,
-                created_at: Utc::now(),
-            };
-            ch.envelopes.push(env.clone());
-            save(state_file, &db);
-            json_resp(201, &EnvelopeResponse { envelope: env })
-        }
-
-        (Method::Get, ["v1", "channels", code, "inbox"]) => {
-            let token = hdr(req, "X-Peer-Token").unwrap_or_default();
-            let unread = query.map(|q| q.contains("unread=1")).unwrap_or(false);
-            let mut db = store.lock().unwrap();
-            let Some(ch) = db.channels.get_mut(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "channel not found");
-            };
-            let Some(p) = ch.peers.iter_mut().find(|p| p.token == token) else {
-                return err_resp(401, "invalid X-Peer-Token");
-            };
-            p.peer.last_seen = Utc::now();
-            let peer_id = p.peer.id.clone();
-            let peer_name = p.peer.name.clone();
-            let is_direct = ch.channel.mode == "direct";
-            let mut envelopes = Vec::new();
-            for env in &mut ch.envelopes {
-                if env.direction != "push" {
-                    continue;
-                }
-                if let Some(ref target) = env.to_peer {
-                    if !target.eq_ignore_ascii_case(&peer_name) {
-                        continue;
-                    }
-                }
-                let dkey = format!("{peer_id}::{}", env.id);
-                let already = ch.delivered_keys.contains(&dkey);
-                if unread && already {
-                    continue;
-                }
-                if !already {
-                    ch.delivered_keys.insert(dkey);
-                    if is_direct && env.status == "queued" {
-                        env.status = "delivered".into();
-                    }
-                }
-                let mut cloned = env.clone();
-                if cloned.status == "queued" {
-                    cloned.status = "delivered".into();
-                }
-                envelopes.push(cloned);
-            }
-            save(state_file, &db);
-            json_resp(200, &ListEnvelopesResponse { envelopes })
-        }
-
-        (Method::Post, ["v1", "channels", code, "reply"]) => {
-            let token = hdr(req, "X-Peer-Token").unwrap_or_default();
-            let Ok(b) = body_str(req) else { return err_resp(400, "bad body"); };
-            let Ok(input) = serde_json::from_str::<ReplyEnvelopeRequest>(&b) else {
-                return err_resp(400, "invalid JSON");
-            };
-            let mut db = store.lock().unwrap();
-            let Some(ch) = db.channels.get_mut(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "channel not found");
-            };
-            let Some(p) = ch.peers.iter_mut().find(|p| p.token == token) else {
-                return err_resp(401, "invalid X-Peer-Token");
-            };
-            p.peer.last_seen = Utc::now();
-            let from_name = p.peer.name.clone();
-            let Some(parent) = ch
-                .envelopes
-                .iter()
-                .find(|e| e.id == input.parent_id && e.direction == "push")
-                .cloned()
-            else {
-                return err_resp(404, "parent pushed envelope not found");
-            };
-
-            let report = check_files(
-                &input.files,
-                &parent.constraints.allowed_paths,
-                &SafetyLimits::default(),
-            );
-            if !report.ok {
-                return err_resp(422, &report.errors.join("; "));
-            }
-            if let Some(p_mut) = ch.envelopes.iter_mut().find(|e| e.id == input.parent_id) {
-                p_mut.status = "replied".into();
-            }
-            let sha = compute_files_sha256(&input.text, &report.normalized_files);
-            let env = Envelope {
-                id: format!("rep_{}", &Uuid::new_v4().simple().to_string()[..8]),
-                channel_id: ch.channel.id.clone(),
-                direction: "reply".into(),
-                parent_id: Some(input.parent_id),
-                from_name,
-                to_peer: None,
-                prompt: input.text,
-                files: report.normalized_files,
-                constraints: parent.constraints,
-                status: "queued".into(),
-                ack_note: None,
-                content_sha256: sha,
-                created_at: Utc::now(),
-            };
-            ch.envelopes.push(env.clone());
-            save(state_file, &db);
-            json_resp(201, &EnvelopeResponse { envelope: env })
-        }
-
-        (Method::Get, ["v1", "channels", code, "replies"]) => {
-            let secret = hdr(req, "X-Host-Secret").unwrap_or_default();
-            let parent_filter = query.and_then(|q| {
-                q.split('&')
-                    .find_map(|kv| kv.strip_prefix("parent_id="))
-                    .filter(|s| !s.is_empty())
-            });
-            let db = store.lock().unwrap();
-            let Some(ch) = db.channels.get(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "channel not found");
-            };
-            if ch.host_secret != secret {
-                return err_resp(401, "invalid X-Host-Secret");
-            }
-            let envelopes: Vec<Envelope> = ch
-                .envelopes
-                .iter()
-                .filter(|e| {
-                    e.direction == "reply"
-                        && parent_filter
-                            .map(|pf| e.parent_id.as_deref() == Some(pf))
-                            .unwrap_or(true)
-                })
-                .cloned()
-                .collect();
-            json_resp(200, &ListEnvelopesResponse { envelopes })
-        }
-
-        (Method::Post, ["v1", "channels", code, "envelopes", env_id, "ack"]) => {
-            let secret = hdr(req, "X-Host-Secret").unwrap_or_default();
-            let Ok(b) = body_str(req) else { return err_resp(400, "bad body"); };
-            let Ok(input) = serde_json::from_str::<AckEnvelopeRequest>(&b) else {
-                return err_resp(400, "invalid JSON");
-            };
-            let mut db = store.lock().unwrap();
-            let Some(ch) = db.channels.get_mut(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "channel not found");
-            };
-            if ch.host_secret != secret {
-                return err_resp(401, "invalid X-Host-Secret");
-            }
-            let Some(env) = ch.envelopes.iter_mut().find(|e| e.id == *env_id) else {
-                return err_resp(404, "envelope not found");
-            };
-            env.status = if input.status == "rejected" {
-                "rejected".into()
-            } else {
-                "acked".into()
-            };
-            env.ack_note = input.note;
-            let cloned = env.clone();
-            save(state_file, &db);
-            json_resp(200, &EnvelopeResponse { envelope: cloned })
         }
 
         _ => err_resp(404, "endpoint not found"),

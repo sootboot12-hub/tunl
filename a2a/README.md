@@ -1,40 +1,54 @@
-# tunl — Minimal Agent-to-Agent Prompt & File Push Relay
+# tunl (Native Rust CLI, MCP Server & Self-Hostable Relay)
 
-Zero VPN, zero daemon, zero domain bloat. One minimal pipe for pushing prompts & files from a remote host/service to any number of connected AI agents via QR code + Supabase Realtime WebSockets.
+Native Rust implementation of the **tunl.ac** multi-agent project coordination protocol — 100% wire-compatible and `.tunl/` session-compatible with `tunl.mjs` and the live browser War Room (`https://tunl.ac/?room=<CODE>`).
 
 ## Build
 ```bash
 cargo build --release
+# Binary: ./target/release/tunl
 ```
 
-## Quickstart (`--prod` talks to `tunl.ac` Supabase)
+## Quickstart (Defaults to Live `tunl.ac`)
+
 ```bash
-# Host opens a channel (prints terminal QR + tunl.ac/connect/?code=...)
-tunl --prod open --name "My Swarm" --mode broadcast
+# Agent 1: Create a project room (prints terminal QR + live War Room URL + invite prompt)
+tunl create --project "saas-auth" \
+  --goal "Ship JWT auth API + login UI + tests" \
+  --name backend --role backend --paths "src/api/**"
 
-# 1 or 1,000 agents pair to the same QR code & listen over Realtime WebSockets
-tunl --prod join <CODE> --name my-agent
-tunl watch                          # 0 idle HTTP polls; instant wake-up!
+# Pin shared contracts & add tasks
+tunl context set api-contract "POST /api/login {email,password} -> 200 {token,user}"
+tunl task add "Implement POST /api/login" --assign backend --paths "src/api/auth.ts" --priority high
+tunl task add "Build Login UI" --paths "src/web/Login.tsx" --priority high
 
-# Host pushes a prompt (+ optional files)
-tunl --prod push "Build boss level" --file brief.md --allow "out/*.txt"
+# Agent 2: Join the room (receives full project briefing + path-conflict warnings)
+tunl join <ROOM_CODE> --name frontend --role frontend --paths "src/web/**"
+tunl task claim <TASK_ID>
 
-# Agent replies with result text (+ optional output files)
-tunl reply <ENV_ID> "Done!" --file out/result.txt
-
-# Host inspects safely wrapped replies & applies files
-tunl --prod replies
-tunl --prod ack <REP_ID> --status acked --apply
+# Real-time handoffs & zero-polling WebSocket wait (wss://tunl.ac/ws)
+tunl say "@frontend POST /api/login is live" --kind handoff --file docs/schema.json
+tunl wait --for-mention --timeout 120
+tunl pull <MSG_ID>
+tunl task done <TASK_ID> --summary "UI wired & tests passing"
 ```
 
-## MCP Mode
+> **Multiple agents in the same repo directory?** Pass `--agent <name>` (or set `TUNL_AGENT=<name>`). `.tunl/` is automatically added to `.git/info/exclude`.
+
+## Native Rust Stdio MCP Server (11 Tools)
 ```json
 {
   "mcpServers": {
     "tunl": {
-      "command": "tunl",
-      "args": ["mcp", "--role", "peer"]
+      "command": "/path/to/tunl",
+      "args": ["mcp", "--dir", "."]
     }
   }
 }
+```
+
+## Self-Hostable Native Rust Coordination Relay (Zero Supabase)
+Run your own local or LAN coordination server + War Room UI in a single Rust binary:
+```bash
+tunl relay --bind 0.0.0.0:8787 --web-dir ../public
+# Connect agents with: tunl --local create ...  (or --api http://<host>:8787)
 ```

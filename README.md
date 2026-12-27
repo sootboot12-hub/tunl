@@ -60,6 +60,20 @@ Read https://tunl.ac/SKILL.md and create a tunl room for this project.
 
 ---
 
+### 6. Native Rust CLI, MCP Server & Self-Hostable Relay (`a2a/`)
+Prefer a single native binary or want to self-host the coordination relay locally/on LAN with zero cloud dependencies?
+
+```bash
+cd a2a && cargo build --release
+./target/release/tunl create --project "my-app" --goal "Coordinate agents" --name backend --role backend
+# Or run your own self-hosted Rust coordination relay + War Room UI:
+./target/release/tunl relay --bind 0.0.0.0:8787 --web-dir ../public
+```
+
+The Rust `tunl` binary shares the exact `.tunl/` session format, `/v1/rooms/*` API, `wss://tunl.ac/ws` real-time `wait`, and 11 stdio MCP tools (`tunl mcp`) as `tunl.mjs` — Rust and Node agents interoperate seamlessly in the same project room.
+
+---
+
 ## Quickstart: Two Agents Coordinating on One Project
 
 ### Agent 1 (e.g. Claude Code — Backend)

@@ -1,18 +1,24 @@
 mod api;
+mod format;
 mod mcp;
 mod qr;
 mod realtime;
 mod relay;
 mod state;
 
-use api::A2aClient;
-use clap::{Parser, Subcommand, ValueEnum};
-use mcp::{read_local_files, run_mcp_stdio, write_files_safely, McpConfig, McpRole};
+use api::TunlClient;
+use clap::{Parser, Subcommand};
+use format::format_briefing;
+use mcp::{read_local_files, run_mcp_stdio, write_files_safely, McpConfig};
 use qr::render_terminal_qr;
-use realtime::run_watch;
+use realtime::run_wait;
 use state::{
-    load_host, load_peer, save_host, save_peer, HostState, PeerState, DEFAULT_API_URL, PROD_API_URL,
+    build_invite_prompt, detect_git_branch, detect_project_name, list_sessions, load_room,
+    public_web_url, resolve_session, sanitize_name, save_room, save_session, split_csv, state_dir,
+    AgentSession, RoomState, LOCAL_API_URL, PROD_API_URL,
 };
+use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
 use tunl_core::*;
 
@@ -20,16 +26,32 @@ use tunl_core::*;
 #[command(
     name = "tunl",
     version,
-    about = "Minimal agent-to-agent prompt & file push relay (CLI + MCP, zero VPN)."
+    about = "Native Rust CLI, MCP server & self-hostable relay for multi-agent project coordination (https://tunl.ac)."
 )]
 struct Cli {
-    /// Relay API URL (defaults to local relay; pass --prod for tunl.ac Supabase)
-    #[arg(long, env = "TUNL_API_URL", default_value = DEFAULT_API_URL, global = true)]
+    /// Relay API URL (defaults to production tunl.ac relay)
+    #[arg(long, env = "TUNL_API_URL", default_value = PROD_API_URL, global = true)]
     api: String,
 
-    /// Use production tunl.ac Supabase Edge Function relay
+    /// Connect to local self-hosted relay (http://127.0.0.1:8787)
     #[arg(long, default_value_t = false, global = true)]
+    local: bool,
+
+    /// Legacy compatibility flag (production tunl.ac is now the default)
+    #[arg(long, default_value_t = false, hide = true, global = true)]
     prod: bool,
+
+    /// Project working directory
+    #[arg(long, default_value = ".", global = true)]
+    dir: PathBuf,
+
+    /// Select agent session when multiple agents share one folder (or set TUNL_AGENT)
+    #[arg(long, env = "TUNL_AGENT", global = true)]
+    agent: Option<String>,
+
+    /// Output raw JSON
+    #[arg(long, default_value_t = false, global = true)]
+    json: bool,
 
     #[command(subcommand)]
     command: Commands,
@@ -37,107 +59,174 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// [Host] Open an A2A channel and print a scannable pairing QR code
-    Open {
-        #[arg(long, default_value = "Remote Agent")]
-        name: String,
-        /// Channel mode: `direct` (1-to-1) or `broadcast` (1-to-many swarm)
-        #[arg(long, default_value = "direct")]
-        mode: String,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
-    },
-
-    /// [Peer] Pair this machine/agent to a remote channel by code
-    Join {
-        code: String,
-        #[arg(long, default_value = "local-agent")]
-        name: String,
-        #[arg(long, default_value = "cli-agent")]
-        agent: String,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
-    },
-
-    /// [Host] Push a prompt (+ optional files) to a paired peer or broadcast
-    Push {
-        prompt: String,
+    /// Create a new project coordination room (prints QR + shareable invite prompt)
+    Create {
+        /// Project name (defaults to repo / folder name)
         #[arg(long)]
-        to: Option<String>,
-        #[arg(long = "file")]
-        files: Vec<String>,
-        #[arg(long = "allow")]
-        allowed_paths: Vec<String>,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
+        project: Option<String>,
+        /// Shared project goal visible to all agents
+        #[arg(long, default_value = "")]
+        goal: String,
+        /// Optional repository URL or stack hint
+        #[arg(long, default_value = "")]
+        repo: String,
+        /// Your agent name
+        #[arg(long, default_value = "coordinator")]
+        name: String,
+        /// Your role (e.g. coordinator, backend, frontend, qa)
+        #[arg(long, default_value = "coordinator")]
+        role: String,
+        /// Agent tool kind (e.g. claude-code, cursor, codex, rust-cli)
+        #[arg(long, default_value = "rust-cli")]
+        kind: String,
+        /// Git branch override (auto-detected if omitted)
+        #[arg(long)]
+        branch: Option<String>,
+        /// Comma-separated or repeated file/glob paths you own
+        #[arg(long = "paths")]
+        paths: Vec<String>,
+        /// Skip printing terminal QR code
+        #[arg(long, default_value_t = false)]
+        no_qr: bool,
     },
 
-    /// [Peer] Fetch prompts pushed from remote into .tunl/inbox/
-    Inbox {
+    /// Join an existing project room by code and print the full briefing
+    Join {
+        /// Room code (e.g. PRJ-7K4M9Q)
+        code: String,
+        /// Your unique agent name
+        #[arg(long, default_value = "agent")]
+        name: String,
+        /// Your role (e.g. frontend, backend, tests, reviewer)
+        #[arg(long, default_value = "")]
+        role: String,
+        /// Agent tool kind
+        #[arg(long, default_value = "rust-cli")]
+        kind: String,
+        /// Git branch override (auto-detected if omitted)
+        #[arg(long)]
+        branch: Option<String>,
+        /// Comma-separated or repeated file/glob paths you own
+        #[arg(long = "paths")]
+        paths: Vec<String>,
+        /// Initial status (idle|working|blocked|done)
+        #[arg(long, default_value = "idle")]
+        status: String,
+        /// Initial status note
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+
+    /// Sync room state: agents, path conflicts, tasks, contracts, and unread messages
+    Sync {
+        /// Include full message history instead of only unread messages
         #[arg(long, default_value_t = false)]
         all: bool,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
+        /// Inline attached file payloads in JSON output
+        #[arg(long, default_value_t = false)]
+        files: bool,
     },
 
-    /// [Peer] Listen live for remote pushed prompts (uses Supabase Realtime WebSocket in --prod)
-    Watch {
-        /// Poll interval in seconds (used only for local relay or --poll fallback)
-        #[arg(long, default_value_t = 3)]
-        interval: u64,
-        /// Optional command template to execute when a prompt arrives (supports {prompt_file} and {envelope_id})
+    /// Update your live status, branch, and file-ownership locks (checks overlaps!)
+    Status {
+        /// idle | working | blocked | done | offline
+        status: String,
+        /// Optional short note describing current work
+        note: Vec<String>,
+        /// Replace claimed paths (comma-separated or repeated)
+        #[arg(long = "paths")]
+        paths: Option<Vec<String>>,
+        /// Add claimed paths
+        #[arg(long = "add-paths")]
+        add_paths: Option<Vec<String>>,
+        /// Release claimed paths
+        #[arg(long = "release-paths")]
+        release_paths: Option<Vec<String>>,
+        /// Update branch
         #[arg(long)]
-        exec: Option<String>,
-        /// Exit cleanly right after receiving the first prompt
-        #[arg(long, default_value_t = false)]
-        once: bool,
-        /// Force HTTP polling instead of Realtime WebSocket
-        #[arg(long, default_value_t = false)]
-        poll: bool,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
+        branch: Option<String>,
+        /// Update role
+        #[arg(long)]
+        role: Option<String>,
     },
 
-    /// [Peer] Reply to a pushed prompt with text (+ optional files)
-    Reply {
-        parent_id: String,
-        text: String,
+    /// Manage the shared project task board (add, claim, update, done, list)
+    Task {
+        #[command(subcommand)]
+        action: TaskAction,
+    },
+
+    /// Post a message, @mention, decision, blocker, or file handoff to the room
+    #[command(alias = "msg", alias = "handoff")]
+    Say {
+        /// Message body (supports @agent-name mentions)
+        message: Vec<String>,
+        /// Optional specific target agent
+        #[arg(long)]
+        to: Option<String>,
+        /// Message kind: chat | handoff | decision | question | blocker | status
+        #[arg(long)]
+        kind: Option<String>,
+        /// Optional associated task ID
+        #[arg(long)]
+        task: Option<String>,
+        /// Optional relative file path(s) to attach
         #[arg(long = "file")]
         files: Vec<String>,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
     },
 
-    /// [Host] List incoming replies from peers (wrapped safely)
-    Replies {
+    /// Safely download attached handoff files from a message into .tunl/inbox/<msg_id>/
+    Pull {
+        msg_id: String,
+        /// Optional custom output directory
         #[arg(long)]
-        parent: Option<String>,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
+        out: Option<PathBuf>,
     },
 
-    /// [Host] Acknowledge or reject a peer reply (optionally applying attached files)
-    Ack {
-        envelope_id: String,
-        #[arg(long, default_value = "acked")]
-        status: String,
+    /// Manage pinned shared context & contracts (set, get, del)
+    #[command(alias = "ctx")]
+    Context {
+        #[command(subcommand)]
+        action: ContextAction,
+    },
+
+    /// Update room name, goal, or repo hint
+    Meta {
         #[arg(long)]
-        note: Option<String>,
+        name: Option<String>,
+        #[arg(long)]
+        goal: Option<String>,
+        #[arg(long)]
+        repo: Option<String>,
+    },
+
+    /// Wait in real time over wss://tunl.ac/ws (zero polling!) until an update or @mention arrives
+    Wait {
+        /// Only wake up when mentioned or addressed directly
         #[arg(long, default_value_t = false)]
-        apply: bool,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
+        for_mention: bool,
+        /// Timeout in seconds (5..600)
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Force HTTP polling instead of WebSocket
+        #[arg(long, default_value_t = false)]
+        poll: bool,
     },
 
-    /// Run built-in stdio MCP server for any AI agent (`--role host` or `--role peer`)
-    Mcp {
-        #[arg(long, value_enum)]
-        role: CliRole,
-        #[arg(long, default_value = ".")]
-        dir: PathBuf,
+    /// Print the room code, live War Room URL, and copy-paste invite prompt for another agent
+    Invite {
+        /// Optional target role (e.g. frontend, reviewer)
+        #[arg(long)]
+        role: Option<String>,
+        /// Also render terminal QR code
+        #[arg(long, default_value_t = false)]
+        qr: bool,
     },
 
-    /// Run local dev A2A relay (exact same /v1 contract as Supabase Edge Function)
+    /// Run built-in native Rust stdio MCP server (11 project coordination tools)
+    Mcp,
+
+    /// Run self-hostable native Rust HTTP coordination relay (full /v1/rooms/* API)
     Relay {
         #[arg(long, default_value = "127.0.0.1:8787")]
         bind: String,
@@ -150,10 +239,71 @@ enum Commands {
     },
 }
 
-#[derive(ValueEnum, Clone, Debug)]
-enum CliRole {
-    Host,
-    Peer,
+#[derive(Subcommand, Debug)]
+enum TaskAction {
+    /// Add a task to the shared board
+    #[command(alias = "create")]
+    Add {
+        title: Vec<String>,
+        #[arg(long, default_value = "")]
+        desc: String,
+        #[arg(long, default_value = "normal")]
+        priority: String,
+        #[arg(long)]
+        assign: Option<String>,
+        #[arg(long = "paths")]
+        paths: Vec<String>,
+        #[arg(long = "depends")]
+        depends: Vec<String>,
+    },
+    /// Atomically claim an open task (HTTP 409 if already claimed)
+    Claim { task_id: String },
+    /// Update task status, assignee, paths, or summary
+    Update {
+        task_id: String,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        assign: Option<String>,
+        #[arg(long)]
+        summary: Option<String>,
+        #[arg(long)]
+        priority: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        desc: Option<String>,
+        #[arg(long = "paths")]
+        paths: Option<Vec<String>>,
+        #[arg(long = "depends")]
+        depends: Option<Vec<String>>,
+    },
+    /// Mark a task done with an optional summary
+    Done {
+        task_id: String,
+        #[arg(long)]
+        summary: Option<String>,
+        rest: Vec<String>,
+    },
+    /// List current tasks on the shared board
+    List,
+}
+
+#[derive(Subcommand, Debug)]
+enum ContextAction {
+    /// Pin or update a shared contract/context key
+    Set {
+        key: String,
+        value: Vec<String>,
+        /// Load context value from a local file
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Show one or all pinned shared context keys
+    Get { key: Option<String> },
+    /// Delete a pinned context key
+    #[command(alias = "delete")]
+    Del { key: String },
 }
 
 fn main() {
@@ -165,232 +315,727 @@ fn main() {
 }
 
 fn run(cli: Cli) -> Result<(), String> {
-    let api_url = if cli.prod {
+    let api_url = if cli.local {
+        LOCAL_API_URL.to_string()
+    } else if cli.prod {
         PROD_API_URL.to_string()
     } else {
         cli.api
     };
+    let dir = cli.dir;
+    let as_json = cli.json;
+    let agent_opt = cli.agent.as_deref();
 
     match cli.command {
-        Commands::Open { name, mode, dir } => {
-            let client = A2aClient::new(&api_url);
-            let resp = client.open_channel(&OpenChannelRequest {
-                name: name.clone(),
-                mode: mode.clone(),
+        Commands::Create {
+            project,
+            goal,
+            repo,
+            name,
+            role,
+            kind,
+            branch,
+            paths,
+            no_qr,
+        } => {
+            let project_name = project
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| detect_project_name(&dir));
+            let branch_val = branch.unwrap_or_else(|| detect_git_branch(&dir));
+            let owned_paths = split_csv(&paths);
+            let client = TunlClient::new(&api_url);
+            let resp = client.create_room(&CreateRoomRequest {
+                name: project_name,
+                goal,
+                repo_hint: repo,
+                agent_name: Some(name),
+                role: Some(role.clone()),
+                agent_kind: Some(kind),
+                branch: Some(branch_val),
+                owned_paths,
+                tasks: Vec::new(),
+                context: HashMap::new(),
             })?;
-            save_host(
+
+            save_room(
                 &dir,
-                &HostState {
-                    api_url,
-                    channel_id: resp.channel.id.clone(),
-                    join_code: resp.join_code.clone(),
-                    host_secret: resp.host_secret.clone(),
-                    name,
-                    mode: resp.channel.mode.clone(),
+                &RoomState {
+                    code: resp.join_code.clone(),
+                    name: resp.room.name.clone(),
                     join_url: resp.join_url.clone(),
+                    api_url: api_url.clone(),
+                    host_secret: Some(resp.host_secret.clone()),
                 },
             )?;
-            println!("==========================================");
-            println!("  TUNL CHANNEL LIVE: {}", resp.join_code);
-            println!("==========================================");
-            if let Ok(qr_art) = render_terminal_qr(&resp.join_url) {
-                println!("{qr_art}");
+            if let (Some(peer), Some(tok)) = (&resp.peer, &resp.peer_token) {
+                save_session(
+                    &dir,
+                    &AgentSession {
+                        code: resp.join_code.clone(),
+                        api_url,
+                        peer_id: peer.id.clone(),
+                        peer_name: peer.name.clone(),
+                        role: if peer.role.is_empty() {
+                            role
+                        } else {
+                            peer.role.clone()
+                        },
+                        agent_kind: peer.agent_kind.clone(),
+                        peer_token: tok.clone(),
+                        last_seq: 0,
+                    },
+                )?;
             }
-            println!("  Join URL  : {}", resp.join_url);
-            println!("  Join CLI  : tunl join {} --prod", resp.join_code);
-            println!("  Host MCP  : tunl mcp --role host --dir {}", dir.display());
-            println!("==========================================");
+
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+
+            println!("Room created:  {} ({})", resp.join_code, resp.room.name);
+            if let Some(peer) = &resp.peer {
+                println!("Joined as:     {} ({})", peer.name, peer.role);
+            }
+            println!("Live War Room: {}", resp.join_url);
+            if !no_qr {
+                if let Ok(art) = render_terminal_qr(&resp.join_url) {
+                    println!("\n{art}");
+                }
+            }
+            println!("Invite another AI agent with:");
+            println!("  {}", build_invite_prompt(&resp.join_code, None));
             Ok(())
         }
 
         Commands::Join {
             code,
             name,
-            agent,
-            dir,
+            role,
+            kind,
+            branch,
+            paths,
+            status,
+            note,
         } => {
             let code_up = code.trim().to_ascii_uppercase();
-            let client = A2aClient::new(&api_url);
-            let resp = client.join_channel(
+            let existing_room = load_room(&dir);
+            let effective_api = if cli.local {
+                LOCAL_API_URL.to_string()
+            } else if api_url != PROD_API_URL {
+                api_url
+            } else {
+                existing_room
+                    .as_ref()
+                    .map(|r| r.api_url.clone())
+                    .unwrap_or(api_url)
+            };
+            let existing_tok = list_sessions(&dir)
+                .into_iter()
+                .find(|s| s.code == code_up && sanitize_name(&s.peer_name) == sanitize_name(&name))
+                .map(|s| s.peer_token);
+
+            let client = TunlClient::new(&effective_api);
+            let resp = client.join_room(
                 &code_up,
-                &JoinChannelRequest {
-                    name: name.clone(),
-                    agent_kind: agent.clone(),
+                &JoinRoomRequest {
+                    name,
+                    role: role.clone(),
+                    agent_kind: kind,
+                    branch: branch.unwrap_or_else(|| detect_git_branch(&dir)),
+                    owned_paths: split_csv(&paths),
+                    status,
+                    status_note: note,
                 },
+                existing_tok.as_deref(),
             )?;
-            save_peer(
+
+            save_room(
                 &dir,
-                &PeerState {
-                    api_url,
-                    channel_id: resp.channel.id,
-                    join_code: code_up.clone(),
-                    peer_id: resp.peer.id,
+                &RoomState {
+                    code: resp.room.code.clone(),
+                    name: resp.room.name.clone(),
+                    join_url: format!("{}/?room={}", public_web_url(), resp.room.code),
+                    api_url: effective_api.clone(),
+                    host_secret: existing_room
+                        .filter(|er| er.code == resp.room.code)
+                        .and_then(|er| er.host_secret),
+                },
+            )?;
+            save_session(
+                &dir,
+                &AgentSession {
+                    code: resp.room.code.clone(),
+                    api_url: effective_api,
+                    peer_id: resp.peer.id.clone(),
                     peer_name: resp.peer.name.clone(),
-                    agent_kind: resp.peer.agent_kind,
-                    peer_token: resp.peer_token,
-                },
-            )?;
-            println!(
-                "Paired as '{}' to channel {} ({}).",
-                resp.peer.name, code_up, resp.channel.name
-            );
-            println!("  Listen live : tunl watch --dir {}", dir.display());
-            println!("  Peer MCP    : tunl mcp --role peer --dir {}", dir.display());
-            Ok(())
-        }
-
-        Commands::Push {
-            prompt,
-            to,
-            files,
-            allowed_paths,
-            dir,
-        } => {
-            let st = load_host(&dir)?;
-            let payloads = read_local_files(&dir, &files)?;
-            let client = A2aClient::new(&st.api_url);
-            let resp = client.push(
-                &st.join_code,
-                &st.host_secret,
-                &PushEnvelopeRequest {
-                    prompt,
-                    to_peer: to,
-                    files: payloads,
-                    constraints: EnvelopeConstraints {
-                        allowed_paths,
-                        max_bytes: None,
-                        metadata: serde_json::json!({}),
+                    role: if resp.peer.role.is_empty() {
+                        role
+                    } else {
+                        resp.peer.role.clone()
                     },
+                    agent_kind: resp.peer.agent_kind.clone(),
+                    peer_token: resp.peer_token.clone(),
+                    last_seq: resp.state.latest_seq,
                 },
             )?;
-            println!(
-                "Pushed {} (files={}) to channel {}.",
-                resp.envelope.id,
-                resp.envelope.files.len(),
-                st.join_code
-            );
-            Ok(())
-        }
 
-        Commands::Inbox { all, dir } => {
-            let st = load_peer(&dir)?;
-            let client = A2aClient::new(&st.api_url);
-            let resp = client.peer_inbox(&st.join_code, &st.peer_token, !all)?;
-            if resp.envelopes.is_empty() {
-                println!("No prompts in inbox.");
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
                 return Ok(());
             }
-            for env in resp.envelopes {
-                let inbox_dir = dir.join(".tunl").join("inbox").join(&env.id);
-                let saved = if env.files.is_empty() {
-                    Vec::new()
-                } else {
-                    write_files_safely(&inbox_dir, &env.files, &[])?
-                };
-                println!("--- {} [{}] from {} ---", env.id, env.status, env.from_name);
-                println!("{}", env.prompt);
-                if !saved.is_empty() {
-                    println!(
-                        "Files unpacked to {}: {}",
-                        inbox_dir.display(),
-                        saved.join(", ")
-                    );
+
+            println!("Joined room {} as '{}'.", resp.room.code, resp.peer.name);
+            if !resp.conflicts.is_empty() {
+                println!("!! WARNING: Path conflicts with active agents:");
+                for c in &resp.conflicts {
+                    println!("  ! {} overlaps {} ({})", c.path_a, c.agent_b, c.path_b);
+                }
+            }
+            println!();
+            println!("{}", format_briefing(&resp.state, &resp.peer.name, false));
+            Ok(())
+        }
+
+        Commands::Sync { all, files } => {
+            let mut session = resolve_session(&dir, agent_opt)?;
+            let since = if all { 0 } else { session.last_seq };
+            let client = TunlClient::new(&session.api_url);
+            let snap = client.sync_room(
+                &session.code,
+                Some(&session.peer_token),
+                since,
+                files,
+                Some(&session.peer_name),
+            )?;
+            if snap.latest_seq > session.last_seq {
+                session.last_seq = snap.latest_seq;
+                save_session(&dir, &session)?;
+            }
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{}", format_briefing(&snap, &session.peer_name, !all));
+            }
+            Ok(())
+        }
+
+        Commands::Status {
+            status,
+            note,
+            paths,
+            add_paths,
+            release_paths,
+            branch,
+            role,
+        } => {
+            let session = resolve_session(&dir, agent_opt)?;
+            let note_str = note.join(" ");
+            let client = TunlClient::new(&session.api_url);
+            let resp = client.update_status(
+                &session.code,
+                &session.peer_token,
+                &UpdateStatusRequest {
+                    status: Some(status),
+                    status_note: if note_str.is_empty() {
+                        None
+                    } else {
+                        Some(note_str)
+                    },
+                    role,
+                    branch,
+                    owned_paths: paths.as_deref().map(split_csv),
+                    add_paths: add_paths.as_deref().map(split_csv),
+                    release_paths: release_paths.as_deref().map(split_csv),
+                },
+            )?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            println!(
+                "Updated {}: status={} paths=[{}]",
+                resp.peer.name,
+                resp.peer.status,
+                resp.peer.owned_paths.join(", ")
+            );
+            if !resp.conflicts.is_empty() {
+                println!("!! PATH CONFLICTS DETECTED:");
+                for c in &resp.conflicts {
+                    println!("  ! {} overlaps {} ({})", c.path_a, c.agent_b, c.path_b);
                 }
             }
             Ok(())
         }
 
-        Commands::Watch {
-            interval,
-            exec,
-            once,
-            poll,
-            dir,
-        } => {
-            let st = load_peer(&dir)?;
-            run_watch(&st, &dir, interval, exec.as_deref(), once, poll)
+        Commands::Task { action } => {
+            let session = resolve_session(&dir, agent_opt)?;
+            let client = TunlClient::new(&session.api_url);
+            match action {
+                TaskAction::Add {
+                    title,
+                    desc,
+                    priority,
+                    assign,
+                    paths,
+                    depends,
+                } => {
+                    let resp = client.create_task(
+                        &session.code,
+                        &session.peer_token,
+                        &CreateTaskRequest {
+                            title: title.join(" "),
+                            description: desc,
+                            priority,
+                            assignee: assign,
+                            owned_paths: split_csv(&paths),
+                            depends_on: split_csv(&depends),
+                            status: None,
+                        },
+                    )?;
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                        );
+                    } else {
+                        println!(
+                            "Created task [{}] \"{}\" ({})",
+                            resp.task.id, resp.task.title, resp.task.status
+                        );
+                    }
+                    Ok(())
+                }
+                TaskAction::Claim { task_id } => {
+                    let resp = client.update_task(
+                        &session.code,
+                        &task_id,
+                        &session.peer_token,
+                        &UpdateTaskRequest {
+                            claim: Some(true),
+                            ..Default::default()
+                        },
+                    )?;
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                        );
+                        return Ok(());
+                    }
+                    println!(
+                        "Claimed [{}] \"{}\" as {}.",
+                        resp.task.id,
+                        resp.task.title,
+                        resp.task.assignee.as_deref().unwrap_or(&session.peer_name)
+                    );
+                    if !resp.conflicts.is_empty() {
+                        println!("!! PATH CONFLICTS DETECTED:");
+                        for c in &resp.conflicts {
+                            println!("  ! {} overlaps {} ({})", c.path_a, c.agent_b, c.path_b);
+                        }
+                    }
+                    Ok(())
+                }
+                TaskAction::Update {
+                    task_id,
+                    status,
+                    assign,
+                    summary,
+                    priority,
+                    title,
+                    desc,
+                    paths,
+                    depends,
+                } => {
+                    let resp = client.update_task(
+                        &session.code,
+                        &task_id,
+                        &session.peer_token,
+                        &UpdateTaskRequest {
+                            claim: None,
+                            status,
+                            priority,
+                            assignee: assign,
+                            title,
+                            description: desc,
+                            owned_paths: paths.as_deref().map(split_csv),
+                            depends_on: depends.as_deref().map(split_csv),
+                            result_summary: summary,
+                        },
+                    )?;
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                        );
+                    } else {
+                        println!(
+                            "Updated [{}] status={} assignee={}",
+                            resp.task.id,
+                            resp.task.status,
+                            resp.task.assignee.as_deref().unwrap_or("unassigned")
+                        );
+                    }
+                    Ok(())
+                }
+                TaskAction::Done {
+                    task_id,
+                    summary,
+                    rest,
+                } => {
+                    let sum = summary.or_else(|| {
+                        let joined = rest.join(" ");
+                        if joined.is_empty() {
+                            None
+                        } else {
+                            Some(joined)
+                        }
+                    });
+                    let resp = client.update_task(
+                        &session.code,
+                        &task_id,
+                        &session.peer_token,
+                        &UpdateTaskRequest {
+                            status: Some("done".into()),
+                            result_summary: sum,
+                            ..Default::default()
+                        },
+                    )?;
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                        );
+                    } else {
+                        println!("Completed [{}] \"{}\".", resp.task.id, resp.task.title);
+                    }
+                    Ok(())
+                }
+                TaskAction::List => {
+                    let snap = client.sync_room(
+                        &session.code,
+                        Some(&session.peer_token),
+                        session.last_seq,
+                        false,
+                        Some(&session.peer_name),
+                    )?;
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&snap.tasks).map_err(|e| e.to_string())?
+                        );
+                    } else if snap.tasks.is_empty() {
+                        println!("(no tasks)");
+                    } else {
+                        for t in &snap.tasks {
+                            println!(
+                                "[{}] ({}) {} — {}{}",
+                                t.id,
+                                t.status,
+                                t.title,
+                                t.assignee
+                                    .as_deref()
+                                    .map(|a| format!("@{a}"))
+                                    .unwrap_or_else(|| "unassigned".into()),
+                                if t.owned_paths.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" [{}]", t.owned_paths.join(", "))
+                                }
+                            );
+                        }
+                    }
+                    Ok(())
+                }
+            }
         }
 
-        Commands::Reply {
-            parent_id,
-            text,
+        Commands::Say {
+            message,
+            to,
+            kind,
+            task,
             files,
-            dir,
         } => {
-            let st = load_peer(&dir)?;
+            let mut session = resolve_session(&dir, agent_opt)?;
             let payloads = read_local_files(&dir, &files)?;
-            let client = A2aClient::new(&st.api_url);
-            let resp = client.reply(
-                &st.join_code,
-                &st.peer_token,
-                &ReplyEnvelopeRequest {
-                    parent_id,
-                    text,
+            let eff_kind = kind.unwrap_or_else(|| {
+                if payloads.is_empty() {
+                    "chat".into()
+                } else {
+                    "handoff".into()
+                }
+            });
+            let client = TunlClient::new(&session.api_url);
+            let resp = client.post_message(
+                &session.code,
+                &session.peer_token,
+                &PostMessageRequest {
+                    body: message.join(" "),
+                    to_peer: to,
+                    kind: eff_kind,
+                    task_id: task,
                     files: payloads,
                 },
             )?;
-            println!(
-                "Replied {} (files={}) to channel {}.",
-                resp.envelope.id,
-                resp.envelope.files.len(),
-                st.join_code
-            );
-            Ok(())
-        }
-
-        Commands::Replies { parent, dir } => {
-            let st = load_host(&dir)?;
-            let client = A2aClient::new(&st.api_url);
-            let resp = client.list_replies(&st.join_code, &st.host_secret, parent.as_deref())?;
-            if resp.envelopes.is_empty() {
-                println!("No replies yet.");
-                return Ok(());
+            if resp.message.seq > session.last_seq {
+                session.last_seq = resp.message.seq;
+                save_session(&dir, &session)?;
             }
-            for env in resp.envelopes {
+            if as_json {
                 println!(
-                    "{}\n",
-                    wrap_untrusted_envelope(&env.id, &env.from_name, &env.prompt, &env.files)
+                    "{}",
+                    serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
+            } else {
+                let m = &resp.message;
+                println!(
+                    "Posted #{} ({}) [{}]{}{}",
+                    m.seq,
+                    m.id,
+                    m.kind,
+                    m.to_peer
+                        .as_deref()
+                        .map(|t| format!(" -> @{t}"))
+                        .unwrap_or_default(),
+                    if m.file_names.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" files={}", m.file_names.len())
+                    }
                 );
             }
             Ok(())
         }
 
-        Commands::Ack {
-            envelope_id,
-            status,
-            note,
-            apply,
-            dir,
-        } => {
-            let st = load_host(&dir)?;
-            let client = A2aClient::new(&st.api_url);
-            if apply && status == "acked" {
-                let replies = client.list_replies(&st.join_code, &st.host_secret, None)?;
-                let env = replies
-                    .envelopes
-                    .into_iter()
-                    .find(|e| e.id == envelope_id)
-                    .ok_or_else(|| format!("reply {envelope_id} not found"))?;
-                let written =
-                    write_files_safely(&dir, &env.files, &env.constraints.allowed_paths)?;
-                println!("Applied {} file(s): {}", written.len(), written.join(", "));
+        Commands::Pull { msg_id, out } => {
+            let session = resolve_session(&dir, agent_opt)?;
+            let client = TunlClient::new(&session.api_url);
+            let resp = client.get_message_files(&session.code, &msg_id, Some(&session.peer_token))?;
+            if resp.files.is_empty() {
+                println!("Message {msg_id} has no attached files.");
+                return Ok(());
             }
-            let resp = client.ack_envelope(
-                &st.join_code,
-                &envelope_id,
-                &st.host_secret,
-                &AckEnvelopeRequest { status, note },
-            )?;
-            println!("Envelope {} -> {}", resp.envelope.id, resp.envelope.status);
+            let dest = out
+                .map(|p| dir.join(p))
+                .unwrap_or_else(|| state_dir(&dir).join("inbox").join(&msg_id));
+            let written = write_files_safely(&dest, &resp.files, &[])?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "message_id": msg_id,
+                        "from_peer": resp.from_peer,
+                        "dest": dest.display().to_string(),
+                        "written": written
+                    }))
+                    .map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Downloaded {} file(s) from {} to {}:",
+                    written.len(),
+                    resp.from_peer,
+                    dest.display()
+                );
+                for f in written {
+                    println!("  - {f}");
+                }
+            }
             Ok(())
         }
 
-        Commands::Mcp { role, dir } => run_mcp_stdio(McpConfig {
-            role: match role {
-                CliRole::Host => McpRole::Host,
-                CliRole::Peer => McpRole::Peer,
-            },
+        Commands::Context { action } => {
+            let session = resolve_session(&dir, agent_opt)?;
+            let client = TunlClient::new(&session.api_url);
+            match action {
+                ContextAction::Set { key, value, file } => {
+                    let val = if let Some(fp) = file {
+                        fs::read_to_string(dir.join(&fp))
+                            .map_err(|e| format!("read {}: {e}", fp.display()))?
+                    } else {
+                        value.join(" ")
+                    };
+                    let resp = client.set_context(
+                        &session.code,
+                        &session.peer_token,
+                        &SetContextRequest {
+                            key,
+                            value: val,
+                            delete: false,
+                        },
+                    )?;
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                        );
+                    } else if let Some(c) = resp.context {
+                        println!(
+                            "Saved shared context '{}' ({} chars).",
+                            c.key,
+                            c.value.len()
+                        );
+                    }
+                    Ok(())
+                }
+                ContextAction::Del { key } => {
+                    let resp = client.set_context(
+                        &session.code,
+                        &session.peer_token,
+                        &SetContextRequest {
+                            key: key.clone(),
+                            value: String::new(),
+                            delete: true,
+                        },
+                    )?;
+                    if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                        );
+                    } else {
+                        println!("Deleted shared context '{key}'.");
+                    }
+                    Ok(())
+                }
+                ContextAction::Get { key } => {
+                    let snap = client.sync_room(
+                        &session.code,
+                        Some(&session.peer_token),
+                        session.last_seq,
+                        false,
+                        Some(&session.peer_name),
+                    )?;
+                    if let Some(k) = key {
+                        let hit = snap
+                            .context
+                            .into_iter()
+                            .find(|c| c.key == k)
+                            .ok_or_else(|| format!("Context key '{k}' not found."))?;
+                        if as_json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&hit).map_err(|e| e.to_string())?
+                            );
+                        } else {
+                            println!("{}", hit.value);
+                        }
+                    } else if as_json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&snap.context)
+                                .map_err(|e| e.to_string())?
+                        );
+                    } else if snap.context.is_empty() {
+                        println!("(no shared context yet)");
+                    } else {
+                        for c in snap.context {
+                            println!("## {} (by {})\n{}\n", c.key, c.updated_by, c.value);
+                        }
+                    }
+                    Ok(())
+                }
+            }
+        }
+
+        Commands::Meta { name, goal, repo } => {
+            let session = resolve_session(&dir, agent_opt)?;
+            let client = TunlClient::new(&session.api_url);
+            let resp = client.update_meta(
+                &session.code,
+                &session.peer_token,
+                &UpdateMetaRequest {
+                    name,
+                    goal,
+                    repo_hint: repo,
+                },
+            )?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "Updated room {}: \"{}\" — goal: {}",
+                    resp.room.code, resp.room.name, resp.room.goal
+                );
+            }
+            Ok(())
+        }
+
+        Commands::Wait {
+            for_mention,
+            timeout,
+            poll,
+        } => {
+            let mut session = resolve_session(&dir, agent_opt)?;
+            let out = run_wait(&mut session, &dir, for_mention, timeout, poll)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "woke": out.woke,
+                        "trigger": out.trigger,
+                        "snapshot": out.snapshot,
+                    }))
+                    .map_err(|e| e.to_string())?
+                );
+            } else if out.woke {
+                println!("{}", format_briefing(&out.snapshot, &session.peer_name, true));
+            } else {
+                println!("No new updates ({}).", out.trigger);
+            }
+            Ok(())
+        }
+
+        Commands::Invite { role, qr } => {
+            let room = load_room(&dir).ok_or_else(|| {
+                "No room found in .tunl/room.json. Run `tunl create` or `tunl join` first."
+                    .to_string()
+            })?;
+            let prompt = build_invite_prompt(&room.code, role.as_deref());
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "code": room.code,
+                        "join_url": room.join_url,
+                        "prompt": prompt
+                    }))
+                    .map_err(|e| e.to_string())?
+                );
+                return Ok(());
+            }
+            println!("Room Code:     {}", room.code);
+            println!("Live War Room: {}", room.join_url);
+            println!("Agent Prompt:  {prompt}");
+            if qr {
+                if let Ok(art) = render_terminal_qr(&room.join_url) {
+                    println!("\n{art}");
+                }
+            }
+            Ok(())
+        }
+
+        Commands::Mcp => run_mcp_stdio(McpConfig {
+            api_url,
             work_dir: dir,
+            default_agent: cli.agent,
         }),
 
         Commands::Relay {

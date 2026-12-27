@@ -5,13 +5,13 @@ use std::time::Duration;
 use tunl_core::*;
 
 #[derive(Debug, Clone)]
-pub struct A2aClient {
+pub struct TunlClient {
     pub base_url: String,
     anon_key: Option<String>,
     agent: ureq::Agent,
 }
 
-impl A2aClient {
+impl TunlClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         let base_url = base_url.into().trim_end_matches('/').to_string();
         let anon_key = resolve_anon_key(&base_url);
@@ -55,6 +55,11 @@ impl A2aClient {
                 .map_err(|e| format!("invalid JSON response: {e}")),
             Err(ureq::Error::Status(code, r)) => {
                 let body = r.into_string().unwrap_or_default();
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&body) {
+                    if let Some(msg) = v.get("error").and_then(|e| e.as_str()) {
+                        return Err(format!("HTTP {code}: {msg}"));
+                    }
+                }
                 Err(format!("HTTP {code}: {body}"))
             }
             Err(ureq::Error::Transport(t)) => Err(format!("network error: {t}")),
@@ -84,93 +89,153 @@ impl A2aClient {
         Self::decode(req.call())
     }
 
-    pub fn open_channel(&self, req: &OpenChannelRequest) -> Result<OpenChannelResponse, String> {
-        self.post("/v1/channels", req, None, None)
+    // --- Project Coordination Rooms API (/v1/rooms/*) ---
+
+    #[allow(dead_code)]
+    pub fn stats(&self) -> Result<RelayStatsResponse, String> {
+        self.get("/v1/stats", None, None)
     }
 
-    pub fn channel_status(&self, code: &str) -> Result<ChannelStatusResponse, String> {
-        self.get(&format!("/v1/channels/{code}"), None, None)
+    pub fn create_room(&self, req: &CreateRoomRequest) -> Result<CreateRoomResponse, String> {
+        self.post("/v1/rooms", req, None, None)
     }
 
-    pub fn join_channel(
+    pub fn join_room(
         &self,
         code: &str,
-        req: &JoinChannelRequest,
-    ) -> Result<JoinChannelResponse, String> {
-        self.post(&format!("/v1/channels/{code}/join"), req, None, None)
-    }
-
-    pub fn push(
-        &self,
-        code: &str,
-        host_secret: &str,
-        req: &PushEnvelopeRequest,
-    ) -> Result<EnvelopeResponse, String> {
+        req: &JoinRoomRequest,
+        existing_peer_token: Option<&str>,
+    ) -> Result<JoinRoomResponse, String> {
         self.post(
-            &format!("/v1/channels/{code}/push"),
-            req,
-            Some(host_secret),
-            None,
-        )
-    }
-
-    pub fn peer_inbox(
-        &self,
-        code: &str,
-        peer_token: &str,
-        unread_only: bool,
-    ) -> Result<ListEnvelopesResponse, String> {
-        let q = if unread_only { "?unread=1" } else { "" };
-        self.get(
-            &format!("/v1/channels/{code}/inbox{q}"),
-            None,
-            Some(peer_token),
-        )
-    }
-
-    pub fn reply(
-        &self,
-        code: &str,
-        peer_token: &str,
-        req: &ReplyEnvelopeRequest,
-    ) -> Result<EnvelopeResponse, String> {
-        self.post(
-            &format!("/v1/channels/{code}/reply"),
+            &format!("/v1/rooms/{code}/join"),
             req,
             None,
-            Some(peer_token),
+            existing_peer_token,
         )
     }
 
-    pub fn list_replies(
+    pub fn sync_room(
         &self,
         code: &str,
-        host_secret: &str,
-        parent_id: Option<&str>,
-    ) -> Result<ListEnvelopesResponse, String> {
-        let q = match parent_id {
-            Some(pid) => format!("?parent_id={pid}"),
-            None => String::new(),
+        peer_token: Option<&str>,
+        since_seq: i64,
+        include_files: bool,
+        for_peer: Option<&str>,
+    ) -> Result<RoomSnapshot, String> {
+        let mut qs = Vec::new();
+        if since_seq > 0 {
+            qs.push(format!("since_seq={since_seq}"));
+        }
+        if include_files {
+            qs.push("include_files=1".to_string());
+        }
+        if let Some(fp) = for_peer {
+            if !fp.is_empty() {
+                qs.push(format!("for_peer={fp}"));
+            }
+        }
+        let suffix = if qs.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", qs.join("&"))
         };
         self.get(
-            &format!("/v1/channels/{code}/replies{q}"),
-            Some(host_secret),
+            &format!("/v1/rooms/{code}/sync{suffix}"),
             None,
+            peer_token,
         )
     }
 
-    pub fn ack_envelope(
+    pub fn update_meta(
         &self,
         code: &str,
-        envelope_id: &str,
-        host_secret: &str,
-        req: &AckEnvelopeRequest,
-    ) -> Result<EnvelopeResponse, String> {
+        peer_token: &str,
+        req: &UpdateMetaRequest,
+    ) -> Result<RoomResponse, String> {
+        self.post(&format!("/v1/rooms/{code}/meta"), req, None, Some(peer_token))
+    }
+
+    pub fn update_status(
+        &self,
+        code: &str,
+        peer_token: &str,
+        req: &UpdateStatusRequest,
+    ) -> Result<UpdateStatusResponse, String> {
         self.post(
-            &format!("/v1/channels/{code}/envelopes/{envelope_id}/ack"),
+            &format!("/v1/rooms/{code}/status"),
             req,
-            Some(host_secret),
             None,
+            Some(peer_token),
+        )
+    }
+
+    pub fn create_task(
+        &self,
+        code: &str,
+        peer_token: &str,
+        req: &CreateTaskRequest,
+    ) -> Result<TaskResponse, String> {
+        self.post(
+            &format!("/v1/rooms/{code}/tasks"),
+            req,
+            None,
+            Some(peer_token),
+        )
+    }
+
+    pub fn update_task(
+        &self,
+        code: &str,
+        task_id: &str,
+        peer_token: &str,
+        req: &UpdateTaskRequest,
+    ) -> Result<TaskResponse, String> {
+        self.post(
+            &format!("/v1/rooms/{code}/tasks/{task_id}"),
+            req,
+            None,
+            Some(peer_token),
+        )
+    }
+
+    pub fn post_message(
+        &self,
+        code: &str,
+        peer_token: &str,
+        req: &PostMessageRequest,
+    ) -> Result<MessageResponse, String> {
+        self.post(
+            &format!("/v1/rooms/{code}/messages"),
+            req,
+            None,
+            Some(peer_token),
+        )
+    }
+
+    pub fn get_message_files(
+        &self,
+        code: &str,
+        msg_id: &str,
+        peer_token: Option<&str>,
+    ) -> Result<MessageFilesResponse, String> {
+        self.get(
+            &format!("/v1/rooms/{code}/messages/{msg_id}/files"),
+            None,
+            peer_token,
+        )
+    }
+
+    pub fn set_context(
+        &self,
+        code: &str,
+        peer_token: &str,
+        req: &SetContextRequest,
+    ) -> Result<SetContextResponse, String> {
+        self.post(
+            &format!("/v1/rooms/{code}/context"),
+            req,
+            None,
+            Some(peer_token),
         )
     }
 }

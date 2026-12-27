@@ -1,8 +1,9 @@
-use crate::models::FilePayload;
+use crate::models::{FilePayload, PathConflict, RoomPeer};
+use chrono::{DateTime, Duration, Utc};
 use glob_match::glob_match;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SafetyLimits {
@@ -56,6 +57,191 @@ pub fn normalize_rel_path(raw: &str) -> Result<String, String> {
         return Err("empty normalized path".into());
     }
     Ok(parts.join("/"))
+}
+
+pub fn normalize_path_pattern(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+        .to_string();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+    {
+        return None;
+    }
+    Some(trimmed.chars().take(180).collect())
+}
+
+pub fn normalize_path_list(items: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        if let Some(p) = normalize_path_pattern(item) {
+            if seen.insert(p.clone()) {
+                out.push(p);
+            }
+        }
+        if out.len() >= 32 {
+            break;
+        }
+    }
+    out
+}
+
+fn static_dir_prefix(pattern: &str) -> (&str, bool) {
+    if let Some(idx) = pattern.find(|c| c == '*' || c == '?') {
+        (pattern[..idx].trim_end_matches('/'), true)
+    } else {
+        (pattern, false)
+    }
+}
+
+/// Returns true if two file/glob path patterns can match overlapping files.
+pub fn paths_overlap(a_raw: &str, b_raw: &str) -> bool {
+    let a = a_raw.trim().trim_start_matches("./").trim_end_matches('/');
+    let b = b_raw.trim().trim_start_matches("./").trim_end_matches('/');
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b || a == "*" || a == "**" || b == "*" || b == "**" {
+        return true;
+    }
+    if glob_match(a, b) || glob_match(b, a) {
+        return true;
+    }
+
+    let (dir_a, wild_a) = static_dir_prefix(a);
+    let (dir_b, wild_b) = static_dir_prefix(b);
+
+    if a.ends_with("/**") || a.ends_with("/*") || !wild_a {
+        if !dir_a.is_empty() && (b == dir_a || b.starts_with(&format!("{dir_a}/"))) {
+            if a.ends_with("/*") && !a.ends_with("/**") {
+                let rest = b.strip_prefix(&format!("{dir_a}/")).unwrap_or("");
+                if !rest.contains('/') || rest.starts_with('*') {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+        }
+    }
+
+    if b.ends_with("/**") || b.ends_with("/*") || !wild_b {
+        if !dir_b.is_empty() && (a == dir_b || a.starts_with(&format!("{dir_b}/"))) {
+            if b.ends_with("/*") && !b.ends_with("/**") {
+                let rest = a.strip_prefix(&format!("{dir_b}/")).unwrap_or("");
+                if !rest.contains('/') || rest.starts_with('*') {
+                    return true;
+                }
+            } else {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn is_active_lock_peer(peer: &RoomPeer, now: DateTime<Utc>) -> bool {
+    if peer.status == "done" || peer.status == "offline" {
+        return false;
+    }
+    now.signed_duration_since(peer.last_seen) <= Duration::hours(2) && !peer.owned_paths.is_empty()
+}
+
+pub fn compute_peer_conflicts(peers: &[RoomPeer], now: DateTime<Utc>) -> Vec<PathConflict> {
+    let active: Vec<&RoomPeer> = peers.iter().filter(|p| is_active_lock_peer(p, now)).collect();
+    let mut conflicts = Vec::new();
+    let mut seen = HashSet::new();
+
+    for i in 0..active.len() {
+        for j in (i + 1)..active.len() {
+            let a = active[i];
+            let b = active[j];
+            for pa in &a.owned_paths {
+                for pb in &b.owned_paths {
+                    if paths_overlap(pa, pb) {
+                        let key = format!("{}|{}|{}|{}", a.name, pa, b.name, pb);
+                        if seen.insert(key) {
+                            conflicts.push(PathConflict {
+                                agent_a: a.name.clone(),
+                                path_a: pa.clone(),
+                                agent_b: b.name.clone(),
+                                path_b: pb.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    conflicts
+}
+
+pub fn compute_candidate_conflicts(
+    my_name: &str,
+    my_paths: &[String],
+    peers: &[RoomPeer],
+    now: DateTime<Utc>,
+) -> Vec<PathConflict> {
+    if my_paths.is_empty() {
+        return Vec::new();
+    }
+    let mut conflicts = Vec::new();
+    for other in peers {
+        if other.name.eq_ignore_ascii_case(my_name) || !is_active_lock_peer(other, now) {
+            continue;
+        }
+        for pa in my_paths {
+            for pb in &other.owned_paths {
+                if paths_overlap(pa, pb) {
+                    conflicts.push(PathConflict {
+                        agent_a: my_name.to_string(),
+                        path_a: pa.clone(),
+                        agent_b: other.name.clone(),
+                        path_b: pb.clone(),
+                    });
+                }
+            }
+        }
+    }
+    conflicts
+}
+
+/// Scans message text for `@agent` mentions matching a joined peer name.
+pub fn detect_mentioned_peer(body: &str, peer_names: &[String]) -> Option<String> {
+    let map: HashMap<String, String> = peer_names
+        .iter()
+        .map(|n| (n.to_ascii_lowercase(), n.clone()))
+        .collect();
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || matches!(bytes[end], b'.' | b'_' | b'-'))
+            {
+                end += 1;
+            }
+            if end > start + 1 {
+                let candidate = body[start..end].to_ascii_lowercase();
+                if let Some(hit) = map.get(&candidate) {
+                    return Some(hit.clone());
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 fn has_bidi_trojan(s: &str) -> bool {
@@ -213,14 +399,30 @@ mod tests {
         );
         assert!(!esc.ok);
 
-        let oos = check_files(
+        let env_secret = check_files(
             &[FilePayload {
-                path: "src/secret.js".into(),
-                content: "x".into(),
+                path: ".env".into(),
+                content: "SECRET=1".into(),
             }],
-            &["out/*.txt".into()],
+            &[],
             &SafetyLimits::default(),
         );
-        assert!(!oos.ok);
+        assert!(!env_secret.ok);
+    }
+
+    #[test]
+    fn detects_path_overlaps_and_mentions() {
+        assert!(paths_overlap("src/api/**", "src/api/auth.ts"));
+        assert!(paths_overlap("src/api/auth.ts", "src/api/**"));
+        assert!(paths_overlap("src/api/**", "src/api/v2/**"));
+        assert!(!paths_overlap("src/api/**", "src/web/**"));
+        assert!(!paths_overlap("src/api/a.ts", "src/api/b.ts"));
+
+        let peers = vec!["backend-agent".to_string(), "frontend-agent".to_string()];
+        assert_eq!(
+            detect_mentioned_peer("hey @frontend-agent API is ready!", &peers),
+            Some("frontend-agent".to_string())
+        );
+        assert_eq!(detect_mentioned_peer("general update", &peers), None);
     }
 }
