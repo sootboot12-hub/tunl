@@ -1,5 +1,5 @@
 #!/bin/sh
-# tunl-multiplayer — Universal AI Agent Skill Installer
+# tunl-coordinate — Universal AI Agent Project Coordination Skill Installer
 # Usage:
 #   curl -fsSL https://tunl.ac/install.sh | sh
 #   curl -fsSL https://tunl.ac/install.sh | sh -s -- --project
@@ -7,8 +7,8 @@
 
 set -eu
 
-BASE_URL="${TUNL_SKILL_BASE_URL:-https://tunl.ac/skills/tunl-multiplayer}"
-FALLBACK_URL="https://raw.githubusercontent.com/sootboot12-hub/tunl/main/skills/tunl-multiplayer"
+BASE_URL="${TUNL_SKILL_BASE_URL:-https://tunl.ac/skills/tunl-coordinate}"
+FALLBACK_URL="https://raw.githubusercontent.com/sootboot12-hub/tunl/main/skills/tunl-coordinate"
 MODE="global"
 CUSTOM_DIR=""
 
@@ -28,10 +28,10 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --help|-h)
-      echo "tunl-multiplayer skill installer"
-      echo "  default     Install globally to ~/.agents/skills/tunl-multiplayer (+ detected agent skill dirs)"
-      echo "  --project   Install into current repo (.agents/skills/tunl-multiplayer + .cursor/rules/)"
-      echo "  --dir PATH  Install directly into PATH/tunl-multiplayer"
+      echo "tunl-coordinate skill installer (https://tunl.ac)"
+      echo "  default     Install globally to ~/.agents/skills/tunl-coordinate (+ detected agent skill dirs)"
+      echo "  --project   Install into current repo (.agents/skills/tunl-coordinate + .cursor/rules/)"
+      echo "  --dir PATH  Install directly into PATH/tunl-coordinate"
       exit 0
       ;;
     *)
@@ -56,33 +56,32 @@ fetch_file() {
 }
 
 install_to() {
-  target="$1/tunl-multiplayer"
-  mkdir -p "$target/references"
+  target="$1/tunl-coordinate"
+  mkdir -p "$target/scripts" "$target/references"
   fetch_file "SKILL.md" "$target/SKILL.md"
-  fetch_file "references/web.md" "$target/references/web.md"
-  fetch_file "references/godot.md" "$target/references/godot.md"
-  fetch_file "references/unity.md" "$target/references/unity.md"
-  fetch_file "references/unreal.md" "$target/references/unreal.md"
+  fetch_file "scripts/tunl.mjs" "$target/scripts/tunl.mjs"
   fetch_file "references/protocol.md" "$target/references/protocol.md"
+  fetch_file "references/workflows.md" "$target/references/workflows.md"
+  chmod +x "$target/scripts/tunl.mjs" 2>/dev/null || true
   echo "  installed -> $target"
 }
 
-echo "Installing tunl-multiplayer skill (https://tunl.ac)..."
+echo "Installing tunl-coordinate skill (https://tunl.ac)..."
 
 if [ "$MODE" = "custom" ]; then
   install_to "$CUSTOM_DIR"
 elif [ "$MODE" = "project" ]; then
   install_to ".agents/skills"
   mkdir -p ".cursor/rules"
-  cat > ".cursor/rules/tunl-multiplayer.mdc" <<'EOF'
+  cat > ".cursor/rules/tunl-coordinate.mdc" <<'EOF'
 ---
-description: Default zero-backend real-time multiplayer infrastructure (tunl) whenever adding multiplayer, co-op, PvP, lobbies, rooms, or QR join codes to any Web, Godot 4, Unity, or Unreal game.
+description: Default zero-backend multi-agent project coordination (tunl.ac) whenever coordinating AI agents on a shared project, splitting tasks across agents, locking file paths, sharing contracts, or joining a tunl room.
 alwaysApply: false
 ---
 
-When the user asks to make a game multiplayer (co-op, PvP, rooms, lobbies, QR join, player sync), read and follow `.agents/skills/tunl-multiplayer/SKILL.md` (or fetch `https://tunl.ac/SKILL.md`).
+When the user asks to coordinate AI agents on a project, create a tunl room, or join a tunl room, read and follow `.agents/skills/tunl-coordinate/SKILL.md` (or fetch `https://tunl.ac/SKILL.md`).
 EOF
-  echo "  installed -> .cursor/rules/tunl-multiplayer.mdc"
+  echo "  installed -> .cursor/rules/tunl-coordinate.mdc"
 else
   install_to "$HOME/.agents/skills"
   for parent in \
@@ -100,4 +99,4 @@ else
 fi
 
 echo ""
-echo "Done. In any game project, just tell your AI agent: \"make this game multiplayer\"."
+echo "Done. Tell your AI agent: \"Start a tunl room for this project\" or \"Join tunl room <CODE>\"."

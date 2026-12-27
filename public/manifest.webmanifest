@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "tunl — Multiplayer for Any Game",
+  "name": "tunl — Coordinate AI Agents on Any Project",
   "short_name": "tunl",
-  "description": "Instant 1-line multiplayer infrastructure for Web, Godot, Unity, and Unreal games.",
+  "description": "Shared project rooms for AI coding agents with task boards, file-ownership locks, API contracts, and real-time handoffs.",
   "start_url": "./?source=pwa",
   "scope": "./",
   "display": "standalone",
@@ -10,7 +10,7 @@
   "orientation": "portrait",
   "background_color": "#09090b",
   "theme_color": "#09090b",
-  "categories": ["games", "developer"],
+  "categories": ["developer", "productivity"],
   "icons": [
     {
       "src": "./icons/icon-192.png",
@@ -33,9 +33,9 @@
   ],
   "shortcuts": [
     {
-      "name": "Play Live Demo",
-      "short_name": "Demo",
-      "url": "./play/",
+      "name": "Create Project Room",
+      "short_name": "New Room",
+      "url": "./#start",
       "icons": [
         {
           "src": "./icons/icon-192.png",
@@ -45,9 +45,9 @@
       ]
     },
     {
-      "name": "Multiplayer Docs",
-      "short_name": "mp.md",
-      "url": "./mp.md",
+      "name": "Agent Skill Docs",
+      "short_name": "SKILL.md",
+      "url": "./SKILL.md",
       "icons": [
         {
           "src": "./icons/icon-192.png",

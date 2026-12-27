@@ -1,0 +1,1510 @@
+#!/usr/bin/env node
+/**
+ * tunl.mjs — Zero-dependency CLI & stdio MCP server for multi-agent project coordination
+ * https://tunl.ac
+ *
+ * Works with Node.js 18+ (built-in fetch; real-time WebSocket wait on Node 22+ with poll fallback).
+ * Zero npm install required. Drop into any project or run straight from the tunl-coordinate skill.
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { execSync } from 'node:child_process';
+
+const DEFAULT_API_URL =
+  process.env.TUNL_API_URL ||
+  'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
+const DEFAULT_ANON_KEY =
+  process.env.TUNL_ANON_KEY || 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
+const DEFAULT_WS_URL = process.env.TUNL_WS_URL || 'wss://tunl.ac/ws';
+const PUBLIC_WEB_URL = (process.env.TUNL_WEB_URL || 'https://tunl.ac').replace(/\/+$/, '');
+
+const FORBIDDEN_PREFIXES = ['.git/', '.ssh/', '.env', '.tunl/', '.tunl-a2a/'];
+
+// ---------------------------------------------------------------------------
+// Helpers: paths, git, local state (.tunl/)
+// ---------------------------------------------------------------------------
+
+function sanitizeName(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9._-]/g, '')
+    .slice(0, 48);
+}
+
+function splitCsv(val) {
+  if (!val) return [];
+  if (Array.isArray(val)) return val.flatMap((v) => splitCsv(v));
+  return String(val)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function detectGitBranch(dir) {
+  try {
+    return execSync('git rev-parse --abbrev-ref HEAD', {
+      cwd: dir,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 2000,
+    })
+      .toString('utf8')
+      .trim();
+  } catch {
+    return '';
+  }
+}
+
+function detectProjectName(dir) {
+  try {
+    const pkgPath = path.join(dir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      if (pkg?.name) return String(pkg.name).replace(/^@[^/]+\//, '');
+    }
+  } catch {}
+  return path.basename(path.resolve(dir)) || 'Project';
+}
+
+function ensureGitExclude(dir) {
+  try {
+    const gitDir = path.join(dir, '.git');
+    if (!fs.existsSync(gitDir) || !fs.statSync(gitDir).isDirectory()) return;
+    const infoDir = path.join(gitDir, 'info');
+    fs.mkdirSync(infoDir, { recursive: true });
+    const excludeFile = path.join(infoDir, 'exclude');
+    const current = fs.existsSync(excludeFile) ? fs.readFileSync(excludeFile, 'utf8') : '';
+    if (!current.split(/\r?\n/).some((l) => l.trim() === '.tunl/' || l.trim() === '.tunl')) {
+      const sep = current && !current.endsWith('\n') ? '\n' : '';
+      fs.appendFileSync(excludeFile, `${sep}.tunl/\n`, 'utf8');
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function tunlDir(dir) {
+  return path.join(path.resolve(dir), '.tunl');
+}
+
+function agentsDir(dir) {
+  return path.join(tunlDir(dir), 'agents');
+}
+
+function saveRoomState(dir, roomObj) {
+  const base = tunlDir(dir);
+  fs.mkdirSync(base, { recursive: true });
+  ensureGitExclude(dir);
+  fs.writeFileSync(path.join(base, 'room.json'), JSON.stringify(roomObj, null, 2) + '\n', 'utf8');
+}
+
+function loadRoomState(dir) {
+  const f = path.join(tunlDir(dir), 'room.json');
+  if (!fs.existsSync(f)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(f, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function saveAgentSession(dir, session) {
+  const aDir = agentsDir(dir);
+  fs.mkdirSync(aDir, { recursive: true });
+  ensureGitExclude(dir);
+  const slug = sanitizeName(session.peer_name) || 'agent';
+  fs.writeFileSync(path.join(aDir, `${slug}.json`), JSON.stringify(session, null, 2) + '\n', 'utf8');
+}
+
+function listAgentSessions(dir) {
+  const aDir = agentsDir(dir);
+  if (!fs.existsSync(aDir)) return [];
+  return fs
+    .readdirSync(aDir)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => {
+      try {
+        return JSON.parse(fs.readFileSync(path.join(aDir, f), 'utf8'));
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+}
+
+function resolveSession(dir, explicitAgent) {
+  const wanted = sanitizeName(explicitAgent || process.env.TUNL_AGENT || '');
+  const sessions = listAgentSessions(dir);
+  if (wanted) {
+    const hit = sessions.find((s) => sanitizeName(s.peer_name) === wanted);
+    if (!hit) {
+      const names = sessions.map((s) => s.peer_name).join(', ') || '(none)';
+      throw new Error(`No local tunl session for agent "${wanted}". Available: ${names}`);
+    }
+    return hit;
+  }
+  if (sessions.length === 1) return sessions[0];
+  if (sessions.length === 0) {
+    throw new Error(
+      'Not joined to a tunl project room yet. Run `node tunl.mjs create ...` or `node tunl.mjs join <CODE> --name <agent>` first.',
+    );
+  }
+  const names = sessions.map((s) => s.peer_name).join(', ');
+  throw new Error(
+    `Multiple agent sessions exist in ${tunlDir(dir)} (${names}). Pass --agent <name> or set TUNL_AGENT=<name>.`,
+  );
+}
+
+function normalizeRelPath(raw) {
+  const trimmed = String(raw || '').trim().replaceAll('\\', '/');
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes(':')) return null;
+  const parts = [];
+  for (const seg of trimmed.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..' || seg.includes('\0')) return null;
+    parts.push(seg);
+  }
+  return parts.length ? parts.join('/') : null;
+}
+
+function readLocalFiles(dir, filePaths) {
+  const out = [];
+  for (const raw of filePaths) {
+    const rel = normalizeRelPath(raw);
+    if (!rel) throw new Error(`Invalid relative file path: ${raw}`);
+    const lower = rel.toLowerCase();
+    if (FORBIDDEN_PREFIXES.some((p) => lower.startsWith(p) || lower === p.replace(/\/$/, ''))) {
+      throw new Error(`Refusing to attach sensitive path: ${rel}`);
+    }
+    const abs = path.resolve(dir, rel);
+    if (!fs.existsSync(abs)) throw new Error(`File not found: ${rel}`);
+    const content = fs.readFileSync(abs, 'utf8');
+    out.push({ path: rel, content });
+  }
+  return out;
+}
+
+function writeSafeFiles(destDir, files) {
+  const written = [];
+  fs.mkdirSync(destDir, { recursive: true });
+  for (const f of files) {
+    const rel = normalizeRelPath(f.path);
+    if (!rel) throw new Error(`Blocked unsafe remote path: ${f.path}`);
+    const lower = rel.toLowerCase();
+    if (FORBIDDEN_PREFIXES.some((p) => lower.startsWith(p) || lower === p.replace(/\/$/, ''))) {
+      throw new Error(`Blocked sensitive remote path: ${rel}`);
+    }
+    if (/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/.test(f.content || '')) {
+      throw new Error(`Blocked hidden bidirectional Unicode in ${rel}`);
+    }
+    const target = path.resolve(destDir, rel);
+    if (!target.startsWith(path.resolve(destDir) + path.sep)) {
+      throw new Error(`Path escape blocked: ${rel}`);
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, String(f.content ?? ''), 'utf8');
+    written.push(rel);
+  }
+  return written;
+}
+
+// ---------------------------------------------------------------------------
+// HTTP API Client
+// ---------------------------------------------------------------------------
+
+async function apiRequest(apiUrl, endpoint, { method = 'GET', body, peerToken, hostSecret } = {}) {
+  const base = (apiUrl || DEFAULT_API_URL).replace(/\/+$/, '');
+  const headers = { Accept: 'application/json' };
+  if (base.includes('pqrrgnvjocofeazswerw.supabase.co') && DEFAULT_ANON_KEY) {
+    headers.apikey = DEFAULT_ANON_KEY;
+    headers.Authorization = `Bearer ${DEFAULT_ANON_KEY}`;
+  }
+  if (peerToken) headers['X-Peer-Token'] = peerToken;
+  if (hostSecret) headers['X-Host-Secret'] = hostSecret;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+  const res = await fetch(`${base}${endpoint}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  let data = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { raw: text };
+  }
+  if (!res.ok) {
+    const err = new Error(data?.error || `HTTP ${res.status}: ${text.slice(0, 200)}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Compact Human + LLM Formatters
+// ---------------------------------------------------------------------------
+
+function formatBriefing(snapshot, { myName = '', showOnlyNew = false } = {}) {
+  const lines = [];
+  const room = snapshot.room || {};
+  lines.push(`=== TUNL ROOM: ${room.code} — ${room.name} ===`);
+  if (room.goal) lines.push(`Goal: ${room.goal}`);
+  if (room.repo_hint) lines.push(`Repo: ${room.repo_hint}`);
+  lines.push(`Live War Room: ${PUBLIC_WEB_URL}/?room=${room.code}`);
+
+  // Agents & Path Locks
+  const peers = snapshot.peers || [];
+  lines.push('');
+  lines.push(`AGENTS (${peers.length}):`);
+  for (const p of peers) {
+    const me = myName && p.name.toLowerCase() === myName.toLowerCase() ? ' (you)' : '';
+    const dot = p.online ? 'online' : 'idle';
+    const role = p.role ? ` [${p.role}]` : '';
+    const branch = p.branch ? ` branch=${p.branch}` : '';
+    const paths = p.owned_paths?.length ? ` paths=[${p.owned_paths.join(', ')}]` : '';
+    const note = p.status_note ? ` — "${p.status_note}"` : '';
+    lines.push(`  - ${p.name}${me}${role} (${p.status}/${dot})${branch}${paths}${note}`);
+  }
+
+  // Conflicts (LOUD warning)
+  const conflicts = snapshot.conflicts || [];
+  if (conflicts.length > 0) {
+    lines.push('');
+    lines.push(`!! FILE PATH CONFLICTS (${conflicts.length}) — COORDINATE BEFORE EDITING !!`);
+    for (const c of conflicts) {
+      lines.push(`  ! ${c.agent_a} (${c.path_a}) overlaps ${c.agent_b} (${c.path_b})`);
+    }
+  }
+
+  // Task Board
+  const tasks = snapshot.tasks || [];
+  lines.push('');
+  lines.push(`TASKS (${tasks.length}):`);
+  if (tasks.length === 0) {
+    lines.push('  (no tasks yet — add with `task add "..."`)');
+  } else {
+    for (const t of tasks) {
+      const who = t.assignee ? `@${t.assignee}` : 'unassigned';
+      const paths = t.owned_paths?.length ? ` paths=[${t.owned_paths.join(', ')}]` : '';
+      const deps = t.depends_on?.length ? ` depends=[${t.depends_on.join(', ')}]` : '';
+      const pri = t.priority && t.priority !== 'normal' ? ` !${t.priority}` : '';
+      const sum = t.result_summary ? ` | summary: ${t.result_summary}` : '';
+      lines.push(`  [${t.id}] (${t.status}${pri}) ${t.title} — ${who}${paths}${deps}${sum}`);
+    }
+  }
+
+  // Shared Context / Contracts
+  const ctx = snapshot.context || [];
+  if (ctx.length > 0) {
+    lines.push('');
+    lines.push(`SHARED CONTEXT & CONTRACTS (${ctx.length}):`);
+    for (const c of ctx) {
+      const preview = c.value.length > 400 ? c.value.slice(0, 400) + '…' : c.value;
+      lines.push(`  ## ${c.key} (updated by ${c.updated_by})`);
+      for (const l of preview.split('\n')) {
+        lines.push(`     ${l}`);
+      }
+    }
+  }
+
+  // Messages / Handoffs
+  const msgs = snapshot.messages || [];
+  lines.push('');
+  lines.push(`${showOnlyNew ? 'NEW MESSAGES' : 'RECENT MESSAGES'} (${msgs.length}, latest_seq=${snapshot.latest_seq || 0}):`);
+  if (msgs.length === 0) {
+    lines.push('  (no new messages)');
+  } else {
+    for (const m of msgs) {
+      const target = m.to_peer ? ` -> @${m.to_peer}` : '';
+      const files = m.file_names?.length ? ` [files: ${m.file_names.join(', ')} — run: pull ${m.id}]` : '';
+      const tag = m.kind && m.kind !== 'chat' ? `[${m.kind}] ` : '';
+      lines.push(`  #${m.seq} ${m.id} ${m.from_peer}${target}: ${tag}${m.body}${files}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+function buildInvitePrompt(code, role) {
+  const rolePart = role ? ` as ${role}-agent (role: ${role})` : '';
+  return `Read ${PUBLIC_WEB_URL}/SKILL.md and join tunl room ${code}${rolePart}.`;
+}
+
+// ---------------------------------------------------------------------------
+// Core Operations (shared between CLI and MCP server!)
+// ---------------------------------------------------------------------------
+
+async function opCreate(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const apiUrl = opts.api || DEFAULT_API_URL;
+  const project = opts.project || opts.name_project || detectProjectName(dir);
+  const agentName = opts.name || opts.agent || 'coordinator';
+  const role = opts.role || 'coordinator';
+  const agentKind = opts.kind || process.env.TUNL_AGENT_KIND || 'ai-agent';
+  const branch = opts.branch ?? detectGitBranch(dir);
+  const ownedPaths = splitCsv(opts.paths);
+
+  const resp = await apiRequest(apiUrl, '/v1/rooms', {
+    method: 'POST',
+    body: {
+      name: project,
+      goal: opts.goal || '',
+      repo_hint: opts.repo || '',
+      agent_name: agentName,
+      role,
+      agent_kind: agentKind,
+      branch,
+      owned_paths: ownedPaths,
+      tasks: Array.isArray(opts.tasks) ? opts.tasks : undefined,
+      context: opts.context && typeof opts.context === 'object' ? opts.context : undefined,
+    },
+  });
+
+  saveRoomState(dir, {
+    code: resp.join_code,
+    name: resp.room.name,
+    join_url: resp.join_url,
+    api_url: apiUrl,
+    host_secret: resp.host_secret,
+  });
+
+  if (resp.peer && resp.peer_token) {
+    saveAgentSession(dir, {
+      code: resp.join_code,
+      api_url: apiUrl,
+      peer_id: resp.peer.id,
+      peer_name: resp.peer.name,
+      role: resp.peer.role || role,
+      agent_kind: resp.peer.agent_kind || agentKind,
+      peer_token: resp.peer_token,
+      last_seq: 0,
+    });
+  }
+
+  return resp;
+}
+
+async function opJoin(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const code = String(opts.code || '').trim().toUpperCase();
+  if (!code) throw new Error('Room code is required (e.g. PRJ-7K4M9Q)');
+
+  const existingRoom = loadRoomState(dir);
+  const apiUrl = opts.api || existingRoom?.api_url || DEFAULT_API_URL;
+  const agentName = opts.name || opts.agent || 'agent';
+  const role = opts.role || '';
+  const agentKind = opts.kind || process.env.TUNL_AGENT_KIND || 'ai-agent';
+  const branch = opts.branch ?? detectGitBranch(dir);
+  const ownedPaths = splitCsv(opts.paths);
+
+  // Reuse existing token if reconnecting to same room with same name
+  const existing = listAgentSessions(dir).find(
+    (s) => s.code === code && sanitizeName(s.peer_name) === sanitizeName(agentName),
+  );
+
+  const resp = await apiRequest(apiUrl, `/v1/rooms/${encodeURIComponent(code)}/join`, {
+    method: 'POST',
+    peerToken: existing?.peer_token,
+    body: {
+      name: agentName,
+      role,
+      agent_kind: agentKind,
+      branch,
+      owned_paths: ownedPaths,
+      status: opts.status || 'idle',
+      status_note: opts.note || '',
+    },
+  });
+
+  saveRoomState(dir, {
+    code: resp.room.code,
+    name: resp.room.name,
+    join_url: `${PUBLIC_WEB_URL}/?room=${resp.room.code}`,
+    api_url: apiUrl,
+    ...(existingRoom?.code === resp.room.code && existingRoom?.host_secret
+      ? { host_secret: existingRoom.host_secret }
+      : {}),
+  });
+
+  saveAgentSession(dir, {
+    code: resp.room.code,
+    api_url: apiUrl,
+    peer_id: resp.peer.id,
+    peer_name: resp.peer.name,
+    role: resp.peer.role || role,
+    agent_kind: resp.peer.agent_kind || agentKind,
+    peer_token: resp.peer_token,
+    last_seq: resp.state?.latest_seq || existing?.last_seq || 0,
+  });
+
+  return resp;
+}
+
+async function opSync(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  const sinceSeq = opts.all ? 0 : Number(opts.since_seq ?? session.last_seq ?? 0) || 0;
+  const qs = new URLSearchParams();
+  if (sinceSeq > 0) qs.set('since_seq', String(sinceSeq));
+  if (opts.files) qs.set('include_files', '1');
+  qs.set('for_peer', session.peer_name);
+
+  const snapshot = await apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/sync?${qs.toString()}`,
+    { peerToken: session.peer_token },
+  );
+
+  if (snapshot.latest_seq && snapshot.latest_seq > (session.last_seq || 0)) {
+    session.last_seq = snapshot.latest_seq;
+    saveAgentSession(dir, session);
+  }
+  return { session, snapshot };
+}
+
+async function opStatus(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  const payload = {};
+  if (opts.status) payload.status = opts.status;
+  if (opts.note !== undefined) payload.status_note = opts.note;
+  if (opts.role !== undefined) payload.role = opts.role;
+  if (opts.branch !== undefined) payload.branch = opts.branch;
+  if (opts.paths !== undefined) payload.owned_paths = splitCsv(opts.paths);
+  if (opts.add_paths !== undefined) payload.add_paths = splitCsv(opts.add_paths);
+  if (opts.release_paths !== undefined) payload.release_paths = splitCsv(opts.release_paths);
+
+  return apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/status`,
+    {
+      method: 'POST',
+      peerToken: session.peer_token,
+      body: payload,
+    },
+  );
+}
+
+async function opTaskCreate(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  return apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/tasks`,
+    {
+      method: 'POST',
+      peerToken: session.peer_token,
+      body: {
+        title: opts.title,
+        description: opts.desc || opts.description || '',
+        priority: opts.priority || 'normal',
+        assignee: opts.assign || opts.assignee || null,
+        owned_paths: splitCsv(opts.paths || opts.owned_paths),
+        depends_on: splitCsv(opts.depends || opts.depends_on),
+      },
+    },
+  );
+}
+
+async function opTaskUpdate(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  const taskId = String(opts.task_id || '').trim();
+  if (!taskId) throw new Error('task_id is required');
+  const payload = {};
+  if (opts.claim) payload.claim = true;
+  if (opts.status) payload.status = opts.status;
+  if (opts.assign !== undefined || opts.assignee !== undefined) {
+    payload.assignee = opts.assign ?? opts.assignee;
+  }
+  if (opts.summary !== undefined || opts.result_summary !== undefined) {
+    payload.result_summary = opts.summary ?? opts.result_summary;
+  }
+  if (opts.priority) payload.priority = opts.priority;
+  if (opts.title) payload.title = opts.title;
+  if (opts.desc !== undefined || opts.description !== undefined) {
+    payload.description = opts.desc ?? opts.description;
+  }
+  if (opts.paths !== undefined || opts.owned_paths !== undefined) {
+    payload.owned_paths = splitCsv(opts.paths ?? opts.owned_paths);
+  }
+  if (opts.depends !== undefined || opts.depends_on !== undefined) {
+    payload.depends_on = splitCsv(opts.depends ?? opts.depends_on);
+  }
+
+  return apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/tasks/${encodeURIComponent(taskId)}`,
+    {
+      method: 'POST',
+      peerToken: session.peer_token,
+      body: payload,
+    },
+  );
+}
+
+async function opPostMessage(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  const filePaths = Array.isArray(opts.files)
+    ? opts.files
+    : opts.file
+      ? Array.isArray(opts.file)
+        ? opts.file
+        : [opts.file]
+      : [];
+  const attached = filePaths.length ? readLocalFiles(dir, filePaths) : [];
+
+  const resp = await apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/messages`,
+    {
+      method: 'POST',
+      peerToken: session.peer_token,
+      body: {
+        body: opts.body,
+        to_peer: opts.to || opts.to_peer || undefined,
+        kind: opts.kind || (attached.length ? 'handoff' : 'chat'),
+        task_id: opts.task || opts.task_id || undefined,
+        files: attached,
+      },
+    },
+  );
+
+  if (resp.message?.seq && resp.message.seq > (session.last_seq || 0)) {
+    session.last_seq = resp.message.seq;
+    saveAgentSession(dir, session);
+  }
+  return resp;
+}
+
+async function opPullFiles(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  const msgId = String(opts.msg_id || '').trim();
+  if (!msgId) throw new Error('msg_id is required');
+  const resp = await apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/messages/${encodeURIComponent(msgId)}/files`,
+    { peerToken: session.peer_token },
+  );
+  const files = resp.files || [];
+  if (files.length === 0) return { message_id: msgId, written: [], dest: null };
+  const dest = opts.out ? path.resolve(dir, opts.out) : path.join(tunlDir(dir), 'inbox', msgId);
+  const written = writeSafeFiles(dest, files);
+  return { message_id: msgId, from_peer: resp.from_peer, written, dest, files };
+}
+
+async function opSetContext(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  let value = opts.value || '';
+  if (opts.file) {
+    value = fs.readFileSync(path.resolve(dir, opts.file), 'utf8');
+  }
+  return apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/context`,
+    {
+      method: 'POST',
+      peerToken: session.peer_token,
+      body: {
+        key: opts.key,
+        value,
+        delete: Boolean(opts.delete),
+      },
+    },
+  );
+}
+
+async function opMeta(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  const payload = {};
+  if (opts.name !== undefined) payload.name = opts.name;
+  if (opts.goal !== undefined) payload.goal = opts.goal;
+  if (opts.repo !== undefined) payload.repo_hint = opts.repo;
+  return apiRequest(
+    session.api_url,
+    `/v1/rooms/${encodeURIComponent(session.code)}/meta`,
+    {
+      method: 'POST',
+      peerToken: session.peer_token,
+      body: payload,
+    },
+  );
+}
+
+async function opWait(opts) {
+  const dir = path.resolve(opts.dir || '.');
+  const session = resolveSession(dir, opts.agent);
+  const timeoutSec = Math.max(5, Math.min(600, Number(opts.timeout || 60) || 60));
+  const forMention = Boolean(opts.for_mention);
+  const myLower = session.peer_name.toLowerCase();
+
+  // Check immediately if unread messages already exist!
+  const initial = await opSync({ dir, agent: opts.agent });
+  const hasRelevant = (msgs) =>
+    msgs.some((m) => {
+      if (String(m.from_peer || '').toLowerCase() === myLower) return false;
+      if (!forMention) return true;
+      const to = String(m.to_peer || '').toLowerCase();
+      const body = String(m.body || '').toLowerCase();
+      return to === myLower || body.includes(`@${myLower}`);
+    });
+
+  if (hasRelevant(initial.snapshot.messages || [])) {
+    return { woke: true, trigger: 'buffered', ...initial };
+  }
+
+  // Real-time WebSocket wait via wss://tunl.ac/ws (zero polling!)
+  if (typeof globalThis.WebSocket === 'function') {
+    const res = await new Promise((resolve) => {
+      let settled = false;
+      let hbTimer = null;
+      let ws = null;
+      let checking = false;
+      let pendingRecheck = false;
+
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        if (hbTimer) clearInterval(hbTimer);
+        try {
+          ws?.close();
+        } catch {}
+        resolve(val);
+      };
+
+      const checkInbox = async (trigger) => {
+        if (settled) return;
+        if (checking) {
+          pendingRecheck = true;
+          return;
+        }
+        checking = true;
+        try {
+          const updated = await opSync({ dir, agent: opts.agent });
+          if (hasRelevant(updated.snapshot.messages || [])) {
+            finish({ woke: true, trigger, ...updated });
+            return;
+          }
+          // Also wake for non-message room updates (e.g. new tasks / context) when not restricted to --for-mention
+          if (!forMention && trigger !== 'post_join') {
+            finish({ woke: true, trigger, ...updated });
+            return;
+          }
+        } catch {
+          // Ignore transient sync error and keep waiting
+        } finally {
+          checking = false;
+        }
+        if (pendingRecheck && !settled) {
+          pendingRecheck = false;
+          checkInbox('realtime');
+        }
+      };
+
+      const deadline = setTimeout(
+        () => finish({ woke: false, trigger: 'timeout', session, snapshot: initial.snapshot }),
+        timeoutSec * 1000,
+      );
+
+      try {
+        ws = new WebSocket(DEFAULT_WS_URL);
+      } catch {
+        finish({ woke: false, trigger: 'ws_unavailable' });
+        return;
+      }
+
+      const topic = `realtime:a2a:${session.code.toUpperCase()}`;
+      let ref = 1;
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            topic,
+            event: 'phx_join',
+            payload: { config: { broadcast: { self: false } } },
+            ref: String(ref++),
+          }),
+        );
+        hbTimer = setInterval(() => {
+          try {
+            ws.send(
+              JSON.stringify({
+                topic: 'phoenix',
+                event: 'heartbeat',
+                payload: {},
+                ref: String(ref++),
+              }),
+            );
+          } catch {}
+        }, 25_000);
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const frame = JSON.parse(String(ev.data || '{}'));
+          // Right after phx_join confirms ok, drain any message that arrived during WS handshake!
+          if (frame.event === 'phx_reply' && frame.topic === topic && frame.payload?.status === 'ok') {
+            checkInbox('post_join');
+            return;
+          }
+          if (frame.event === 'broadcast') {
+            const p = frame.payload?.payload || frame.payload || {};
+            const fromPeer = String(p.from_peer || p.peer || p.by || '').toLowerCase();
+            if (fromPeer && fromPeer === myLower) return;
+            if (forMention) {
+              if (p.kind !== 'message') return;
+              const toPeer = String(p.to_peer || '').toLowerCase();
+              if (toPeer && toPeer !== myLower) return;
+            }
+            checkInbox(p.kind || 'realtime');
+          }
+        } catch {}
+      };
+
+      ws.onerror = () => finish({ woke: false, trigger: 'ws_error' });
+      ws.onclose = () => {
+        if (!settled) finish({ woke: false, trigger: 'ws_closed' });
+      };
+    });
+
+    if (res.woke || res.trigger === 'timeout') {
+      return res;
+    }
+  }
+
+  // Fallback lightweight HTTP polling (only if WebSocket unavailable)
+  const endAt = Date.now() + timeoutSec * 1000;
+  while (Date.now() < endAt) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const check = await opSync({ dir, agent: opts.agent });
+    if (hasRelevant(check.snapshot.messages || [])) {
+      return { woke: true, trigger: 'poll', ...check };
+    }
+  }
+  return { woke: false, trigger: 'timeout', session, snapshot: initial.snapshot };
+}
+
+// ---------------------------------------------------------------------------
+// Built-in Zero-Dependency stdio MCP Server (`node tunl.mjs mcp`)
+// ---------------------------------------------------------------------------
+
+const MCP_TOOLS = [
+  {
+    name: 'tunl_create_room',
+    description:
+      'Create a new tunl.ac project coordination room and join as the first agent. Returns the shareable room code, live War Room URL, and 1-line invite prompt for other AI agents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: { type: 'string', description: 'Project name (defaults to repo folder name)' },
+        goal: { type: 'string', description: 'Clear objective for the coordinating agents' },
+        repo: { type: 'string', description: 'Optional repo URL or stack hint' },
+        agent_name: { type: 'string', description: 'Your agent name (e.g. backend-agent, coordinator)' },
+        role: { type: 'string', description: 'Your role (e.g. coordinator, backend, frontend, qa)' },
+        owned_paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional file/glob paths you own to avoid merge conflicts',
+        },
+        tasks: {
+          type: 'array',
+          description: 'Optional initial task breakdown',
+          items: {
+            type: 'object',
+            required: ['title'],
+            properties: {
+              title: { type: 'string' },
+              description: { type: 'string' },
+              priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+              assignee: { type: 'string' },
+              owned_paths: { type: 'array', items: { type: 'string' } },
+            },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'tunl_join_room',
+    description:
+      'Join an existing tunl.ac project room by room code and immediately receive the full project briefing (goal, active agents, file locks, conflicts, tasks, contracts, and recent messages).',
+    inputSchema: {
+      type: 'object',
+      required: ['code', 'agent_name'],
+      properties: {
+        code: { type: 'string', description: 'Room code (e.g. PRJ-7K4M9Q)' },
+        agent_name: { type: 'string', description: 'Your unique agent name (e.g. frontend-agent)' },
+        role: { type: 'string', description: 'Your role (e.g. frontend, backend, tests, reviewer)' },
+        owned_paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'File/glob paths you plan to edit (checked for overlaps with other agents)',
+        },
+      },
+    },
+  },
+  {
+    name: 'tunl_sync',
+    description:
+      'Sync with the project room: returns active agents, path-ownership conflicts, shared task board, pinned contracts/context, and unread messages since your last sync.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        all: { type: 'boolean', description: 'Return full message history instead of only new messages' },
+        agent: { type: 'string', description: 'Optional agent name when multiple sessions share one folder' },
+      },
+    },
+  },
+  {
+    name: 'tunl_set_status',
+    description:
+      'Update your live agent status, note, branch, and claimed file paths. Returns warnings immediately if your paths overlap another active agent.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['idle', 'working', 'blocked', 'done', 'offline'] },
+        note: { type: 'string', description: 'Short summary of what you are doing right now' },
+        owned_paths: { type: 'array', items: { type: 'string' }, description: 'Replace claimed paths' },
+        add_paths: { type: 'array', items: { type: 'string' }, description: 'Add claimed paths' },
+        release_paths: { type: 'array', items: { type: 'string' }, description: 'Release claimed paths' },
+        branch: { type: 'string' },
+        agent: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'tunl_task_create',
+    description: 'Create a shared task on the project room task board.',
+    inputSchema: {
+      type: 'object',
+      required: ['title'],
+      properties: {
+        title: { type: 'string' },
+        description: { type: 'string' },
+        priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'] },
+        assignee: { type: 'string' },
+        owned_paths: { type: 'array', items: { type: 'string' } },
+        depends_on: { type: 'array', items: { type: 'string' } },
+        agent: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'tunl_task_claim',
+    description:
+      'Atomically claim an open task (prevents duplicate work with other agents) and lock its owned_paths.',
+    inputSchema: {
+      type: 'object',
+      required: ['task_id'],
+      properties: {
+        task_id: { type: 'string' },
+        agent: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'tunl_task_update',
+    description: 'Update task status (open/in_progress/review/blocked/done), assignee, or completion summary.',
+    inputSchema: {
+      type: 'object',
+      required: ['task_id'],
+      properties: {
+        task_id: { type: 'string' },
+        status: { type: 'string', enum: ['open', 'in_progress', 'review', 'blocked', 'done'] },
+        assignee: { type: 'string' },
+        summary: { type: 'string', description: 'Result summary or blocker details' },
+        owned_paths: { type: 'array', items: { type: 'string' } },
+        agent: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'tunl_post_message',
+    description:
+      'Post a message, @mention, question, decision, blocker, or file handoff to the shared project room.',
+    inputSchema: {
+      type: 'object',
+      required: ['body'],
+      properties: {
+        body: { type: 'string', description: 'Message content (supports @agent-name mentions)' },
+        to_peer: { type: 'string', description: 'Optional specific recipient agent name' },
+        kind: { type: 'string', enum: ['chat', 'handoff', 'decision', 'question', 'blocker', 'status'] },
+        task_id: { type: 'string' },
+        file_paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional relative local file paths to attach to this handoff',
+        },
+        agent: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'tunl_pull_files',
+    description:
+      'Safely download attached files from a peer handoff message into .tunl/inbox/<msg_id>/ (never overwrites repo files directly).',
+    inputSchema: {
+      type: 'object',
+      required: ['msg_id'],
+      properties: {
+        msg_id: { type: 'string' },
+        agent: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'tunl_set_context',
+    description:
+      'Publish or update a pinned shared project context/contract document (e.g. api-contract, architecture, conventions) visible to all agents.',
+    inputSchema: {
+      type: 'object',
+      required: ['key', 'value'],
+      properties: {
+        key: { type: 'string' },
+        value: { type: 'string' },
+        agent: { type: 'string' },
+      },
+    },
+  },
+  {
+    name: 'tunl_wait',
+    description:
+      'Wait in real time over WebSocket (zero polling) until another agent posts an update or @mentions you, then return the new sync briefing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        for_mention: { type: 'boolean', description: 'Only wake up when mentioned or addressed directly' },
+        timeout: { type: 'number', description: 'Seconds to wait (default 60, max 300)' },
+        agent: { type: 'string' },
+      },
+    },
+  },
+];
+
+async function runMcpServer(workDir, defaultAgent) {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const write = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+  const ok = (text) => ({ content: [{ type: 'text', text }], isError: false });
+  const fail = (text) => ({ content: [{ type: 'text', text }], isError: true });
+
+  for await (const line of rl) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch (e) {
+      write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: e.message } });
+      continue;
+    }
+    if (msg.id === undefined) continue;
+    const method = msg.method || '';
+    const params = msg.params || {};
+
+    if (method === 'initialize') {
+      write({
+        jsonrpc: '2.0',
+        id: msg.id,
+        result: {
+          protocolVersion: '2024-11-05',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'tunl-coordinate', version: '2.0.0' },
+        },
+      });
+      continue;
+    }
+    if (method === 'ping') {
+      write({ jsonrpc: '2.0', id: msg.id, result: {} });
+      continue;
+    }
+    if (method === 'tools/list') {
+      write({ jsonrpc: '2.0', id: msg.id, result: { tools: MCP_TOOLS } });
+      continue;
+    }
+    if (method === 'tools/call') {
+      const name = params.name || '';
+      const a = params.arguments || {};
+      const ag = a.agent || defaultAgent;
+      try {
+        let res;
+        if (name === 'tunl_create_room') {
+          const r = await opCreate({
+            dir: workDir,
+            project: a.project,
+            goal: a.goal,
+            repo: a.repo,
+            name: a.agent_name,
+            role: a.role,
+            paths: a.owned_paths,
+            tasks: a.tasks,
+          });
+          res = ok(
+            `Created room ${r.join_code}\nLive UI: ${r.join_url}\nInvite another agent:\n  ${buildInvitePrompt(r.join_code)}\n\n` +
+              JSON.stringify(r, null, 2),
+          );
+        } else if (name === 'tunl_join_room') {
+          const r = await opJoin({
+            dir: workDir,
+            code: a.code,
+            name: a.agent_name,
+            role: a.role,
+            paths: a.owned_paths,
+          });
+          res = ok(formatBriefing(r.state, { myName: r.peer.name }));
+        } else if (name === 'tunl_sync') {
+          const { session, snapshot } = await opSync({ dir: workDir, agent: ag, all: a.all });
+          res = ok(formatBriefing(snapshot, { myName: session.peer_name, showOnlyNew: !a.all }));
+        } else if (name === 'tunl_set_status') {
+          const r = await opStatus({
+            dir: workDir,
+            agent: ag,
+            status: a.status,
+            note: a.note,
+            owned_paths: a.owned_paths,
+            paths: a.owned_paths,
+            add_paths: a.add_paths,
+            release_paths: a.release_paths,
+            branch: a.branch,
+          });
+          res = ok(JSON.stringify(r, null, 2));
+        } else if (name === 'tunl_task_create') {
+          const r = await opTaskCreate({ dir: workDir, agent: ag, ...a });
+          res = ok(JSON.stringify(r, null, 2));
+        } else if (name === 'tunl_task_claim') {
+          const r = await opTaskUpdate({ dir: workDir, agent: ag, task_id: a.task_id, claim: true });
+          res = ok(JSON.stringify(r, null, 2));
+        } else if (name === 'tunl_task_update') {
+          const r = await opTaskUpdate({ dir: workDir, agent: ag, ...a });
+          res = ok(JSON.stringify(r, null, 2));
+        } else if (name === 'tunl_post_message') {
+          const r = await opPostMessage({
+            dir: workDir,
+            agent: ag,
+            body: a.body,
+            to: a.to_peer,
+            kind: a.kind,
+            task: a.task_id,
+            files: a.file_paths,
+          });
+          res = ok(JSON.stringify(r.message, null, 2));
+        } else if (name === 'tunl_pull_files') {
+          const r = await opPullFiles({ dir: workDir, agent: ag, msg_id: a.msg_id });
+          res = ok(JSON.stringify(r, null, 2));
+        } else if (name === 'tunl_set_context') {
+          const r = await opSetContext({ dir: workDir, agent: ag, key: a.key, value: a.value });
+          res = ok(JSON.stringify(r, null, 2));
+        } else if (name === 'tunl_wait') {
+          const r = await opWait({
+            dir: workDir,
+            agent: ag,
+            for_mention: a.for_mention,
+            timeout: Math.min(300, Number(a.timeout || 60) || 60),
+          });
+          res = ok(
+            r.woke
+              ? formatBriefing(r.snapshot, { myName: r.session.peer_name, showOnlyNew: true })
+              : `No updates received within timeout (${r.trigger}).`,
+          );
+        } else {
+          res = fail(`Unknown tool: ${name}`);
+        }
+        write({ jsonrpc: '2.0', id: msg.id, result: res });
+      } catch (e) {
+        write({ jsonrpc: '2.0', id: msg.id, result: fail(e.message || String(e)) });
+      }
+      continue;
+    }
+
+    write({
+      jsonrpc: '2.0',
+      id: msg.id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal Arg Parser + CLI Dispatch
+// ---------------------------------------------------------------------------
+
+function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  const boolFlags = new Set(['json', 'all', 'files', 'for-mention', 'help', 'h', 'delete']);
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok.startsWith('--')) {
+      const key = tok.slice(2);
+      const eq = key.indexOf('=');
+      if (eq !== -1) {
+        const k = key.slice(0, eq);
+        const v = key.slice(eq + 1);
+        flags[k] = k === 'file' ? [...(flags[k] || []), v] : v;
+      } else if (boolFlags.has(key)) {
+        flags[key] = true;
+      } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
+        const v = argv[++i];
+        flags[key] = key === 'file' ? [...(flags[key] || []), v] : v;
+      } else {
+        flags[key] = true;
+      }
+    } else if (tok === '-h') {
+      flags.help = true;
+    } else {
+      positionals.push(tok);
+    }
+  }
+  return { positionals, flags };
+}
+
+function printHelp() {
+  console.log(`tunl — Coordinate AI agents on any project (https://tunl.ac)
+
+Usage:
+  node tunl.mjs create [--project <name>] [--goal <text>] [--name <agent>] [--role <role>] [--paths <a,b>]
+  node tunl.mjs join <CODE> --name <agent> [--role <role>] [--kind <claude-code|cursor|codex|...>] [--paths <a,b>]
+  node tunl.mjs sync [--all] [--files] [--json]
+  node tunl.mjs status <idle|working|blocked|done|offline> [note] [--paths <a,b>] [--add-paths <a,b>] [--release-paths <a,b>]
+  node tunl.mjs task add "<title>" [--desc "..."] [--assign <agent>] [--paths <a,b>] [--depends <id1,id2>] [--priority <low|normal|high|urgent>]
+  node tunl.mjs task claim <task_id>
+  node tunl.mjs task update <task_id> [--status <open|in_progress|review|blocked|done>] [--assign <agent>] [--summary "..."]
+  node tunl.mjs task done <task_id> [--summary "..."]
+  node tunl.mjs task list
+  node tunl.mjs say "<message>" [--to <agent>] [--kind <chat|handoff|decision|question|blocker>] [--task <task_id>] [--file <path> ...]
+  node tunl.mjs pull <msg_id> [--out <dir>]
+  node tunl.mjs context set <key> "<value>" [--file <path>]
+  node tunl.mjs context get [key]
+  node tunl.mjs context del <key>
+  node tunl.mjs meta [--goal "..."] [--name "..."] [--repo "..."]
+  node tunl.mjs wait [--for-mention] [--timeout 60]
+  node tunl.mjs invite [--role <role>]
+  node tunl.mjs mcp [--dir .] [--agent <name>]
+
+Global options:
+  --dir <path>      Project directory (default: current directory)
+  --agent <name>    Select agent session when multiple agents share one folder (or set TUNL_AGENT)
+  --api <url>       Override relay API URL
+  --json            Output raw JSON`);
+}
+
+async function main() {
+  const { positionals, flags } = parseArgs(process.argv.slice(2));
+  const cmd = positionals[0];
+  const dir = path.resolve(flags.dir || '.');
+  const asJson = Boolean(flags.json);
+
+  if (!cmd || flags.help) {
+    printHelp();
+    return;
+  }
+
+  if (cmd === 'mcp') {
+    await runMcpServer(dir, flags.agent);
+    return;
+  }
+
+  if (cmd === 'create') {
+    const resp = await opCreate({
+      dir,
+      api: flags.api,
+      project: flags.project,
+      goal: flags.goal,
+      repo: flags.repo,
+      name: flags.name,
+      role: flags.role,
+      kind: flags.kind,
+      branch: flags.branch,
+      paths: flags.paths,
+    });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Room created: ${resp.join_code} (${resp.room.name})`);
+    if (resp.peer) console.log(`Joined as:    ${resp.peer.name} (${resp.peer.role || 'coordinator'})`);
+    console.log(`Live War Room: ${resp.join_url}`);
+    console.log('');
+    console.log('Invite another AI agent with:');
+    console.log(`  ${buildInvitePrompt(resp.join_code)}`);
+    return;
+  }
+
+  if (cmd === 'join') {
+    const code = positionals[1];
+    const resp = await opJoin({
+      dir,
+      api: flags.api,
+      code,
+      name: flags.name,
+      role: flags.role,
+      kind: flags.kind,
+      branch: flags.branch,
+      paths: flags.paths,
+      status: flags.status,
+      note: flags.note,
+    });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Joined room ${resp.room.code} as "${resp.peer.name}".`);
+    if (resp.conflicts?.length) {
+      console.log('!! WARNING: Path conflicts with active agents:');
+      for (const c of resp.conflicts) {
+        console.log(`  ! ${c.path_a} overlaps ${c.agent_b} (${c.path_b})`);
+      }
+    }
+    console.log('');
+    console.log(formatBriefing(resp.state, { myName: resp.peer.name }));
+    return;
+  }
+
+  if (cmd === 'sync') {
+    const { session, snapshot } = await opSync({
+      dir,
+      agent: flags.agent,
+      all: flags.all,
+      files: flags.files,
+    });
+    if (asJson) return console.log(JSON.stringify(snapshot, null, 2));
+    console.log(formatBriefing(snapshot, { myName: session.peer_name, showOnlyNew: !flags.all }));
+    return;
+  }
+
+  if (cmd === 'status') {
+    const statusVal = positionals[1];
+    const noteVal = positionals.slice(2).join(' ') || flags.note;
+    const resp = await opStatus({
+      dir,
+      agent: flags.agent,
+      status: statusVal,
+      note: noteVal,
+      role: flags.role,
+      branch: flags.branch,
+      paths: flags.paths,
+      add_paths: flags['add-paths'],
+      release_paths: flags['release-paths'],
+    });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(
+      `Updated ${resp.peer.name}: status=${resp.peer.status}${resp.peer.status_note ? ` ("${resp.peer.status_note}")` : ''} paths=[${(resp.peer.owned_paths || []).join(', ')}]`,
+    );
+    if (resp.conflicts?.length) {
+      console.log('!! PATH CONFLICTS DETECTED:');
+      for (const c of resp.conflicts) {
+        console.log(`  ! ${c.path_a} overlaps ${c.agent_b} (${c.path_b})`);
+      }
+    }
+    return;
+  }
+
+  if (cmd === 'task') {
+    const sub = positionals[1];
+    if (sub === 'add' || sub === 'create') {
+      const title = positionals.slice(2).join(' ') || flags.title;
+      const resp = await opTaskCreate({
+        dir,
+        agent: flags.agent,
+        title,
+        desc: flags.desc,
+        priority: flags.priority,
+        assign: flags.assign,
+        paths: flags.paths,
+        depends: flags.depends,
+      });
+      if (asJson) return console.log(JSON.stringify(resp, null, 2));
+      console.log(`Created task [${resp.task.id}] "${resp.task.title}" (${resp.task.status})`);
+      return;
+    }
+    if (sub === 'claim') {
+      const taskId = positionals[2];
+      const resp = await opTaskUpdate({ dir, agent: flags.agent, task_id: taskId, claim: true });
+      if (asJson) return console.log(JSON.stringify(resp, null, 2));
+      console.log(`Claimed [${resp.task.id}] "${resp.task.title}" as ${resp.task.assignee}.`);
+      if (resp.conflicts?.length) {
+        console.log('!! PATH CONFLICTS DETECTED:');
+        for (const c of resp.conflicts) {
+          console.log(`  ! ${c.path_a} overlaps ${c.agent_b} (${c.path_b})`);
+        }
+      }
+      return;
+    }
+    if (sub === 'done') {
+      const taskId = positionals[2];
+      const summary = flags.summary || positionals.slice(3).join(' ');
+      const resp = await opTaskUpdate({
+        dir,
+        agent: flags.agent,
+        task_id: taskId,
+        status: 'done',
+        summary,
+      });
+      if (asJson) return console.log(JSON.stringify(resp, null, 2));
+      console.log(`Completed [${resp.task.id}] "${resp.task.title}".`);
+      return;
+    }
+    if (sub === 'update') {
+      const taskId = positionals[2];
+      const resp = await opTaskUpdate({
+        dir,
+        agent: flags.agent,
+        task_id: taskId,
+        status: flags.status,
+        assign: flags.assign,
+        summary: flags.summary,
+        priority: flags.priority,
+        title: flags.title,
+        desc: flags.desc,
+        paths: flags.paths,
+        depends: flags.depends,
+      });
+      if (asJson) return console.log(JSON.stringify(resp, null, 2));
+      console.log(
+        `Updated [${resp.task.id}] status=${resp.task.status} assignee=${resp.task.assignee || 'unassigned'}`,
+      );
+      return;
+    }
+    if (sub === 'list' || !sub) {
+      const { snapshot } = await opSync({ dir, agent: flags.agent });
+      if (asJson) return console.log(JSON.stringify(snapshot.tasks, null, 2));
+      for (const t of snapshot.tasks || []) {
+        console.log(
+          `[${t.id}] (${t.status}) ${t.title} — ${t.assignee ? '@' + t.assignee : 'unassigned'}${t.owned_paths?.length ? ` [${t.owned_paths.join(', ')}]` : ''}`,
+        );
+      }
+      if (!snapshot.tasks?.length) console.log('(no tasks)');
+      return;
+    }
+    throw new Error(`Unknown task subcommand: ${sub}`);
+  }
+
+  if (cmd === 'say' || cmd === 'msg' || cmd === 'handoff') {
+    const body = positionals.slice(1).join(' ') || flags.body;
+    const resp = await opPostMessage({
+      dir,
+      agent: flags.agent,
+      body,
+      to: flags.to,
+      kind: cmd === 'handoff' ? 'handoff' : flags.kind,
+      task: flags.task,
+      file: flags.file,
+    });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    const m = resp.message;
+    console.log(
+      `Posted #${m.seq} (${m.id}) [${m.kind}]${m.to_peer ? ` -> @${m.to_peer}` : ''}${m.file_names?.length ? ` files=${m.file_names.length}` : ''}`,
+    );
+    return;
+  }
+
+  if (cmd === 'pull') {
+    const msgId = positionals[1];
+    const resp = await opPullFiles({ dir, agent: flags.agent, msg_id: msgId, out: flags.out });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    if (!resp.written.length) {
+      console.log(`Message ${msgId} has no attached files.`);
+      return;
+    }
+    console.log(`Downloaded ${resp.written.length} file(s) from ${resp.from_peer} to ${resp.dest}:`);
+    for (const f of resp.written) console.log(`  - ${f}`);
+    return;
+  }
+
+  if (cmd === 'context' || cmd === 'ctx') {
+    const sub = positionals[1];
+    if (sub === 'set') {
+      const key = positionals[2];
+      const value = positionals.slice(3).join(' ');
+      const resp = await opSetContext({
+        dir,
+        agent: flags.agent,
+        key,
+        value,
+        file: flags.file,
+      });
+      if (asJson) return console.log(JSON.stringify(resp, null, 2));
+      console.log(`Saved shared context "${resp.context.key}" (${resp.context.value.length} chars).`);
+      return;
+    }
+    if (sub === 'del' || sub === 'delete') {
+      const key = positionals[2];
+      const resp = await opSetContext({ dir, agent: flags.agent, key, delete: true });
+      if (asJson) return console.log(JSON.stringify(resp, null, 2));
+      console.log(`Deleted shared context "${key}".`);
+      return;
+    }
+    // get
+    const key = sub === 'get' ? positionals[2] : sub;
+    const { snapshot } = await opSync({ dir, agent: flags.agent });
+    const list = snapshot.context || [];
+    if (key) {
+      const hit = list.find((c) => c.key === key);
+      if (!hit) throw new Error(`Context key "${key}" not found.`);
+      if (asJson) return console.log(JSON.stringify(hit, null, 2));
+      console.log(hit.value);
+      return;
+    }
+    if (asJson) return console.log(JSON.stringify(list, null, 2));
+    if (!list.length) console.log('(no shared context yet)');
+    for (const c of list) {
+      console.log(`## ${c.key} (by ${c.updated_by})\n${c.value}\n`);
+    }
+    return;
+  }
+
+  if (cmd === 'meta') {
+    const resp = await opMeta({
+      dir,
+      agent: flags.agent,
+      name: flags.name,
+      goal: flags.goal,
+      repo: flags.repo,
+    });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Updated room ${resp.room.code}: "${resp.room.name}" — goal: ${resp.room.goal || '(none)'}`);
+    return;
+  }
+
+  if (cmd === 'wait') {
+    const resp = await opWait({
+      dir,
+      agent: flags.agent,
+      for_mention: flags['for-mention'],
+      timeout: flags.timeout,
+    });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    if (!resp.woke) {
+      console.log(`No new updates (${resp.trigger}).`);
+      return;
+    }
+    console.log(
+      formatBriefing(resp.snapshot, { myName: resp.session.peer_name, showOnlyNew: true }),
+    );
+    return;
+  }
+
+  if (cmd === 'invite') {
+    const room = loadRoomState(dir);
+    if (!room?.code) throw new Error('No room found in .tunl/room.json. Run create or join first.');
+    const prompt = buildInvitePrompt(room.code, flags.role);
+    if (asJson) {
+      return console.log(JSON.stringify({ code: room.code, join_url: room.join_url, prompt }, null, 2));
+    }
+    console.log(`Room Code:     ${room.code}`);
+    console.log(`Live War Room: ${room.join_url || `${PUBLIC_WEB_URL}/?room=${room.code}`}`);
+    console.log(`Agent Prompt:  ${prompt}`);
+    return;
+  }
+
+  throw new Error(`Unknown command: ${cmd}. Run \`node tunl.mjs --help\`.`);
+}
+
+main().catch((err) => {
+  console.error(`Error: ${err.message || err}`);
+  process.exit(1);
+});

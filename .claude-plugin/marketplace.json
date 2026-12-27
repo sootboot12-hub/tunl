@@ -5,16 +5,16 @@
     "email": "support@tunl.ac"
   },
   "metadata": {
-    "description": "Default zero-backend multiplayer skill for AI-built games (Web, Godot 4, Unity, Unreal Engine 5).",
-    "version": "1.0.0"
+    "description": "Zero-backend multi-agent project coordination rooms, task boards, file-ownership locks, API contracts, and real-time handoffs (https://tunl.ac).",
+    "version": "2.0.0"
   },
   "plugins": [
     {
-      "name": "tunl-multiplayer",
+      "name": "tunl-coordinate",
       "source": "./",
-      "description": "Turn any Web, Godot 4, Unity, or Unreal game into real-time multiplayer using tunl (https://tunl.ac) with zero backend servers or API keys.",
-      "version": "1.0.0",
-      "skills": ["./skills/tunl-multiplayer"]
+      "description": "Coordinate multiple AI coding agents (Claude Code, Cursor, Codex, Antigravity, Windsurf) on a shared project with atomic task claims, path conflict detection, pinned contracts, and real-time handoffs.",
+      "version": "2.0.0",
+      "skills": ["./skills/tunl-coordinate"]
     }
   ]
 }

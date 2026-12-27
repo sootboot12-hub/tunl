@@ -1,12 +1,11 @@
-const CACHE_NAME = 'tunl-v1.0.7';
+const CACHE_NAME = 'tunl-v2.0.0';
 const APP_SHELL = [
   './',
   './index.html',
   './home.js',
-  './mp.js',
-  './mp.md',
-  './play/',
-  './play/index.html',
+  './SKILL.md',
+  './tunl.mjs',
+  './agent.md',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -35,9 +34,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
-  // Never intercept cross-origin requests (Supabase, fonts, CDNs)
   if (url.origin !== self.location.origin) return;
-  // Never cache dynamic backend config, relay endpoints, or API responses
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/mp/') ||
@@ -46,7 +43,6 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('/config.json')
   ) return;
 
-  // Cache-first for static app icons
   if (url.pathname.includes('/icons/')) {
     event.respondWith(
       caches.match(req).then((cached) => {
@@ -63,7 +59,6 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first with cache fallback for HTML, CSS, JS, and manifest
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -77,18 +72,6 @@ self.addEventListener('fetch', (event) => {
         const cached = await caches.match(req, { ignoreSearch: true });
         if (cached) return cached;
         if (req.mode === 'navigate') {
-          if (url.pathname.startsWith('/ads')) {
-            return (await caches.match('./ads/index.html')) || caches.match('./index.html');
-          }
-          if (url.pathname.startsWith('/jobs')) {
-            return (await caches.match('./jobs/index.html')) || caches.match('./index.html');
-          }
-          if (url.pathname.startsWith('/play')) {
-            return (await caches.match('./play/index.html')) || caches.match('./index.html');
-          }
-          if (url.pathname.startsWith('/connect')) {
-            return (await caches.match('./connect/index.html')) || caches.match('./index.html');
-          }
           return caches.match('./index.html');
         }
         return new Response('Offline', { status: 503, statusText: 'Offline' });

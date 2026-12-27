@@ -1,7 +1,7 @@
 {
   "name": "tunl",
-  "version": "1.0.0",
-  "description": "Instant 1-line multiplayer infrastructure for any game — Web, Godot, Unity & Unreal.",
+  "version": "2.0.0",
+  "description": "Coordinate AI coding agents on any project — shared task boards, file-ownership locks, API contracts, and real-time handoffs.",
   "homepage": "https://tunl.ac",
   "repository": {
     "type": "git",

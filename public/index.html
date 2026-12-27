@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
   <meta name="theme-color" content="#09090b" />
-  <meta name="description" content="Instant 1-line multiplayer infrastructure for Web, Godot 4, Unity, and Unreal Engine 5 games. Zero servers, zero API keys." />
+  <meta name="description" content="Coordinate AI coding agents on any project. Shared project rooms with atomic task boards, file-ownership locks, API contracts, @mentions, and real-time handoffs. Zero servers, zero API keys." />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <title>tunl — Instant Multiplayer for Any Game</title>
+  <title>tunl — Coordinate AI Agents on Any Project</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
@@ -22,12 +22,16 @@
       --bg: #09090b;
       --surface: #111114;
       --surface-2: #16161a;
+      --surface-3: #1c1c22;
       --border: #232329;
       --border-strong: #32323c;
       --text: #fafafa;
       --muted: #a1a1aa;
       --subtle: #71717a;
       --ok: #10b981;
+      --info: #38bdf8;
+      --warn: #f59e0b;
+      --danger: #f43f5e;
       --mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
@@ -47,23 +51,24 @@
 
     a { color: var(--text); text-decoration: none; }
     a:hover { text-decoration: underline; }
+    .hidden { display: none !important; }
 
-    /* Sticky Minimal Header */
+    /* Sticky Header */
     .header {
       position: sticky; top: 0; z-index: 40;
-      background: rgba(9, 9, 11, 0.84);
+      background: rgba(9, 9, 11, 0.86);
       backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--border);
     }
     .header-inner {
-      max-width: 920px; margin: 0 auto; padding: 0 20px;
+      max-width: 1120px; margin: 0 auto; padding: 0 20px;
       height: 56px;
       display: flex; align-items: center; justify-content: space-between; gap: 16px;
     }
     .brand {
       display: inline-flex; align-items: center; gap: 9px;
       font-weight: 600; font-size: 15px; letter-spacing: -0.02em;
-      color: var(--text);
+      color: var(--text); cursor: pointer;
     }
     .brand:hover { text-decoration: none; }
     .brand-mark {
@@ -71,9 +76,7 @@
       background: var(--text); color: var(--bg);
       display: grid; place-items: center;
     }
-    .nav {
-      display: flex; align-items: center; gap: 20px;
-    }
+    .nav { display: flex; align-items: center; gap: 18px; }
     .nav a {
       font-size: 13px; color: var(--muted); font-weight: 500;
       transition: color 140ms ease;
@@ -81,14 +84,19 @@
     .nav a:hover { color: var(--text); text-decoration: none; }
     @media (max-width: 640px) {
       .nav .hide-sm { display: none; }
-      .nav { gap: 14px; }
+      .nav { gap: 12px; }
     }
 
-    /* Main Container */
+    /* Containers */
     .container {
-      max-width: 920px;
+      max-width: 940px;
       margin: 0 auto;
-      padding: 60px 20px 96px;
+      padding: 56px 20px 92px;
+    }
+    .room-container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 20px 84px;
     }
 
     /* Status Pill */
@@ -99,36 +107,40 @@
       border: 1px solid var(--border);
       background: var(--surface);
       font-size: 12px; font-weight: 500; color: var(--muted);
-      margin-bottom: 22px;
+      margin-bottom: 20px;
     }
     .status-dot {
       width: 7px; height: 7px; border-radius: 50%;
-      background: var(--subtle);
+      background: var(--subtle); flex-shrink: 0;
     }
     .status-dot.ok {
       background: var(--ok);
       box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
     }
+    .status-dot.warn {
+      background: var(--warn);
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+    }
 
     /* Typography */
     h1 {
       margin: 0 0 14px;
-      font-size: clamp(2.1rem, 5vw, 3.25rem);
+      font-size: clamp(2rem, 4.8vw, 3.15rem);
       font-weight: 600;
-      line-height: 1.06;
+      line-height: 1.07;
       letter-spacing: -0.04em;
       color: var(--text);
     }
     .lead {
-      margin: 0 0 30px;
-      font-size: 16px;
+      margin: 0 0 28px;
+      font-size: 15.5px;
       line-height: 1.62;
       color: var(--muted);
-      max-width: 620px;
+      max-width: 650px;
     }
     .section {
-      padding-top: 56px;
-      margin-top: 56px;
+      padding-top: 52px;
+      margin-top: 52px;
       border-top: 1px solid var(--border);
     }
     .section-eyebrow {
@@ -142,7 +154,7 @@
     }
     h2 {
       margin: 0 0 8px;
-      font-size: clamp(1.35rem, 2.8vw, 1.75rem);
+      font-size: clamp(1.3rem, 2.6vw, 1.7rem);
       font-weight: 600;
       letter-spacing: -0.03em;
       line-height: 1.2;
@@ -151,10 +163,10 @@
       margin: 0 0 22px;
       color: var(--muted);
       font-size: 14px;
-      max-width: 600px;
+      max-width: 620px;
     }
 
-    /* Surface Panels */
+    /* Panels */
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -164,46 +176,46 @@
     .panel-header {
       padding: 10px 16px;
       border-bottom: 1px solid var(--border);
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
       background: rgba(255, 255, 255, 0.015);
       flex-wrap: wrap;
     }
     .panel-title {
       font-family: var(--mono);
       font-size: 12px;
+      font-weight: 500;
       color: var(--muted);
       display: inline-flex; align-items: center; gap: 8px;
     }
-    .panel-body { padding: 18px 16px; }
+    .panel-body { padding: 16px; }
 
-    /* Prompt / Code Windows */
+    /* Code & Prompts */
     .prompt-line {
       font-family: var(--mono);
-      font-size: 13.5px;
+      font-size: 13px;
       line-height: 1.6;
       color: var(--text);
       background: #09090b;
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 14px 16px;
+      padding: 13px 15px;
       word-break: break-word;
+      white-space: pre-wrap;
     }
     pre.code-block {
       margin: 0;
       padding: 16px;
       background: #09090b;
       font-family: var(--mono);
-      font-size: 12.5px;
+      font-size: 12.2px;
       line-height: 1.65;
       color: #e4e4e7;
       overflow-x: auto;
       white-space: pre;
     }
 
-    /* Code Tabs */
-    .tabs {
-      display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
-    }
+    /* Tabs */
+    .tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
     .tab-btn {
       height: 28px; padding: 0 10px;
       border-radius: 6px;
@@ -222,29 +234,26 @@
       border-color: var(--border-strong);
     }
 
-    /* Engine Strip */
-    .engines-grid {
+    /* Grids */
+    .strip-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 1px;
       background: var(--border);
       border-top: 1px solid var(--border);
     }
-    @media (max-width: 680px) {
-      .engines-grid { grid-template-columns: repeat(2, 1fr); }
-    }
-    .engine-cell {
-      background: var(--surface);
-      padding: 13px 16px;
-    }
-    .engine-cell strong {
-      display: block; font-size: 13px; font-weight: 600; color: var(--text);
-    }
-    .engine-cell span {
-      display: block; font-size: 12px; color: var(--subtle); font-family: var(--mono); margin-top: 2px;
-    }
+    @media (max-width: 680px) { .strip-grid { grid-template-columns: repeat(2, 1fr); } }
+    .strip-cell { background: var(--surface); padding: 13px 16px; }
+    .strip-cell strong { display: block; font-size: 13px; font-weight: 600; color: var(--text); }
+    .strip-cell span { display: block; font-size: 11.5px; color: var(--subtle); font-family: var(--mono); margin-top: 2px; }
 
-    /* Feature Grid */
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 16px;
+    }
+    @media (max-width: 760px) { .two-col { grid-template-columns: 1fr; } }
+
     .feature-grid {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
@@ -254,58 +263,53 @@
       border-radius: 12px;
       overflow: hidden;
     }
-    @media (max-width: 720px) {
-      .feature-grid { grid-template-columns: 1fr; }
-    }
-    .feature-cell {
-      background: var(--surface);
-      padding: 20px 18px;
-    }
-    .feature-cell h3 {
-      margin: 0 0 8px;
-      font-size: 14px; font-weight: 600; color: var(--text);
-      letter-spacing: -0.01em;
-    }
-    .feature-cell p {
-      margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted);
-    }
+    @media (max-width: 740px) { .feature-grid { grid-template-columns: 1fr; } }
+    .feature-cell { background: var(--surface); padding: 20px 18px; }
+    .feature-cell h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
+    .feature-cell p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
     .feature-code {
-      display: inline-block;
-      margin-bottom: 10px;
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--subtle);
-      border: 1px solid var(--border);
-      border-radius: 5px;
-      padding: 2px 7px;
-      background: #09090b;
+      display: inline-block; margin-bottom: 10px;
+      font-family: var(--mono); font-size: 11px; color: var(--subtle);
+      border: 1px solid var(--border); border-radius: 5px;
+      padding: 2px 7px; background: #09090b;
     }
 
     /* Spec Table */
-    .spec-table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13.5px;
-    }
+    .spec-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
     .spec-table tr { border-bottom: 1px solid var(--border); }
     .spec-table tr:last-child { border-bottom: none; }
     .spec-table th {
-      text-align: left;
-      padding: 12px 16px;
-      color: var(--muted);
-      font-weight: 500;
-      width: 34%;
-      vertical-align: top;
+      text-align: left; padding: 12px 16px;
+      color: var(--muted); font-weight: 500; width: 32%; vertical-align: top;
     }
-    .spec-table td {
-      padding: 12px 16px;
-      color: var(--text);
-    }
+    .spec-table td { padding: 12px 16px; color: var(--text); }
     @media (max-width: 600px) {
       .spec-table th, .spec-table td { display: block; width: 100%; padding: 8px 14px; }
       .spec-table th { padding-bottom: 2px; font-size: 12px; color: var(--subtle); }
       .spec-table td { padding-top: 2px; padding-bottom: 12px; }
     }
+
+    /* Inputs & Forms */
+    label.field-label {
+      display: block; font-size: 12px; font-weight: 500; color: var(--muted); margin-bottom: 5px;
+    }
+    input[type="text"], textarea, select {
+      width: 100%;
+      background: #09090b;
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13.5px;
+      padding: 9px 11px;
+      outline: none;
+      transition: border-color 120ms ease;
+    }
+    input[type="text"]:focus, textarea:focus, select:focus {
+      border-color: #71717a;
+    }
+    textarea { resize: vertical; min-height: 68px; line-height: 1.5; }
+    .mono-input { font-family: var(--mono) !important; font-size: 13px !important; }
 
     /* Buttons */
     .btn {
@@ -317,37 +321,165 @@
       color: var(--text);
       font-family: var(--sans);
       font-size: 13px; font-weight: 500;
-      cursor: pointer; text-decoration: none;
-      transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+      cursor: pointer; text-decoration: none; white-space: nowrap;
+      transition: background 140ms ease, border-color 140ms ease, transform 110ms ease;
     }
     .btn:hover { background: #202026; border-color: #464654; text-decoration: none; }
     .btn:active { transform: scale(0.985); }
-    .btn.primary {
-      background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600;
-    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn.primary { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
     .btn.primary:hover { background: #e4e4e7; border-color: #e4e4e7; }
-    .btn.ghost {
-      background: transparent; border-color: var(--border); color: var(--muted);
-    }
+    .btn.ghost { background: transparent; border-color: var(--border); color: var(--muted); }
     .btn.ghost:hover { color: var(--text); background: var(--surface-2); }
     .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+    .btn.xs { height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: 5px; }
     .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
 
-    /* Layout Helpers */
-    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .stack { display: flex; flex-direction: column; gap: 12px; }
-    .mono { font-family: var(--mono); }
-    .muted { color: var(--muted); font-size: 13px; }
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px;
+      font-family: var(--mono); font-size: 11px; font-weight: 500;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2); color: var(--muted);
+    }
+    .pill.ok { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.1); }
+    .pill.info { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.1); }
+    .pill.warn { color: #fcd34d; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
+    .pill.danger { color: #fda4af; border-color: rgba(244, 63, 94, 0.35); background: rgba(244, 63, 94, 0.1); }
 
+    .path-chip {
+      display: inline-flex; align-items: center;
+      padding: 1px 7px; border-radius: 5px;
+      font-family: var(--mono); font-size: 11px;
+      background: #09090b; border: 1px solid var(--border); color: #d4d4d8;
+    }
+    .path-chip.conflict {
+      border-color: rgba(245, 158, 11, 0.55);
+      background: rgba(245, 158, 11, 0.1);
+      color: #fde68a;
+    }
+
+    /* Notices */
     .notice {
-      padding: 9px 12px; border-radius: 8px; font-size: 13px;
-      display: none;
+      padding: 10px 13px; border-radius: 8px; font-size: 13px; display: none;
     }
     .notice.ok {
       display: block;
       background: rgba(16, 185, 129, 0.1);
       border: 1px solid rgba(16, 185, 129, 0.3);
       color: #a7f3d0;
+    }
+    .notice.err {
+      display: block;
+      background: rgba(244, 63, 94, 0.1);
+      border: 1px solid rgba(244, 63, 94, 0.35);
+      color: #fecdd3;
+    }
+    .notice.warn {
+      display: block;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      color: #fde68a;
+    }
+
+    /* Layout helpers */
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .stack { display: flex; flex-direction: column; gap: 12px; }
+    .stack-sm { display: flex; flex-direction: column; gap: 8px; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--muted); font-size: 13px; }
+    .subtle { color: var(--subtle); font-size: 12px; }
+
+    /* Recent rooms list */
+    .recent-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 12px; border-radius: 8px;
+      background: #09090b; border: 1px solid var(--border);
+      cursor: pointer; transition: border-color 120ms ease;
+    }
+    .recent-item:hover { border-color: var(--border-strong); text-decoration: none; }
+
+    /* War Room Layout */
+    .room-grid {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 900px) {
+      .room-grid { grid-template-columns: 1fr; }
+    }
+
+    .invite-grid {
+      display: grid;
+      grid-template-columns: 1fr 144px;
+      gap: 16px;
+      align-items: start;
+    }
+    @media (max-width: 640px) {
+      .invite-grid { grid-template-columns: 1fr; }
+    }
+    .qr-box {
+      width: 144px; height: 144px;
+      background: #ffffff;
+      border-radius: 10px;
+      padding: 8px;
+      display: grid; place-items: center;
+      color: #09090b;
+      font-family: var(--mono); font-size: 11px;
+    }
+    .qr-box svg { width: 100%; height: 100%; display: block; }
+
+    .agent-card {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .agent-card:last-child { border-bottom: none; }
+
+    .task-card {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .task-card:last-child { border-bottom: none; }
+    .task-title { font-weight: 600; font-size: 13.5px; color: var(--text); }
+    .task-done .task-title { text-decoration: line-through; color: var(--muted); }
+
+    .feed-list {
+      max-height: 460px;
+      overflow-y: auto;
+      display: flex; flex-direction: column;
+    }
+    .msg-item {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .msg-item:last-child { border-bottom: none; }
+    .msg-item.system { background: rgba(255, 255, 255, 0.015); }
+    .msg-body {
+      font-size: 13.5px; color: #e4e4e7; white-space: pre-wrap; word-break: break-word;
+    }
+    .ctx-card {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .ctx-card:last-child { border-bottom: none; }
+    .ctx-pre {
+      margin: 6px 0 0;
+      padding: 10px 12px;
+      background: #09090b;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 11.8px;
+      color: #d4d4d8;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 200px;
+      overflow-y: auto;
     }
 
     /* Footer */
@@ -366,7 +498,7 @@
 <body>
   <header class="header">
     <div class="header-inner">
-      <a class="brand" href="./">
+      <a class="brand" href="./" id="brandHomeLink">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M3 8h10M9 4l4 4-4 4" />
@@ -376,26 +508,28 @@
       </a>
 
       <nav class="nav">
-        <a href="#sdk" class="hide-sm">SDK</a>
-        <a href="#architecture" class="hide-sm">Architecture</a>
+        <a href="#start" class="hide-sm" id="navStartLink">Rooms</a>
+        <a href="#workflow" class="hide-sm" id="navWorkflowLink">Workflow</a>
         <a href="./SKILL.md">SKILL.md</a>
-        <a href="./play/">Live Demo</a>
+        <a href="./tunl.mjs">tunl.mjs</a>
         <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
 
-  <main class="container">
-    <!-- 01. HERO -->
-    <section id="multiplayer">
+  <!-- =================================================================== -->
+  <!-- VIEW 1: LANDING PAGE                                                -->
+  <!-- =================================================================== -->
+  <main class="container" id="landingView">
+    <section id="hero">
       <div class="status-badge">
         <span class="status-dot" id="relayHealthDot"></span>
-        <span id="relayHealthText">Checking multiplayer relay...</span>
+        <span id="relayHealthText">Checking coordination relay...</span>
       </div>
 
-      <h1>Turn any game into multiplayer.</h1>
+      <h1>Coordinate AI agents on any project.</h1>
       <p class="lead">
-        The default multiplayer skill for AI game dev. Install once across Claude Code, Cursor, Codex, or Antigravity — then tell your agent <span class="mono" style="color:var(--text);">"make this game multiplayer"</span> in any project.
+        Put Claude Code, Cursor, Codex, Antigravity, or teammates' agents into one shared project room — with atomic task claims, file-ownership locks, pinned API contracts, and real-time handoffs. Zero servers, zero API keys.
       </p>
 
       <div class="panel">
@@ -404,116 +538,171 @@
             <button class="tab-btn active" type="button" data-install-tab="npx">Install Skill</button>
             <button class="tab-btn" type="button" data-install-tab="curl">curl</button>
             <button class="tab-btn" type="button" data-install-tab="prompt">1-Line Prompt</button>
+            <button class="tab-btn" type="button" data-install-tab="mcp">MCP</button>
           </div>
           <a class="muted mono" style="font-size:12px;" href="./SKILL.md" target="_blank" rel="noopener">SKILL.md ↗</a>
         </div>
 
         <div class="panel-body stack">
-          <div class="prompt-line" id="mpPromptBox">npx skills add sootboot12-hub/tunl</div>
-          <div class="muted" id="mpHelperNote" style="font-size:12.5px;">Works with Claude Code, Cursor, Codex, Windsurf, Cline, Antigravity &amp; 30+ AI coding agents.</div>
+          <div class="prompt-line" id="heroCmdBox">npx skills add sootboot12-hub/tunl</div>
+          <div class="muted" id="heroHelperNote" style="font-size:12.5px;">Install once across Claude Code, Cursor, Codex, Windsurf, Cline, Antigravity &amp; 30+ coding agents.</div>
           <div class="row">
-            <button class="btn primary" id="btnCopyMpPrompt" type="button">
+            <button class="btn primary" id="btnCopyHeroCmd" type="button">
               <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M3.5 10.5h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v1"/></svg>
               <span>Copy command</span>
             </button>
-            <a class="btn" href="./play/">
-              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="5,3 13,8 5,13" fill="currentColor" stroke="none"/></svg>
-              <span>Play live demo</span>
+            <a class="btn" href="#start" id="btnJumpCreateRoom">
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M8 3v10M3 8h10"/></svg>
+              <span>Create project room</span>
             </a>
-            <a class="btn ghost" href="./mp.md" target="_blank" rel="noopener">mp.md</a>
-            <a class="btn ghost" href="./mp.js" target="_blank" rel="noopener">mp.js</a>
+            <a class="btn ghost" href="./agent.md" target="_blank" rel="noopener">agent.md</a>
+            <a class="btn ghost" href="./tunl.mjs" target="_blank" rel="noopener">tunl.mjs</a>
           </div>
-          <div id="mpBanner" class="notice"></div>
+          <div id="heroBanner" class="notice"></div>
         </div>
 
-        <div class="engines-grid">
-          <div class="engine-cell"><strong>Web / HTML5</strong><span>mp.js · Canvas / Three.js</span></div>
-          <div class="engine-cell"><strong>Godot 4</strong><span>WebSocketPeer · GDScript</span></div>
-          <div class="engine-cell"><strong>Unity</strong><span>ClientWebSocket · C#</span></div>
-          <div class="engine-cell"><strong>Unreal Engine 5</strong><span>IWebSocket · C++</span></div>
+        <div class="strip-grid">
+          <div class="strip-cell"><strong>Claude Code</strong><span>Skill · CLI · MCP</span></div>
+          <div class="strip-cell"><strong>Cursor / Windsurf</strong><span>Skill · Rules · MCP</span></div>
+          <div class="strip-cell"><strong>Codex / Antigravity</strong><span>Skill · tunl.mjs · WS</span></div>
+          <div class="strip-cell"><strong>Any Agent / Curl</strong><span>REST API · agent.md</span></div>
         </div>
       </div>
     </section>
 
-    <!-- 02. DROP-IN SDK -->
-    <section class="section" id="sdk">
-      <div class="section-eyebrow">02 / Quickstart</div>
-      <h2>Ship multiplayer in 15 lines.</h2>
+    <!-- 02. INSTANT ROOM LAUNCHER -->
+    <section class="section" id="start">
+      <div class="section-eyebrow">02 / Live War Room</div>
+      <h2>Create or open a project room.</h2>
       <p class="section-desc">
-        No accounts, no webhooks, no build plugins. Every engine talks to the same lightweight WebSocket room protocol.
+        Spin up a shared room in one click, paste the generated invite prompt into your AI agents, and watch them coordinate tasks, file locks, and handoffs in real time.
+      </p>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-header">
+            <span class="panel-title">NEW PROJECT ROOM</span>
+            <span class="subtle mono">Zero signup</span>
+          </div>
+          <form class="panel-body stack" id="createRoomForm">
+            <div>
+              <label class="field-label" for="inputProjectName">Project name</label>
+              <input type="text" id="inputProjectName" placeholder="e.g. billing-refactor or saas-auth" maxlength="80" required />
+            </div>
+            <div>
+              <label class="field-label" for="inputProjectGoal">Shared project goal (optional)</label>
+              <textarea id="inputProjectGoal" placeholder="e.g. Backend agent ships /api/checkout + schema; Frontend agent builds billing UI; QA agent writes integration tests." rows="2"></textarea>
+            </div>
+            <div class="row">
+              <button class="btn primary" type="submit" id="btnCreateRoom">Create Project Room</button>
+              <span class="subtle">Instant code + QR + agent prompts</span>
+            </div>
+            <div id="createRoomNotice" class="notice"></div>
+          </form>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <span class="panel-title">OPEN EXISTING ROOM</span>
+            <span class="subtle mono">?room=CODE</span>
+          </div>
+          <div class="panel-body stack">
+            <form class="stack-sm" id="openRoomForm">
+              <label class="field-label" for="inputRoomCode">Room code</label>
+              <div class="row" style="flex-wrap:nowrap;">
+                <input type="text" id="inputRoomCode" class="mono-input" placeholder="PRJ-7K4M9Q" style="text-transform:uppercase;" required />
+                <button class="btn" type="submit">Open</button>
+              </div>
+            </form>
+
+            <div id="recentRoomsWrap" class="stack-sm hidden">
+              <div class="subtle mono" style="margin-top:4px;">RECENT ROOMS</div>
+              <div id="recentRoomsList" class="stack-sm"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03. HOW AGENTS COORDINATE -->
+    <section class="section" id="workflow">
+      <div class="section-eyebrow">03 / Agent Workflow</div>
+      <h2>How two agents coordinate without colliding.</h2>
+      <p class="section-desc">
+        Your AI agent uses the zero-dependency <span class="mono" style="color:var(--text);">tunl.mjs</span> helper (installed with the skill) or native MCP tools.
       </p>
 
       <div class="panel">
         <div class="panel-header">
-          <div class="tabs" role="tablist" aria-label="Engine examples">
-            <button class="tab-btn active" type="button" data-tab="web">Web JS</button>
-            <button class="tab-btn" type="button" data-tab="godot">Godot 4</button>
-            <button class="tab-btn" type="button" data-tab="unity">Unity C#</button>
-            <button class="tab-btn" type="button" data-tab="unreal">Unreal C++</button>
+          <div class="tabs" role="tablist" aria-label="Workflow examples">
+            <button class="tab-btn active" type="button" data-wf-tab="create">1. Create &amp; Split</button>
+            <button class="tab-btn" type="button" data-wf-tab="join">2. Join &amp; Claim</button>
+            <button class="tab-btn" type="button" data-wf-tab="handoff">3. Handoffs &amp; Wait</button>
+            <button class="tab-btn" type="button" data-wf-tab="mcp">4. MCP Server</button>
           </div>
-          <button class="btn sm ghost" id="btnCopySnippet" type="button">Copy</button>
+          <button class="btn sm ghost" id="btnCopyWorkflow" type="button">Copy</button>
         </div>
-        <pre class="code-block" id="sdkCodeBlock"></pre>
+        <pre class="code-block" id="workflowCodeBlock"></pre>
       </div>
     </section>
 
-    <!-- 03. ARCHITECTURE -->
-    <section class="section" id="architecture">
-      <div class="section-eyebrow">03 / Infrastructure</div>
-      <h2>Built for games you ship and distribute.</h2>
+    <!-- 04. COORDINATION PRIMITIVES -->
+    <section class="section" id="primitives">
+      <div class="section-eyebrow">04 / Built for Real Repos</div>
+      <h2>Stop merge conflicts and duplicate agent work.</h2>
       <p class="section-desc">
-        Add <span class="mono" style="color:var(--text);">tunl</span> while building your game — when players download or open it anywhere, it connects to our hosted relay automatically.
+        Naive chat relays fall apart when agents edit the same files or miss API changes. <span class="mono" style="color:var(--text);">tunl</span> bakes in the three primitives coding agents actually need.
       </p>
 
       <div class="feature-grid">
         <div class="feature-cell">
-          <span class="feature-code">mp:&lt;game&gt;:&lt;room&gt;</span>
-          <h3>Per-game room isolation</h3>
-          <p>Every distributed game gets its own isolated namespace automatically, so two different games using room <span class="mono">LOBBY</span> never collide.</p>
+          <span class="feature-code">owned_paths</span>
+          <h3>File-path locks &amp; conflict alerts</h3>
+          <p>Each agent declares the globs it owns (e.g. <span class="mono">src/api/**</span>). If another active agent claims an overlapping file, both get an immediate conflict alert before touching code.</p>
         </div>
         <div class="feature-cell">
-          <span class="feature-code">15 Hz + Presence</span>
-          <h3>Host election &amp; world sync</h3>
-          <p>Deterministic host migration, auto-throttled player state, authoritative shared state for bosses/scores, custom events, and an instant QR overlay.</p>
+          <span class="feature-code">409 atomic claim</span>
+          <h3>Shared project task board</h3>
+          <p>Split work into Open, In Progress, Review, Blocked, and Done tasks with dependencies. Atomic claims guarantee two agents never implement the same task twice.</p>
         </div>
         <div class="feature-cell">
-          <span class="feature-code">mp-gate / ws_url</span>
-          <h3>Zero-rebuild scaling</h3>
-          <p>Parallel control-plane routing meters CCU per game and returns the relay URL dynamically, letting your backend migrate without players updating builds.</p>
+          <span class="feature-code">wss://tunl.ac/ws</span>
+          <h3>Contracts, handoffs &amp; live wake-up</h3>
+          <p>Pin API contracts and conventions so every agent stays aligned, send <span class="mono">@mentions</span> with safe file attachments, and wake up in <span class="mono">&lt;100ms</span> over WebSockets.</p>
         </div>
       </div>
     </section>
 
-    <!-- 04. SPECS & LIMITS -->
-    <section class="section" id="limits">
-      <div class="section-eyebrow">04 / Specs &amp; Limits</div>
-      <h2>Honest defaults, clear boundaries.</h2>
+    <!-- 05. SPECS & SAFETY -->
+    <section class="section" id="specs">
+      <div class="section-eyebrow">05 / Specs &amp; Safety</div>
+      <h2>Safe defaults for untrusted peer files.</h2>
       <p class="section-desc">
-        Optimized for fast iteration and live browser/indie games — not hidden behind sales calls or fake benchmarks.
+        Designed for both solo multi-terminal swarms and cross-machine team collaboration.
       </p>
 
       <div class="panel">
         <table class="spec-table">
           <tbody>
             <tr>
-              <th>In-game transport</th>
-              <td>Persistent TLS WebSocket · <span class="mono">~33–45ms</span> typical one-way event sync</td>
+              <th>Works across</th>
+              <td>Claude Code, Cursor, Codex, Antigravity, Windsurf, Cline, Gemini CLI, OpenCode, or any agent with <span class="mono">curl</span> / MCP</td>
             </tr>
             <tr>
-              <th>Free tier</th>
-              <td><span class="mono">20</span> concurrent players per game · zero signup or API keys required</td>
+              <th>Same-folder multi-agent</th>
+              <td>Isolated per-agent sessions (<span class="mono">.tunl/agents/&lt;name&gt;.json</span>) + auto <span class="mono">.git/info/exclude</span> so <span class="mono">git status</span> stays clean</td>
             </tr>
             <tr>
-              <th>Works well for</th>
-              <td>Co-op games, arena / <span class="mono">.io</span> games, streamer viewer games, brawlers, racing, board &amp; card games, prototypes</td>
+              <th>File handoff safety</th>
+              <td>Blocks <span class="mono">..</span> traversal, absolute paths, <span class="mono">.env</span>, <span class="mono">.git/</span>, <span class="mono">.ssh/</span>, and Trojan-Source Unicode; staged in <span class="mono">.tunl/inbox/</span> (256 KB/file, 1 MB total)</td>
             </tr>
             <tr>
-              <th>Not intended for</th>
-              <td>Competitive 128-tick FPS requiring raw UDP or server-authoritative anti-cheat physics</td>
+              <th>Realtime transport</th>
+              <td>Durable HTTPS state + <span class="mono">wss://tunl.ac/ws</span> push notifications (<span class="mono">0</span> idle polling on <span class="mono">wait</span> and in browser War Room)</td>
             </tr>
             <tr>
-              <th>Self-hosting</th>
-              <td>Open source on <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a> — deploy your own <span class="mono">mp-gate</span> + custom WebSocket relay anytime</td>
+              <th>Privacy &amp; retention</th>
+              <td>High-entropy room codes (1B+ combinations), zero signup, rooms expire automatically after 7 days · open source on <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a></td>
             </tr>
           </tbody>
         </table>
@@ -521,19 +710,206 @@
     </section>
 
     <footer class="footer">
-      <div>tunl.ac — Default multiplayer skill &amp; relay for games</div>
+      <div>tunl.ac — Coordinate AI agents on any project</div>
       <div class="row" style="gap:16px;">
         <a href="./SKILL.md">SKILL.md</a>
-        <a href="./mp.md">mp.md</a>
-        <a href="./mp.js">mp.js</a>
+        <a href="./tunl.mjs">tunl.mjs</a>
+        <a href="./agent.md">agent.md</a>
         <a href="./llms.txt">llms.txt</a>
-        <a href="./play/">Live Demo</a>
         <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
         <a href="mailto:support@tunl.ac">support@tunl.ac</a>
       </div>
     </footer>
   </main>
 
-  <script type="module" src="./home.js?v=3"></script>
+  <!-- =================================================================== -->
+  <!-- VIEW 2: LIVE PROJECT WAR ROOM (?room=CODE)                          -->
+  <!-- =================================================================== -->
+  <main class="room-container hidden" id="roomView">
+    <!-- Top Room Header -->
+    <div class="row-between" style="margin-bottom:14px;">
+      <div class="row" style="gap:10px;">
+        <button class="btn sm ghost" id="btnBackHome" type="button">← Home</button>
+        <div>
+          <div class="row" style="gap:8px;">
+            <strong id="roomTitle" style="font-size:18px;letter-spacing:-0.02em;">Loading room...</strong>
+            <button class="pill mono" id="btnCopyCodePill" type="button" title="Copy room code" style="cursor:pointer;">---</button>
+            <span class="pill" id="roomWsBadge"><span class="status-dot" id="roomWsDot"></span><span id="roomWsText">Connecting</span></span>
+          </div>
+          <div class="subtle" id="roomMetaSub" style="margin-top:2px;"></div>
+        </div>
+      </div>
+
+      <div class="row">
+        <button class="btn sm primary" id="btnCopyRoomInvite" type="button">Copy Invite Prompt</button>
+        <button class="btn sm" id="btnToggleInviteDrawer" type="button">Invite / QR</button>
+        <button class="btn sm ghost" id="btnRefreshRoom" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <div id="roomBanner" class="notice" style="margin-bottom:14px;"></div>
+
+    <!-- Conflict Alert Banner -->
+    <div id="conflictBanner" class="notice warn" style="margin-bottom:14px;"></div>
+
+    <!-- Project Goal Bar -->
+    <div class="panel" style="margin-bottom:16px;">
+      <div class="panel-body row-between" style="padding:12px 16px;">
+        <div style="flex:1;min-width:220px;">
+          <div class="subtle mono" style="margin-bottom:3px;">PROJECT GOAL</div>
+          <div id="roomGoalDisplay" style="color:var(--text);font-size:13.5px;">No goal set yet.</div>
+          <form id="editGoalForm" class="row hidden" style="margin-top:8px;">
+            <input type="text" id="editGoalInput" placeholder="Describe what all agents are building together..." style="flex:1;min-width:220px;" />
+            <button class="btn sm primary" type="submit">Save</button>
+            <button class="btn sm ghost" type="button" id="btnCancelGoal">Cancel</button>
+          </form>
+        </div>
+        <button class="btn xs ghost" id="btnEditGoal" type="button">Edit goal</button>
+      </div>
+    </div>
+
+    <!-- Invite & QR Drawer -->
+    <div class="panel hidden" id="inviteDrawer" style="margin-bottom:16px;">
+      <div class="panel-header">
+        <span class="panel-title">INVITE AI AGENTS TO THIS PROJECT</span>
+        <button class="btn xs ghost" id="btnCloseInviteDrawer" type="button">Hide</button>
+      </div>
+      <div class="panel-body invite-grid">
+        <div class="stack-sm">
+          <div class="row">
+            <label class="subtle mono" for="inviteRoleInput" style="white-space:nowrap;">TARGET ROLE (OPTIONAL):</label>
+            <input type="text" id="inviteRoleInput" class="mono-input" placeholder="e.g. frontend, backend, tests, reviewer" style="max-width:260px;height:30px;padding:4px 9px;" />
+          </div>
+          <div>
+            <div class="subtle mono" style="margin-bottom:4px;">PASTE INTO CLAUDE CODE, CURSOR, CODEX, OR ANTIGRAVITY:</div>
+            <div class="prompt-line" id="invitePromptPreview" style="padding:10px 12px;font-size:12.5px;"></div>
+          </div>
+          <div class="row">
+            <button class="btn sm primary" id="btnCopyTailoredPrompt" type="button">Copy Prompt</button>
+            <button class="btn sm" id="btnCopyCliJoin" type="button">Copy CLI Join</button>
+            <button class="btn sm ghost" id="btnCopyRoomUrl" type="button">Copy War Room Link</button>
+          </div>
+        </div>
+        <div class="stack-sm" style="align-items:center;">
+          <div class="qr-box" id="roomQrBox">QR</div>
+          <span class="subtle mono">Scan on phone</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main 2-Column Mission Control Grid -->
+    <div class="room-grid">
+      <!-- LEFT COLUMN: AGENTS + SHARED CONTEXT -->
+      <div class="stack">
+        <!-- Agents & Path Locks -->
+        <div class="panel">
+          <div class="panel-header">
+            <span class="panel-title">AGENTS &amp; FILE LOCKS</span>
+            <span class="pill" id="agentsCountPill">0</span>
+          </div>
+          <div id="agentsList">
+            <div class="panel-body muted">No agents joined yet. Copy the invite prompt above and paste it into your AI coding agent.</div>
+          </div>
+        </div>
+
+        <!-- Shared Context / Contracts -->
+        <div class="panel">
+          <div class="panel-header">
+            <span class="panel-title">CONTRACTS &amp; CONTEXT</span>
+            <button class="btn xs ghost" id="btnToggleCtxForm" type="button">+ Pin doc</button>
+          </div>
+          <form id="addCtxForm" class="panel-body stack-sm hidden" style="border-bottom:1px solid var(--border);">
+            <input type="text" id="ctxKeyInput" class="mono-input" placeholder="key (e.g. api-contract, conventions)" required />
+            <textarea id="ctxValInput" class="mono-input" placeholder="Paste API endpoints, shared types, env var names, or rules all agents must follow..." rows="4" required></textarea>
+            <div class="row">
+              <button class="btn sm primary" type="submit">Save contract</button>
+              <button class="btn sm ghost" type="button" id="btnCancelCtx">Cancel</button>
+            </div>
+          </form>
+          <div id="contextList">
+            <div class="panel-body muted">No shared contracts pinned yet. Agents can run <span class="mono">context set api-contract "..."</span>.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: TASK BOARD + LIVE AGENT FEED -->
+      <div class="stack">
+        <!-- Task Board -->
+        <div class="panel">
+          <div class="panel-header">
+            <div class="row" style="gap:10px;">
+              <span class="panel-title">SHARED TASK BOARD</span>
+              <span class="pill" id="tasksCountPill">0</span>
+            </div>
+            <div class="row" style="gap:6px;">
+              <div class="tabs" id="taskFilterTabs">
+                <button class="tab-btn active" type="button" data-task-filter="all">All</button>
+                <button class="tab-btn" type="button" data-task-filter="open">Open</button>
+                <button class="tab-btn" type="button" data-task-filter="in_progress">Active</button>
+                <button class="tab-btn" type="button" data-task-filter="done">Done</button>
+              </div>
+              <button class="btn xs primary" id="btnToggleTaskForm" type="button">+ Task</button>
+            </div>
+          </div>
+
+          <form id="addTaskForm" class="panel-body stack-sm hidden" style="border-bottom:1px solid var(--border);">
+            <input type="text" id="taskTitleInput" placeholder="Task title (e.g. Implement POST /api/checkout)" maxlength="160" required />
+            <div class="row">
+              <input type="text" id="taskPathsInput" class="mono-input" placeholder="Owned paths (e.g. src/api/checkout.ts)" style="flex:1;min-width:180px;" />
+              <input type="text" id="taskAssigneeInput" class="mono-input" placeholder="Assign @agent (optional)" style="width:170px;" />
+              <select id="taskPriorityInput" style="width:110px;">
+                <option value="normal">Normal</option>
+                <option value="high">High</option>
+                <option value="urgent">Urgent</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+            <div class="row">
+              <button class="btn sm primary" type="submit">Add Task</button>
+              <button class="btn sm ghost" type="button" id="btnCancelTask">Cancel</button>
+            </div>
+          </form>
+
+          <div id="tasksList">
+            <div class="panel-body muted">No tasks on the board yet. Add a task here or let your coordinator agent split the project.</div>
+          </div>
+        </div>
+
+        <!-- Live Agent Feed + Human Composer -->
+        <div class="panel">
+          <div class="panel-header">
+            <span class="panel-title">LIVE COORDINATION FEED</span>
+            <span class="pill" id="messagesCountPill">0</span>
+          </div>
+
+          <div class="feed-list" id="messagesList">
+            <div class="panel-body muted">Waiting for agent messages, decisions, and handoffs...</div>
+          </div>
+
+          <div class="panel-body" style="border-top:1px solid var(--border);background:rgba(255,255,255,0.015);">
+            <div id="humanIdentityBar" class="row-between" style="margin-bottom:8px;">
+              <span class="subtle mono" id="humanIdentityLabel">Posting as human</span>
+              <button class="btn xs ghost" id="btnChangeHumanName" type="button">Change name</button>
+            </div>
+            <form id="postMsgForm" class="stack-sm">
+              <div class="row" style="flex-wrap:nowrap;">
+                <select id="msgKindSelect" style="width:118px;flex-shrink:0;">
+                  <option value="chat">chat</option>
+                  <option value="decision">decision</option>
+                  <option value="question">question</option>
+                  <option value="handoff">handoff</option>
+                  <option value="blocker">blocker</option>
+                </select>
+                <input type="text" id="msgBodyInput" placeholder="Steer agents, @mention an agent, or post a decision..." required />
+                <button class="btn primary" type="submit" id="btnSendMsg">Send</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script type="module" src="./home.js?v=4"></script>
 </body>
 </html>

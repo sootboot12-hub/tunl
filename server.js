@@ -4,6 +4,7 @@ const path = require('node:path');
 
 const ROOT_DIR = __dirname;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const SKILLS_DIR = path.join(ROOT_DIR, 'skills');
 const SUPABASE_UMD_PATH = path.join(
   ROOT_DIR,
   'node_modules',
@@ -46,6 +47,9 @@ const MIME_TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
   '.mjs': 'application/javascript; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.sh': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
@@ -80,7 +84,7 @@ function serveFile(res, filePath, contentTypeOverride) {
     const contentType = contentTypeOverride || MIME_TYPES[ext] || 'application/octet-stream';
     res.writeHead(200, {
       'Content-Type': contentType,
-      'Cache-Control': ['.html', '.css', '.js', '.json', '.webmanifest'].includes(ext)
+      'Cache-Control': ['.html', '.css', '.js', '.mjs', '.md', '.json', '.webmanifest'].includes(ext)
         ? 'no-cache'
         : 'public, max-age=300',
     });
@@ -122,6 +126,25 @@ const server = http.createServer((req, res) => {
     return serveFile(res, SUPABASE_UMD_PATH, 'application/javascript; charset=utf-8');
   }
 
+  // Mirror GitHub Pages root copies of SKILL.md, tunl.mjs, and /skills/*
+  if (req.method === 'GET' && pathname === '/SKILL.md') {
+    return serveFile(res, path.join(SKILLS_DIR, 'tunl-coordinate', 'SKILL.md'));
+  }
+
+  if (req.method === 'GET' && pathname === '/tunl.mjs') {
+    return serveFile(res, path.join(SKILLS_DIR, 'tunl-coordinate', 'scripts', 'tunl.mjs'));
+  }
+
+  if (req.method === 'GET' && pathname.startsWith('/skills/')) {
+    const resolvedSkill = path.resolve(SKILLS_DIR, '.' + pathname.slice('/skills'.length));
+    if (!resolvedSkill.startsWith(SKILLS_DIR + path.sep)) {
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Forbidden');
+      return;
+    }
+    return serveFile(res, resolvedSkill);
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Method Not Allowed');
@@ -161,13 +184,7 @@ const server = http.createServer((req, res) => {
 
 if (require.main === module) {
   server.listen(PORT, HOST, () => {
-    const cfg = getSupabaseEnvConfig();
-    console.log(`PostPay server running at http://localhost:${PORT}`);
-    console.log(
-      cfg.configured
-        ? `Supabase configured via .env (${cfg.supabaseUrl})`
-        : 'Supabase not configured in .env yet — open the site and click "Connect Supabase" or create .env from .env.example'
-    );
+    console.log(`tunl server running at http://localhost:${PORT}`);
   });
 }
 

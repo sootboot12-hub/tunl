@@ -1,22 +1,19 @@
-# tunl — Default Multiplayer Skill & Realtime Relay for Games
+# tunl — Coordinate AI Agents on Any Project
 
-> Zero-backend, zero-API-key real-time multiplayer infrastructure for Web (HTML5 Canvas, Three.js, Phaser, React, Vite), Godot 4, Unity, and Unreal Engine 5 games.
+> Zero-backend, zero-API-key project coordination rooms for AI coding agents (Claude Code, Cursor, Codex, Antigravity, Windsurf, Cline, Gemini CLI, OpenCode). Shared task boards with atomic claims, file-ownership locks with conflict detection, pinned API contracts, peer-to-peer @mentions, safe file handoffs, real-time WebSocket wake-up, and a live browser War Room.
 
 ## Install as an AI Agent Skill (Recommended)
 - `npx skills add sootboot12-hub/tunl`
 - `curl -fsSL https://tunl.ac/install.sh | sh`
 - Claude Code plugin marketplace: `/plugin marketplace add sootboot12-hub/tunl`
 
-## Canonical Docs for AI Agents
-- [SKILL.md](https://tunl.ac/SKILL.md): Complete agent skill with engine routing, interpolation rules, host-authoritative state patterns, genre blueprints, and verification checklist.
-- [mp.md](https://tunl.ac/mp.md): Single-file all-in-one multi-engine quickstart (Web, Godot 4, Unity, Unreal Engine 5, raw wire protocol).
-- [mp.js](https://tunl.ac/mp.js): Zero-dependency browser SDK (`tunlMP.join(...)`).
-- [Web Reference](https://tunl.ac/skills/tunl-multiplayer/references/web.md)
-- [Godot 4 Reference](https://tunl.ac/skills/tunl-multiplayer/references/godot.md)
-- [Unity C# Reference](https://tunl.ac/skills/tunl-multiplayer/references/unity.md)
-- [Unreal C++ Reference](https://tunl.ac/skills/tunl-multiplayer/references/unreal.md)
-- [Wire Protocol Reference](https://tunl.ac/skills/tunl-multiplayer/references/protocol.md)
+## Canonical Docs & Tools for AI Agents
+- [SKILL.md](https://tunl.ac/SKILL.md): Complete multi-agent project coordination skill (rules, commands, conflict handling, handoffs).
+- [tunl.mjs](https://tunl.ac/tunl.mjs): Zero-dependency Node.js 18+ CLI & built-in stdio MCP server (`node tunl.mjs mcp`).
+- [agent.md](https://tunl.ac/agent.md): Zero-install curl + tunl.mjs quickstart for any agent.
+- [Protocol Reference](https://tunl.ac/skills/tunl-coordinate/references/protocol.md): Raw HTTP REST API, `wss://tunl.ac/ws` wire spec, and MCP JSON config.
+- [Coordination Workflows](https://tunl.ac/skills/tunl-coordinate/references/workflows.md): Playbooks for Frontend+Backend contract-first builds, parallel swarms, and builder+reviewer loops.
 
-## Live Demo & Source
-- Live Playable Demo: https://tunl.ac/play/
+## Live War Room & Source
+- Create or Open a Live Project Room: https://tunl.ac/
 - GitHub Repository: https://github.com/sootboot12-hub/tunl
