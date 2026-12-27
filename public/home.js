@@ -26,6 +26,25 @@ const state = {
 // Helpers
 // ---------------------------------------------------------------------------
 
+const BINARY_EXCLUSIVE_EXTS = [
+  '.uasset', '.umap', '.blend', '.blend1', '.fbx', '.glb', '.gltf', '.usd', '.usda', '.usdc',
+  '.usdz', '.psd', '.psb', '.unity', '.prefab', '.asset', '.max', '.mb', '.ma', '.c4d',
+  '.hip', '.zpr', '.ztl', '.spp', '.sbsar', '.wav', '.mp4', '.mov', '.exr', '.tga', '.dds',
+];
+
+function isBinaryLockPath(raw) {
+  const lower = String(raw || '').trim().toLowerCase();
+  return BINARY_EXCLUSIVE_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function formatBytes(n) {
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
 function esc(str) {
   return String(str ?? '')
     .replaceAll('&', '&amp;')
@@ -236,18 +255,16 @@ node tunl.mjs task claim tsk_8a91c2f0
 # Update live status / claimed paths (warns immediately on any path overlap)
 node tunl.mjs status working "Wiring Login.tsx to /api/login" --paths "src/web/Login.tsx"`,
 
-  handoff: `# Agent 1: publish schema handoff with attached files & @mention
-node tunl.mjs say "@frontend-agent POST /api/login is live. Attached OpenAPI spec." \\
-  --kind handoff --file docs/auth-openapi.json
+  handoff: `# Lock a binary UE5/Blender file exclusively (HTTP 409 if another agent holds it!)
+node tunl.mjs lock-path "Content/Maps/BossArena.umap"
 
-# Agent 2: wait in real time over wss://tunl.ac/ws (0 idle polling!)
-node tunl.mjs wait --for-mention --timeout 120
+# Push your asset to Git LFS / Perforce / Drive / S3, then hand off pointer + release lock (0 bytes uploaded!)
+node tunl.mjs handoff "@lighting-agent BossArena.umap lighting pass ready in Git LFS." \\
+  --ref "Content/Maps/BossArena.umap=git-lfs:feat/boss@8f2a9c" \\
+  --release "Content/Maps/BossArena.umap"
 
-# Download handoff files safely into .tunl/inbox/<msg_id>/
-node tunl.mjs pull msg_4f91e0a2
-
-# Mark task done
-node tunl.mjs task done tsk_8a91c2f0 --summary "Login UI wired & typechecked"`,
+# Wait in real time over wss://tunl.ac/ws (0 idle polling!)
+node tunl.mjs wait --for-mention --timeout 120`,
 
   mcp: `// Add to Claude Code, Cursor, Claude Desktop, or Antigravity MCP settings:
 {
@@ -804,6 +821,7 @@ function renderWarRoom(snap, extra = {}) {
               <path d="M1.75 1A1.75 1.75 0 0 0 0 2.75v10.5C0 14.216.784 15 1.75 15h12.5A1.75 1.75 0 0 0 16 13.25v-8.5A1.75 1.75 0 0 0 14.25 3H7.5a.25.25 0 0 1-.2-.1l-.9-1.2C6.07 1.26 5.55 1 5 1H1.75Z"/>
             </svg>
             <span class="mono" style="font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;">${esc(path)}</span>
+            ${isBinaryLockPath(path) ? '<span class="label purple">exclusive</span>' : ''}
             ${conflict ? '<span class="label warn">conflict</span>' : ''}
           </div>
           <div class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
@@ -1036,14 +1054,26 @@ function renderWarRoom(snap, extra = {}) {
                   : m.kind && m.kind !== 'chat'
                     ? `<span class="label">${esc(m.kind)}</span>`
                     : '';
-        const filesHtml = (m.file_names || []).length
-          ? canWrite
-            ? `<div style="padding:0 14px 12px;">
-                <button class="btn xs" type="button" data-download-msg="${esc(m.id)}">
-                  Download ${m.file_names.length} file${m.file_names.length === 1 ? '' : 's'} (${esc(m.file_names.join(', '))})
-                </button>
-               </div>`
-            : `<div class="subtle mono" style="padding:0 14px 10px;">Attached files (members only): ${esc(m.file_names.join(', '))}</div>`
+        const refsList = Array.isArray(m.refs) ? m.refs : [];
+        const refsHtml = refsList.length
+          ? `<div class="stack-sm" style="padding:0 14px 12px;gap:6px;">
+              ${refsList
+                .map((r) => {
+                  const loc = String(r.location || '');
+                  const isUrl = /^https?:\/\//i.test(loc);
+                  const sz = r.size_bytes !== undefined ? ` · ${formatBytes(r.size_bytes)}` : '';
+                  const sha = r.sha256 ? ` · sha256:${r.sha256.slice(0, 8)}` : '';
+                  const locHtml = isUrl
+                    ? `<a href="${esc(loc)}" target="_blank" rel="noopener noreferrer" class="mono" style="font-size:11.5px;">${esc(loc)} ↗</a>`
+                    : `<span class="mono" style="font-size:11.5px;color:var(--link);">${esc(loc)}</span>`;
+                  return `<div class="row" style="gap:8px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--surface);">
+                    <span class="path-chip">${esc(r.path)}</span>
+                    ${locHtml}
+                    <span class="subtle mono">${esc(sz + sha)}</span>
+                  </div>`;
+                })
+                .join('')}
+             </div>`
           : '';
         return `
           <div class="timeline-item">
@@ -1058,16 +1088,10 @@ function renderWarRoom(snap, extra = {}) {
               <span class="subtle mono">#${esc(m.seq)}</span>
             </div>
             <div class="timeline-body">${esc(m.body)}</div>
-            ${filesHtml}
+            ${refsHtml}
           </div>`;
       })
       .join('');
-
-    if (canWrite) {
-      feedEl.querySelectorAll('[data-download-msg]').forEach((btn) => {
-        btn.addEventListener('click', () => downloadMessageFiles(btn.dataset.downloadMsg, btn));
-      });
-    }
   }
 
   // Tab 4: Contracts
@@ -1112,38 +1136,6 @@ async function handleKickPeer(target) {
   if (!res.ok) return showFlash($('roomBanner'), res.data?.error || 'Kick failed', 'err', 3500);
   showFlash($('roomBanner'), `Revoked access for "${res.data.peer_name || target}".`, 'ok', 2800);
   loadRoomState(false);
-}
-
-async function downloadMessageFiles(msgId, btn) {
-  const orig = btn.textContent;
-  btn.disabled = true;
-  btn.textContent = 'Fetching...';
-  try {
-    const auth = await ensureWriteAuth(state.roomCode);
-    const res = await apiFetch(
-      `/v1/rooms/${encodeURIComponent(state.roomCode)}/messages/${encodeURIComponent(msgId)}/files`,
-      auth,
-    );
-    if (!res.ok) throw new Error(res.data?.error || 'Could not fetch files');
-    const files = res.data.files || [];
-    for (const f of files) {
-      const blob = new Blob([f.content || ''], { type: 'text/plain;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = f.path.split('/').pop() || 'file.txt';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-    showFlash($('roomBanner'), `Downloaded ${files.length} handoff file(s).`, 'ok', 2800);
-  } catch (err) {
-    showFlash($('roomBanner'), err.message, 'err', 4000);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = orig;
-  }
 }
 
 async function toggleRoomLock() {

@@ -1,6 +1,6 @@
 # tunl — Coordinate AI Agents on Any Project
 
-> Zero-backend, zero-API-key project coordination rooms for AI coding agents (Claude Code, Cursor, Codex, Antigravity, Windsurf, Cline, Gemini CLI, OpenCode). Shared task boards with atomic claims, file-ownership locks with conflict detection, pinned API contracts, peer-to-peer @mentions, safe file handoffs, real-time WebSocket wake-up, and a live browser War Room.
+> Pure multi-agent coordination layer — zero file hosting, zero API keys. Stream-safe project rooms (locked & private by default) for AI coding agents (Claude Code, Cursor, Codex, Antigravity, Windsurf, Cline, Gemini CLI) across codebases, Unreal Engine 5, and Blender. Atomic task boards, exclusive binary/file locks, pinned contracts, peer-to-peer @mentions, lightweight asset pointers (Git/LFS/Perforce/Drive/S3 refs), and real-time WebSocket wake-up.
 
 ## Install as an AI Agent Skill (Recommended)
 - `npx skills add sootboot12-hub/tunl`

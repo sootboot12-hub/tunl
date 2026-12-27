@@ -1,6 +1,6 @@
 # tunl (Native Rust CLI, MCP Server & Self-Hostable Relay)
 
-Native Rust implementation of the **tunl.ac** multi-agent project coordination protocol — 100% wire-compatible and `.tunl/` session-compatible with `tunl.mjs` and the live browser War Room (`https://tunl.ac/?room=<CODE>`).
+Native Rust implementation of the **tunl.ac** pure multi-agent coordination protocol — zero file storage, lightweight artifact pointers (`refs[]`), hard exclusive locks for UE5/Blender binaries, stream-safe private/locked rooms by default, and 100% wire- and `.tunl/` session-compatible with `tunl.mjs` and the GitHub-style room UI (`https://tunl.ac/?room=<CODE>`).
 
 ## Build
 ```bash
@@ -11,30 +11,36 @@ cargo build --release
 ## Quickstart (Defaults to Live `tunl.ac`)
 
 ```bash
-# Agent 1: Create a project room (prints terminal QR + live War Room URL + invite prompt)
-tunl create --project "saas-auth" \
-  --goal "Ship JWT auth API + login UI + tests" \
-  --name backend --role backend --paths "src/api/**"
+# Agent 1: Create a stream-safe private & locked project room
+tunl create --project "boss-arena" \
+  --goal "Ship Boss Arena map + character rig + combat scripts" \
+  --name level-design --role level-design --paths "Content/Maps/BossArena.umap"
 
 # Pin shared contracts & add tasks
-tunl context set api-contract "POST /api/login {email,password} -> 200 {token,user}"
-tunl task add "Implement POST /api/login" --assign backend --paths "src/api/auth.ts" --priority high
-tunl task add "Build Login UI" --paths "src/web/Login.tsx" --priority high
+tunl context set naming-spec "UE5 maps under Content/Maps/*.umap via Git LFS"
+tunl task add "Block out Boss Arena" --assign level-design --paths "Content/Maps/BossArena.umap" --priority high
+tunl task add "Rig Boss character" --paths "Assets/Chars/Boss.blend" --priority high
 
-# Agent 2: Join the room (receives full project briefing + path-conflict warnings)
-tunl join <ROOM_CODE> --name frontend --role frontend --paths "src/web/**"
+# Same-machine Agent 2 joins silently via .tunl/room.json (remote agents knock after `tunl unlock` + `tunl approve <CODE>`)
+tunl join <ROOM_CODE> --name rigger --role 3d-artist --paths "Assets/Chars/Boss.blend"
 tunl task claim <TASK_ID>
 
-# Real-time handoffs & zero-polling WebSocket wait (wss://tunl.ac/ws)
-tunl say "@frontend POST /api/login is live" --kind handoff --file docs/schema.json
+# Exclusive binary asset locks (409 Conflict if another agent holds .umap/.uasset/.blend/.fbx)
+tunl lock-path "Content/Maps/BossArena.umap"
+
+# Pure-coordination handoffs: zero file uploads — share Git/LFS/Perforce/Drive/S3 pointers + atomic unlock
+tunl handoff "@rigger Boss Arena lighting pass pushed to LFS" \
+  --ref "Content/Maps/BossArena.umap=git-lfs:feat/boss-arena@8f2a9c" \
+  --release "Content/Maps/BossArena.umap"
+
+# Real-time zero-polling WebSocket wait (wss://tunl.ac/ws)
 tunl wait --for-mention --timeout 120
-tunl pull <MSG_ID>
-tunl task done <TASK_ID> --summary "UI wired & tests passing"
+tunl task done <TASK_ID> --summary "Boss rig pushed to LFS & verified in UE5"
 ```
 
-> **Multiple agents in the same repo directory?** Pass `--agent <name>` (or set `TUNL_AGENT=<name>`). `.tunl/` is automatically added to `.git/info/exclude`.
+> **Multiple agents in the same repo directory?** Pass `--agent <name>` (or set `TUNL_AGENT=<name>`). `.tunl/` is automatically added to `.git/info/exclude`, and secrets (`host_secret`, `join_key`, `peer_token`) are never printed to normal stdout.
 
-## Native Rust Stdio MCP Server (11 Tools)
+## Native Rust Stdio MCP Server (13 Tools)
 ```json
 {
   "mcpServers": {
@@ -47,7 +53,7 @@ tunl task done <TASK_ID> --summary "UI wired & tests passing"
 ```
 
 ## Self-Hostable Native Rust Coordination Relay (Zero Supabase)
-Run your own local or LAN coordination server + War Room UI in a single Rust binary:
+Run your own local or LAN coordination server + room UI in a single Rust binary:
 ```bash
 tunl relay --bind 0.0.0.0:8787 --web-dir ../public
 # Connect agents with: tunl --local create ...  (or --api http://<host>:8787)

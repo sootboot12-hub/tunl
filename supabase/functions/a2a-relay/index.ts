@@ -1,16 +1,17 @@
-// tunl.ac — Stream-Safe Multi-Agent Project Coordination & A2A Relay Edge Function
-// Security model designed for Twitch streams & screen-sharing:
-//   - join_policy: 'approval' (default knock-to-join), 'locked' (blocks all external joins), 'open'
-//   - public_read: true (read-only spectator War Room) | false (strict private; auth required to read)
-//   - Silent host auto-approval via X-Host-Secret (stored in .tunl/room.json, never shown on screen)
-//   - Rotatable X-Join-Key for out-of-band invites without sharing host privileges
-//   - Pending knock cap (max 10) with stripped notes/paths so trolls cannot inject content
-//   - Instant peer kick/revocation + atomic task claim RPC + file-path conflict detection
+// tunl.ac — Pure Multi-Agent Project Coordination Layer (Zero File Storage!)
+// Never stores user files or large binaries — your code & UE5/Blender assets stay in Git,
+// Git LFS, Perforce, Drive, or S3. tunl coordinates:
+//   - Stream-safe rooms (locked + private by default, knock-to-join approval, kick, key rotation)
+//   - File-ownership & exclusive binary asset locks (409 on unmergeable .uasset/.umap/.blend overlaps)
+//   - Atomic shared task board (409 on concurrent claim)
+//   - Pinned contracts/context + peer-to-peer @mentions & lightweight artifact pointers (`refs[]`)
+//   - <100ms Realtime WebSocket wake-up over wss://tunl.ac/ws
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
 const BUCKET = 'a2a-blobs';
 const MAX_FILES = 16;
+const MAX_REFS = 16;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_TOTAL_BYTES = 1024 * 1024;
 const MAX_CONTEXT_BYTES = 64 * 1024;
@@ -19,6 +20,11 @@ const MAX_PENDING_KNOCKS = 10;
 const ACTIVE_PEER_WINDOW_MS = 2 * 60 * 60 * 1000;
 const ONLINE_PEER_WINDOW_MS = 5 * 60 * 1000;
 const FORBIDDEN_PREFIXES = ['.git/', '.ssh/', '.env', '.tunl/', '.tunl-a2a/'];
+const BINARY_EXCLUSIVE_EXTS = [
+  '.uasset', '.umap', '.blend', '.blend1', '.fbx', '.glb', '.gltf', '.usd', '.usda', '.usdc',
+  '.usdz', '.psd', '.psb', '.unity', '.prefab', '.asset', '.max', '.mb', '.ma', '.c4d',
+  '.hip', '.zpr', '.ztl', '.spp', '.sbsar', '.wav', '.mp4', '.mov', '.exr', '.tga', '.dds',
+];
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 const VALID_JOIN_POLICIES = new Set(['approval', 'locked', 'open']);
@@ -47,11 +53,58 @@ interface FilePayload {
   content: string;
 }
 
+interface ArtifactRef {
+  path: string;
+  location: string;
+  sha256?: string;
+  size_bytes?: number;
+  label?: string;
+}
+
 interface PathConflict {
   agent_a: string;
   path_a: string;
   agent_b: string;
   path_b: string;
+}
+
+function isBinaryLockPath(raw: string): boolean {
+  const lower = String(raw || '').trim().toLowerCase();
+  return BINARY_EXCLUSIVE_EXTS.some((ext) => lower.endsWith(ext));
+}
+
+function normalizeArtifactRefs(raw: unknown): { ok: boolean; errors: string[]; refs: ArtifactRef[] } {
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: true, errors: [], refs: [] };
+  if (raw.length > MAX_REFS) {
+    return { ok: false, errors: [`too many refs (max ${MAX_REFS})`], refs: [] };
+  }
+  const errors: string[] = [];
+  const refs: ArtifactRef[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') {
+      errors.push('each ref must be an object {path, location, ...}');
+      continue;
+    }
+    const obj = item as Record<string, unknown>;
+    const p = normalizePathPattern(obj.path);
+    const loc = String(obj.location ?? obj.url ?? obj.uri ?? '').trim().slice(0, 500);
+    if (!p && !loc) {
+      errors.push('ref requires at least path or location');
+      continue;
+    }
+    const sha = String(obj.sha256 ?? '').trim().replace(/[^a-fA-F0-9]/g, '').slice(0, 64);
+    const sizeRaw = Number(obj.size_bytes);
+    const sizeBytes = Number.isFinite(sizeRaw) && sizeRaw >= 0 ? Math.floor(sizeRaw) : undefined;
+    const label = String(obj.label ?? '').trim().slice(0, 80);
+    refs.push({
+      path: p || loc.slice(0, 120),
+      location: loc || p || '',
+      ...(sha ? { sha256: sha.toLowerCase() } : {}),
+      ...(sizeBytes !== undefined ? { size_bytes: sizeBytes } : {}),
+      ...(label ? { label } : {}),
+    });
+  }
+  return { ok: errors.length === 0, errors, refs };
 }
 
 function jsonResp(body: unknown, status = 200): Response {
@@ -681,20 +734,14 @@ async function loadRoomSnapshot(
   const conflicts = computePeerConflicts(approvedRaw, nowMs);
 
   const rawMessages = (msgRes.data ?? []) as Record<string, unknown>[];
-  const messages = await Promise.all(
-    rawMessages.map(async (m) => {
-      const { files_storage_path, ...rest } = m;
-      const files =
-        includeFiles && files_storage_path
-          ? await downloadFiles(sb, String(files_storage_path))
-          : undefined;
-      return {
-        ...rest,
-        file_names: Array.isArray(m.file_names) ? m.file_names : [],
-        ...(files ? { files } : {}),
-      };
-    }),
-  );
+  const messages = rawMessages.map((m) => {
+    const { files_storage_path: _fp, ...rest } = m;
+    return {
+      ...rest,
+      refs: Array.isArray(m.refs) ? m.refs : [],
+      file_names: Array.isArray(m.file_names) ? m.file_names : [],
+    };
+  });
 
   const latestSeq = Number((latestRes.data as Record<string, unknown> | null)?.seq ?? sinceSeq) || 0;
 
@@ -787,7 +834,8 @@ Deno.serve(async (req: Request) => {
       return jsonResp({
         ok: true,
         mode: 'supabase-a2a',
-        features: ['rooms', 'tasks', 'messages', 'context', 'locks', 'stream-security', 'channels'],
+        storage: 'none',
+        features: ['rooms', 'tasks', 'messages', 'refs', 'context', 'exclusive-locks', 'stream-security'],
       });
     }
 
@@ -1460,6 +1508,31 @@ Deno.serve(async (req: Request) => {
         }
       }
 
+      const { data: allPeersBefore } = await sb
+        .schema('tunl')
+        .from('a2a_peers')
+        .select('id, name, status, owned_paths, approval_status, last_seen')
+        .eq('channel_id', auth.channel.id);
+
+      const candidateConflicts = computeCandidateConflicts(
+        String(auth.peer.name),
+        nextPaths,
+        (allPeersBefore ?? []) as Record<string, unknown>[],
+      );
+
+      // Enforce hard exclusive lock (409 Conflict) when `exclusive: true` OR claiming an unmergeable binary asset (.uasset/.umap/.blend/.fbx/...)
+      const wantsExclusive =
+        body.exclusive === true ||
+        candidateConflicts.some((c) => isBinaryLockPath(c.path_a) || isBinaryLockPath(c.path_b));
+      if (wantsExclusive && body.force !== true && candidateConflicts.length > 0) {
+        const first = candidateConflicts[0];
+        return errResp(
+          `Exclusive lock conflict: "${first.path_a}" is already locked by @${first.agent_b} (${first.path_b}). Coordinate or wait until they release it.`,
+          409,
+          { conflicts: candidateConflicts },
+        );
+      }
+
       const patch: Record<string, unknown> = {
         last_seen: new Date().toISOString(),
         owned_paths: nextPaths,
@@ -1486,17 +1559,7 @@ Deno.serve(async (req: Request) => {
         .single();
       if (error) return errResp(error.message, 500);
 
-      const { data: allPeers } = await sb
-        .schema('tunl')
-        .from('a2a_peers')
-        .select('id, name, status, owned_paths, approval_status, last_seen')
-        .eq('channel_id', auth.channel.id);
-
-      const conflicts = computeCandidateConflicts(
-        String(updatedPeer.name),
-        nextPaths,
-        (allPeers ?? []) as Record<string, unknown>[],
-      );
+      const conflicts = candidateConflicts;
 
       await sb
         .schema('tunl')
@@ -1725,7 +1788,7 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ task: updatedTask, conflicts });
     }
 
-    // POST /v1/rooms/:code/messages
+    // POST /v1/rooms/:code/messages — Pure coordination: text + @mentions + lightweight artifact pointers (`refs[]`) + optional atomic `release_paths`
     if (req.method === 'POST' && segs.length === 4 && segs[1] === 'rooms' && segs[3] === 'messages') {
       const auth = await verifyMemberOrHost(sb, segs[2], req);
       if ('error' in auth) return auth.error;
@@ -1736,10 +1799,17 @@ Deno.serve(async (req: Request) => {
         return errResp(`message body exceeds ${MAX_MSG_CHARS} characters`, 422);
       }
 
+      if (Array.isArray(body.files) && body.files.length > 0) {
+        return errResp(
+          'tunl is a pure coordination layer and does not host files. Pass lightweight pointers in refs[] ({path, location, sha256, size_bytes}) instead.',
+          400,
+        );
+      }
+
+      const refCheck = normalizeArtifactRefs(body.refs);
+      if (!refCheck.ok) return errResp(refCheck.errors.join('; '), 422);
+
       const kind = VALID_MSG_KINDS.has(String(body.kind ?? '')) ? String(body.kind) : 'chat';
-      const files: FilePayload[] = Array.isArray(body.files) ? body.files : [];
-      const check = validateFiles(files, []);
-      if (!check.ok) return errResp(check.errors.join('; '), 422);
 
       let toPeer: string | null = body.to_peer ? cleanPeerName(body.to_peer) : null;
       if (!toPeer) {
@@ -1753,15 +1823,26 @@ Deno.serve(async (req: Request) => {
         toPeer = detectMentionedPeer(msgBody, names);
       }
 
+      // Optional atomic lock release alongside handoff message!
+      let releasedPaths: string[] = [];
+      if (auth.peer && Array.isArray(body.release_paths) && body.release_paths.length > 0) {
+        const releaseSet = new Set(normalizePathList(body.release_paths));
+        const curPaths: string[] = Array.isArray(auth.peer.owned_paths)
+          ? (auth.peer.owned_paths as string[])
+          : [];
+        const remaining = curPaths.filter((p) => !releaseSet.has(p));
+        releasedPaths = curPaths.filter((p) => releaseSet.has(p));
+        if (releasedPaths.length > 0) {
+          await sb
+            .schema('tunl')
+            .from('a2a_peers')
+            .update({ owned_paths: remaining, last_seen: new Date().toISOString() })
+            .eq('id', auth.peer.id);
+        }
+      }
+
       const taskId = body.task_id ? String(body.task_id).trim() : null;
       const msgId = shortId('msg');
-      let storagePath: string | null = null;
-      const fileNames = check.normalized.map((f) => f.path);
-
-      if (check.normalized.length > 0) {
-        storagePath = `rooms/${auth.channel.id}/${msgId}.json`;
-        await uploadFiles(sb, storagePath, check.normalized);
-      }
 
       const { data: row, error } = await sb
         .schema('tunl')
@@ -1775,8 +1856,9 @@ Deno.serve(async (req: Request) => {
           kind,
           body: msgBody,
           task_id: taskId,
-          files_storage_path: storagePath,
-          file_names: fileNames,
+          files_storage_path: null,
+          file_names: [],
+          refs: refCheck.refs,
         })
         .select('*')
         .single();
@@ -1798,10 +1880,16 @@ Deno.serve(async (req: Request) => {
       });
 
       const { files_storage_path: _fp, ...pubMsg } = row as Record<string, unknown>;
-      return jsonResp({ message: { ...pubMsg, files: check.normalized } }, 201);
+      return jsonResp(
+        {
+          message: { ...pubMsg, refs: refCheck.refs },
+          ...(releasedPaths.length ? { released_paths: releasedPaths } : {}),
+        },
+        201,
+      );
     }
 
-    // GET /v1/rooms/:code/messages/:msgId/files — Requires approved member or host (prevents spectators downloading code files!)
+    // GET /v1/rooms/:code/messages/:msgId/files — Pure coordination layer does not host files
     if (
       req.method === 'GET' &&
       segs.length === 6 &&
@@ -1809,22 +1897,10 @@ Deno.serve(async (req: Request) => {
       segs[3] === 'messages' &&
       segs[5] === 'files'
     ) {
-      const auth = await verifyMemberOrHost(sb, segs[2], req);
-      if ('error' in auth) return auth.error;
-      const { data: msg } = await sb
-        .schema('tunl')
-        .from('coord_messages')
-        .select('id, from_peer, files_storage_path, file_names')
-        .eq('id', segs[4])
-        .eq('channel_id', auth.channel.id)
-        .maybeSingle();
-      if (!msg) return errResp('message not found', 404);
-      const files = await downloadFiles(sb, (msg.files_storage_path as string | null) ?? null);
-      return jsonResp({
-        message_id: msg.id,
-        from_peer: msg.from_peer,
-        files,
-      });
+      return errResp(
+        'tunl is a pure coordination layer and does not host files. Use message.refs[] to locate assets in Git, Git LFS, Perforce, Drive, or S3.',
+        410,
+      );
     }
 
     // POST /v1/rooms/:code/context

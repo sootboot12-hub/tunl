@@ -182,14 +182,26 @@ pub fn format_briefing(snapshot: &RoomSnapshot, my_name: &str, show_only_new: bo
                 .as_deref()
                 .map(|t| format!(" -> @{t}"))
                 .unwrap_or_default();
-            let files = if m.file_names.is_empty() {
+            let refs_part = if m.refs.is_empty() {
                 String::new()
             } else {
-                format!(
-                    " [files: {} — run: tunl pull {}]",
-                    m.file_names.join(", "),
-                    m.id
-                )
+                let items: Vec<String> = m
+                    .refs
+                    .iter()
+                    .map(|r| {
+                        let sz = r
+                            .size_bytes
+                            .map(|b| format!(" ({} B)", b))
+                            .unwrap_or_default();
+                        let sha = r
+                            .sha256
+                            .as_deref()
+                            .map(|s| format!(" sha256:{}", &s[..s.len().min(8)]))
+                            .unwrap_or_default();
+                        format!("{} -> {}{}{}", r.path, r.location, sz, sha)
+                    })
+                    .collect();
+                format!(" [refs: {}]", items.join("; "))
             };
             let tag = if !m.kind.is_empty() && m.kind != "chat" {
                 format!("[{}] ", m.kind)
@@ -198,7 +210,7 @@ pub fn format_briefing(snapshot: &RoomSnapshot, my_name: &str, show_only_new: bo
             };
             lines.push(format!(
                 "  #{} {} {}{}: {}{}{}",
-                m.seq, m.id, m.from_peer, target, tag, m.body, files
+                m.seq, m.id, m.from_peer, target, tag, m.body, refs_part
             ));
         }
     }

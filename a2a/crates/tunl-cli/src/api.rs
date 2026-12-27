@@ -273,6 +273,7 @@ impl TunlClient {
         )
     }
 
+    #[allow(dead_code)]
     pub fn get_message_files(
         &self,
         code: &str,

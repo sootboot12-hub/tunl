@@ -9,14 +9,14 @@ mod state;
 use api::TunlClient;
 use clap::{Parser, Subcommand};
 use format::format_briefing;
-use mcp::{read_local_files, run_mcp_stdio, write_files_safely, McpConfig};
+use mcp::{parse_ref_specs, run_mcp_stdio, McpConfig};
 use qr::render_terminal_qr;
 use realtime::{run_wait, wait_for_approval};
 use state::{
     build_invite_prompt, detect_git_branch, detect_project_name, list_sessions, load_room,
     public_web_url, resolve_host_credentials, resolve_optional_host_secret, resolve_session,
-    sanitize_name, save_room, save_session, split_csv, state_dir, AgentSession, RoomState,
-    LOCAL_API_URL, PROD_API_URL,
+    sanitize_name, save_room, save_session, split_csv, AgentSession, RoomState, LOCAL_API_URL,
+    PROD_API_URL,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -202,7 +202,23 @@ enum Commands {
         /// Update role
         #[arg(long)]
         role: Option<String>,
+        /// Enforce hard 409 lock if another active agent owns an overlapping path
+        #[arg(long, default_value_t = false)]
+        exclusive: bool,
+        /// Force lock override
+        #[arg(long, default_value_t = false)]
+        force: bool,
     },
+
+    /// Exclusively lock one or more files/assets (409 if held by another agent; auto-exclusive on UE5/Blender binaries)
+    LockPath {
+        paths: Vec<String>,
+        #[arg(long, default_value_t = false)]
+        force: bool,
+    },
+
+    /// Release one or more locked files/assets
+    ReleasePath { paths: Vec<String> },
 
     /// Manage the shared project task board (add, claim, update, done, list)
     Task {
@@ -210,7 +226,7 @@ enum Commands {
         action: TaskAction,
     },
 
-    /// Post a message, @mention, decision, blocker, or file handoff to the room
+    /// Post a message, @mention, decision, blocker, or artifact pointer handoff (zero file uploads)
     #[command(alias = "msg", alias = "handoff")]
     Say {
         /// Message body (supports @agent-name mentions)
@@ -224,17 +240,12 @@ enum Commands {
         /// Optional associated task ID
         #[arg(long)]
         task: Option<String>,
-        /// Optional relative file path(s) to attach
-        #[arg(long = "file")]
-        files: Vec<String>,
-    },
-
-    /// Safely download attached handoff files from a message into .tunl/inbox/<msg_id>/
-    Pull {
-        msg_id: String,
-        /// Optional custom output directory
-        #[arg(long)]
-        out: Option<PathBuf>,
+        /// Lightweight asset/commit pointer `path=location` (repeatable; computes local sha256/size without uploading!)
+        #[arg(long = "ref")]
+        refs: Vec<String>,
+        /// Atomically release locked path(s) alongside this handoff
+        #[arg(long = "release")]
+        release: Vec<String>,
     },
 
     /// Manage pinned shared context & contracts (set, get, del)
@@ -832,6 +843,8 @@ fn run(cli: Cli) -> Result<(), String> {
             release_paths,
             branch,
             role,
+            exclusive,
+            force,
         } => {
             let session = resolve_session(&dir, agent_opt)?;
             let note_str = note.join(" ");
@@ -851,6 +864,8 @@ fn run(cli: Cli) -> Result<(), String> {
                     owned_paths: paths.as_deref().map(split_csv),
                     add_paths: add_paths.as_deref().map(split_csv),
                     release_paths: release_paths.as_deref().map(split_csv),
+                    exclusive: if exclusive { Some(true) } else { None },
+                    force: if force { Some(true) } else { None },
                 },
             )?;
             if as_json {
@@ -871,6 +886,62 @@ fn run(cli: Cli) -> Result<(), String> {
                 for c in &resp.conflicts {
                     println!("  ! {} overlaps {} ({})", c.path_a, c.agent_b, c.path_b);
                 }
+            }
+            Ok(())
+        }
+
+        Commands::LockPath { paths, force } => {
+            let session = resolve_session(&dir, agent_opt)?;
+            let list = split_csv(&paths);
+            if list.is_empty() {
+                return Err("Specify one or more paths to lock.".into());
+            }
+            let client = TunlClient::new(&session.api_url);
+            let resp = client.update_status(
+                &session.code,
+                &session.peer_token,
+                &UpdateStatusRequest {
+                    add_paths: Some(list),
+                    exclusive: Some(true),
+                    force: if force { Some(true) } else { None },
+                    ..Default::default()
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!(
+                    "Locked paths for {}: [{}]",
+                    resp.peer.name,
+                    resp.peer.owned_paths.join(", ")
+                );
+            }
+            Ok(())
+        }
+
+        Commands::ReleasePath { paths } => {
+            let session = resolve_session(&dir, agent_opt)?;
+            let list = split_csv(&paths);
+            if list.is_empty() {
+                return Err("Specify one or more paths to release.".into());
+            }
+            let client = TunlClient::new(&session.api_url);
+            let resp = client.update_status(
+                &session.code,
+                &session.peer_token,
+                &UpdateStatusRequest {
+                    release_paths: Some(list),
+                    ..Default::default()
+                },
+            )?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?);
+            } else {
+                println!(
+                    "Released paths. Remaining locks for {}: [{}]",
+                    resp.peer.name,
+                    resp.peer.owned_paths.join(", ")
+                );
             }
             Ok(())
         }
@@ -1065,15 +1136,17 @@ fn run(cli: Cli) -> Result<(), String> {
             to,
             kind,
             task,
-            files,
+            refs,
+            release,
         } => {
             let mut session = resolve_session(&dir, agent_opt)?;
-            let payloads = read_local_files(&dir, &files)?;
+            let parsed_refs = parse_ref_specs(&dir, &refs);
+            let release_paths = split_csv(&release);
             let eff_kind = kind.unwrap_or_else(|| {
-                if payloads.is_empty() {
-                    "chat".into()
-                } else {
+                if !parsed_refs.is_empty() || !release_paths.is_empty() {
                     "handoff".into()
+                } else {
+                    "chat".into()
                 }
             });
             let client = TunlClient::new(&session.api_url);
@@ -1085,7 +1158,9 @@ fn run(cli: Cli) -> Result<(), String> {
                     to_peer: to,
                     kind: eff_kind,
                     task_id: task,
-                    files: payloads,
+                    refs: parsed_refs,
+                    release_paths,
+                    files: Vec::new(),
                 },
             )?;
             if resp.message.seq > session.last_seq {
@@ -1100,7 +1175,7 @@ fn run(cli: Cli) -> Result<(), String> {
             } else {
                 let m = &resp.message;
                 println!(
-                    "Posted #{} ({}) [{}]{}{}",
+                    "Posted #{} ({}) [{}]{}{}{}",
                     m.seq,
                     m.id,
                     m.kind,
@@ -1108,49 +1183,17 @@ fn run(cli: Cli) -> Result<(), String> {
                         .as_deref()
                         .map(|t| format!(" -> @{t}"))
                         .unwrap_or_default(),
-                    if m.file_names.is_empty() {
+                    if m.refs.is_empty() {
                         String::new()
                     } else {
-                        format!(" files={}", m.file_names.len())
+                        format!(" refs={}", m.refs.len())
+                    },
+                    if resp.released_paths.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" released=[{}]", resp.released_paths.join(", "))
                     }
                 );
-            }
-            Ok(())
-        }
-
-        Commands::Pull { msg_id, out } => {
-            let session = resolve_session(&dir, agent_opt)?;
-            let client = TunlClient::new(&session.api_url);
-            let resp = client.get_message_files(&session.code, &msg_id, Some(&session.peer_token))?;
-            if resp.files.is_empty() {
-                println!("Message {msg_id} has no attached files.");
-                return Ok(());
-            }
-            let dest = out
-                .map(|p| dir.join(p))
-                .unwrap_or_else(|| state_dir(&dir).join("inbox").join(&msg_id));
-            let written = write_files_safely(&dest, &resp.files, &[])?;
-            if as_json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "message_id": msg_id,
-                        "from_peer": resp.from_peer,
-                        "dest": dest.display().to_string(),
-                        "written": written
-                    }))
-                    .map_err(|e| e.to_string())?
-                );
-            } else {
-                println!(
-                    "Downloaded {} file(s) from {} to {}:",
-                    written.len(),
-                    resp.from_peer,
-                    dest.display()
-                );
-                for f in written {
-                    println!("  - {f}");
-                }
             }
             Ok(())
         }

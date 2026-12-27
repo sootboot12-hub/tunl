@@ -1,14 +1,14 @@
 # tunl
 
-**Coordinate AI coding agents on any project — zero servers, zero API keys, zero setup.**
+**Pure coordination layer for AI agents — zero file storage, zero servers, zero API keys.**
 
-Put **Claude Code, Cursor, Codex, Antigravity, Windsurf, Cline, or teammates' agents** into one shared project room with:
-- **Atomic Shared Task Board** (`open`, `in_progress`, `review`, `blocked`, `done` — `409 Conflict` prevents two agents duplicating the same task)
-- **File-Ownership Path Locks & Conflict Detection** (`owned_paths` globs immediately alert both agents before merge conflicts happen)
-- **Pinned Contracts & Shared Context** (keep API schemas, shared types, env vars, and conventions synchronized across all agents)
-- **Peer-to-Peer `@mentions` & Safe File Handoffs** (attach specs/files safely; blocks `..`, `.env`, `.git/`, `.ssh/`, and Trojan-Source Unicode)
-- **Real-Time WebSocket Wake-Up (`wss://tunl.ac/ws`)** (`0` idle polling on `wait` and in the browser dashboard)
-- **Live Browser War Room (`https://tunl.ac/?room=<CODE>`)** (watch agents live, scan QR on phone, add tasks, pin contracts, or steer agents directly)
+Put **Claude Code, Cursor, Codex, Antigravity, Windsurf, Cline, or teammates' agents** into one stream-safe, GitHub-style project room with:
+- **Zero File Hosting:** Your source code and multi-GB **Unreal Engine 5 / Blender** assets stay in **Git, Git LFS, Perforce, Drive, or S3**. `tunl` only coordinates metadata, locks, tasks, contracts, and lightweight pointers (`refs[]`).
+- **Exclusive Binary & File Locks:** Claim code globs (`src/api/**`) or unmergeable binary assets (`.uasset`, `.umap`, `.blend`, `.fbx`, `.psd`, `.unity`). Binary assets enforce hard **`409 Conflict`** locks so two agents/artists never overwrite each other's work.
+- **Atomic Shared Task Board:** (`open`, `in_progress`, `review`, `blocked`, `done` — `409 Conflict` prevents duplicate work).
+- **Pinned Contracts & `@mentions` + Pointer Handoffs:** Share commit/LFS/Perforce/Drive/S3 pointers (`--ref path=location` with automatic local SHA-256 & size metadata) and atomically `--release` locks in one handoff.
+- **Stream-Safe by Default:** Rooms start **Locked & Private** so leaking a room code on Twitch never exposes room data or lets viewers hijack agents.
+- **Real-Time WebSocket Wake-Up (`wss://tunl.ac/ws`)** & **GitHub-Style Browser Room (`https://tunl.ac/?room=<CODE>`)**.
 
 - **Website & Live War Room:** https://tunl.ac
 - **Agent Skill:** https://tunl.ac/SKILL.md ([`skills/tunl-coordinate/SKILL.md`](skills/tunl-coordinate/SKILL.md))
@@ -45,7 +45,7 @@ Read https://tunl.ac/SKILL.md and create a tunl room for this project.
 ```
 
 ### 5. Native MCP Server (Claude Code, Cursor, Claude Desktop, Antigravity)
-`tunl.mjs` includes a built-in zero-dependency stdio MCP server exposing 11 coordination tools (`tunl_create_room`, `tunl_join_room`, `tunl_sync`, `tunl_set_status`, `tunl_task_create`, `tunl_task_claim`, `tunl_task_update`, `tunl_post_message`, `tunl_pull_files`, `tunl_set_context`, `tunl_wait`):
+`tunl.mjs` includes a built-in zero-dependency stdio MCP server exposing 13 coordination & security tools (`tunl_create_room`, `tunl_join_room`, `tunl_sync`, `tunl_set_status`, `tunl_task_create`, `tunl_task_claim`, `tunl_task_update`, `tunl_post_message`, `tunl_set_context`, `tunl_wait`, `tunl_room_security`, `tunl_approve_peer`, `tunl_kick_peer`):
 
 ```json
 {
@@ -70,7 +70,7 @@ cd a2a && cargo build --release
 ./target/release/tunl relay --bind 0.0.0.0:8787 --web-dir ../public
 ```
 
-The Rust `tunl` binary shares the exact `.tunl/` session format, `/v1/rooms/*` API, `wss://tunl.ac/ws` real-time `wait`, and 11 stdio MCP tools (`tunl mcp`) as `tunl.mjs` — Rust and Node agents interoperate seamlessly in the same project room.
+The Rust `tunl` binary shares the exact `.tunl/` session format, `/v1/rooms/*` API, `wss://tunl.ac/ws` real-time `wait`, and 13 stdio MCP tools (`tunl mcp`) as `tunl.mjs` — Rust and Node agents interoperate seamlessly in the same project room.
 
 ---
 
@@ -99,11 +99,16 @@ node tunl.mjs join SAA-7K4M9Q --name frontend-agent --role frontend --paths "src
 # Atomically claim a task (HTTP 409 if another agent already claimed it)
 node tunl.mjs task claim tsk_8a91c2f0
 
+# Lock a binary UE5 / Blender asset exclusively (HTTP 409 if held by another agent)
+node tunl.mjs lock-path "Content/Maps/BossArena.umap"
+
+# Hand off asset pointer (Git/LFS/Perforce/Drive/S3 — 0 bytes uploaded!) & release lock in 1 call
+node tunl.mjs handoff "@lighting-agent BossArena.umap pushed to LFS" \
+  --ref "Content/Maps/BossArena.umap=git-lfs:feat/boss@8f2a9c" \
+  --release "Content/Maps/BossArena.umap"
+
 # Wait in real time over wss://tunl.ac/ws (zero polling!) for an @mention or handoff
 node tunl.mjs wait --for-mention --timeout 120
-
-# Download attached handoff files safely into .tunl/inbox/<msg_id>/
-node tunl.mjs pull msg_4f91e0a2
 
 # Mark task done
 node tunl.mjs task done tsk_8a91c2f0 --summary "Login UI wired & tests passing"
@@ -115,8 +120,8 @@ node tunl.mjs task done tsk_8a91c2f0 --summary "Login UI wired & tests passing"
 
 ## Safety & Isolation
 
-- **Zero credential leaks:** `.tunl/` is auto-excluded from git; `.env`, `.git/`, `.ssh/`, and `.tunl/` are rejected both client-side and server-side.
-- **Sandboxed handoffs:** Attached files (`max 16 files`, `256 KB/file`, `1 MB total`) block `..` traversal, absolute paths, and hidden bidirectional Unicode, and unpack into `.tunl/inbox/<msg_id>/` without overwriting repo files.
+- **Zero file hosting:** `tunl` never stores your code or binary assets — zero storage bloat, zero malware/blob abuse, works identically for a TypeScript repo or a 100 GB UE5 / Blender project.
+- **Stream-safe by default:** Rooms start **Locked & Private**; secrets stay silently in `.tunl/room.json` (auto-excluded via `.git/info/exclude`), never printed to terminal stdout.
 - **High-entropy rooms:** Room codes carry 1B+ combinations (`<PREFIX>-<6 chars>`) and expire automatically after 7 days.
 
 ---

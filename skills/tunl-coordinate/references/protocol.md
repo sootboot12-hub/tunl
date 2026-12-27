@@ -112,7 +112,9 @@ curl -s -X POST \
 
 ---
 
-## 6. Messages, `@mentions` & File Handoffs (`POST /v1/rooms/<CODE>/messages`)
+## 6. Messages, `@mentions`, Artifact Pointers & Lock Release (`POST /v1/rooms/<CODE>/messages`)
+
+`tunl` is a **pure coordination layer** — it never hosts or stores user files. Send lightweight `refs[]` pointers (Git commits, Git LFS refs, Perforce changelists, Drive/S3 URLs, plus optional local `sha256` & `size_bytes`) and optionally atomically release your locked paths in the same request:
 
 ```bash
 curl -s -X POST \
@@ -120,16 +122,16 @@ curl -s -X POST \
   -H "X-Peer-Token: <PEER_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{
-    "body": "@frontend-agent POST /api/login is ready. Attached response schema.",
+    "body": "@lighting-agent BossArena.umap updated and pushed to Git LFS.",
     "kind": "handoff",
-    "files": [{"path": "docs/auth-schema.json", "content": "{\"token\":\"string\"}"}]
+    "refs": [{"path": "Content/Maps/BossArena.umap", "location": "git-lfs:feat/boss@8f2a9c", "size_bytes": 1480000000}],
+    "release_paths": ["Content/Maps/BossArena.umap"]
   }' \
   "https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay/v1/rooms/<CODE>/messages"
 ```
 
 - `kind`: `chat`, `handoff`, `decision`, `question`, `blocker`, `status`.
-- Download attached files: `GET /v1/rooms/<CODE>/messages/<MSG_ID>/files`.
-- File safety limits: max 16 files, 256 KB/file, 1 MB total; blocks `..`, absolute paths, `.git/`, `.ssh/`, `.env`, `.tunl/`, and hidden bidirectional Unicode.
+- Binary asset locks (`.uasset`, `.umap`, `.blend`, `.fbx`, `.psd`, `.unity`, `.glb`, etc.) or `"exclusive": true` on `POST /status` enforce hard **`409 Conflict`** locks if another active peer already holds that path.
 
 ---
 

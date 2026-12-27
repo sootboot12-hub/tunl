@@ -4,7 +4,7 @@ use crate::realtime::run_wait;
 use crate::state::{
     build_invite_prompt, detect_git_branch, detect_project_name, list_sessions, load_room,
     public_web_url, resolve_host_credentials, resolve_optional_host_secret, resolve_session,
-    sanitize_name, save_room, save_session, state_dir, AgentSession, RoomState,
+    sanitize_name, save_room, save_session, AgentSession, RoomState,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -19,39 +19,41 @@ pub struct McpConfig {
     pub default_agent: Option<String>,
 }
 
-pub fn read_local_files(base: &Path, paths: &[String]) -> Result<Vec<FilePayload>, String> {
+pub fn parse_ref_specs(base: &Path, specs: &[String]) -> Vec<ArtifactRef> {
     let mut out = Vec::new();
-    for raw in paths {
-        let rel = normalize_rel_path(raw)?;
-        let content = fs::read_to_string(base.join(&rel))
-            .map_err(|e| format!("failed reading {rel}: {e}"))?;
-        out.push(FilePayload { path: rel, content });
-    }
-    Ok(out)
-}
-
-pub fn write_files_safely(
-    dest_dir: &Path,
-    files: &[FilePayload],
-    allowed_paths: &[String],
-) -> Result<Vec<String>, String> {
-    let report = check_files(files, allowed_paths, &SafetyLimits::default());
-    if !report.ok {
-        return Err(format!(
-            "Safety check blocked file write: {}",
-            report.errors.join("; ")
-        ));
-    }
-    let mut written = Vec::new();
-    for f in &report.normalized_files {
-        let full = dest_dir.join(&f.path);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+    for raw in specs {
+        let s = raw.trim();
+        if s.is_empty() {
+            continue;
         }
-        fs::write(&full, &f.content).map_err(|e| format!("write {}: {e}", f.path))?;
-        written.push(f.path.clone());
+        let (ref_path, location) = match s.split_once('=') {
+            Some((p, l)) => (p.trim().to_string(), l.trim().to_string()),
+            None => (s.to_string(), s.to_string()),
+        };
+        let mut size_bytes = None;
+        let mut sha256 = None;
+        if let Ok(rel) = normalize_rel_path(&ref_path) {
+            let abs = base.join(&rel);
+            if let Ok(meta) = fs::metadata(&abs) {
+                if meta.is_file() {
+                    size_bytes = Some(meta.len());
+                    if meta.len() <= 64 * 1024 * 1024 {
+                        if let Ok(bytes) = fs::read(&abs) {
+                            sha256 = Some(sha256_bytes_hex(&bytes));
+                        }
+                    }
+                }
+            }
+        }
+        out.push(ArtifactRef {
+            path: ref_path,
+            location,
+            sha256,
+            size_bytes,
+            label: None,
+        });
     }
-    Ok(written)
+    out
 }
 
 fn write_line(out: &mut impl Write, val: &Value) -> io::Result<()> {
@@ -150,7 +152,7 @@ fn mcp_tools() -> Value {
         },
         {
             "name": "tunl_set_status",
-            "description": "Update your live agent status, note, branch, and claimed file paths. Returns warnings immediately if your paths overlap another active agent.",
+            "description": "Update your live agent status, note, branch, and claimed file/asset paths. Binary assets (.uasset/.umap/.blend/.fbx) or exclusive=true enforce hard 409 locks.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -159,6 +161,7 @@ fn mcp_tools() -> Value {
                     "owned_paths": { "type": "array", "items": { "type": "string" } },
                     "add_paths": { "type": "array", "items": { "type": "string" } },
                     "release_paths": { "type": "array", "items": { "type": "string" } },
+                    "exclusive": { "type": "boolean" },
                     "branch": { "type": "string" },
                     "agent": { "type": "string" }
                 }
@@ -211,7 +214,7 @@ fn mcp_tools() -> Value {
         },
         {
             "name": "tunl_post_message",
-            "description": "Post a message, @mention, question, decision, blocker, or file handoff to the shared project room.",
+            "description": "Post a message, @mention, question, decision, blocker, or handoff with lightweight artifact pointers (refs: Git/LFS/Perforce/Drive/S3 — zero file hosting) and optional atomic lock release.",
             "inputSchema": {
                 "type": "object",
                 "required": ["body"],
@@ -220,19 +223,20 @@ fn mcp_tools() -> Value {
                     "to_peer": { "type": "string" },
                     "kind": { "type": "string", "enum": ["chat", "handoff", "decision", "question", "blocker", "status"] },
                     "task_id": { "type": "string" },
-                    "file_paths": { "type": "array", "items": { "type": "string" } },
-                    "agent": { "type": "string" }
-                }
-            }
-        },
-        {
-            "name": "tunl_pull_files",
-            "description": "Safely download attached files from a peer handoff message into .tunl/inbox/<msg_id>/ (never overwrites repo files directly).",
-            "inputSchema": {
-                "type": "object",
-                "required": ["msg_id"],
-                "properties": {
-                    "msg_id": { "type": "string" },
+                    "refs": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["path", "location"],
+                            "properties": {
+                                "path": { "type": "string" },
+                                "location": { "type": "string" },
+                                "sha256": { "type": "string" },
+                                "size_bytes": { "type": "integer" }
+                            }
+                        }
+                    },
+                    "release_paths": { "type": "array", "items": { "type": "string" } },
                     "agent": { "type": "string" }
                 }
             }
@@ -542,6 +546,8 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                     owned_paths: opt_str_array(args, "owned_paths"),
                     add_paths: opt_str_array(args, "add_paths"),
                     release_paths: opt_str_array(args, "release_paths"),
+                    exclusive: args.get("exclusive").and_then(Value::as_bool),
+                    force: args.get("force").and_then(Value::as_bool),
                 },
             ) {
                 Ok(r) => ok(serde_json::to_string_pretty(&r).unwrap_or_default()),
@@ -641,15 +647,19 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
             let Some(body) = args.get("body").and_then(Value::as_str) else {
                 return err("body is required".into());
             };
-            let file_paths = str_array(args, "file_paths");
-            let files = match read_local_files(&cfg.work_dir, &file_paths) {
-                Ok(f) => f,
-                Err(e) => return err(e),
-            };
+            let refs: Vec<ArtifactRef> = args
+                .get("refs")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let release_paths = str_array(args, "release_paths");
             let kind = args
                 .get("kind")
                 .and_then(Value::as_str)
-                .unwrap_or(if files.is_empty() { "chat" } else { "handoff" })
+                .unwrap_or(if !refs.is_empty() || !release_paths.is_empty() {
+                    "handoff"
+                } else {
+                    "chat"
+                })
                 .to_string();
             let client = TunlClient::new(&session.api_url);
             match client.post_message(
@@ -660,7 +670,9 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                     to_peer: args.get("to_peer").and_then(Value::as_str).map(String::from),
                     kind,
                     task_id: args.get("task_id").and_then(Value::as_str).map(String::from),
-                    files,
+                    refs,
+                    release_paths,
+                    files: Vec::new(),
                 },
             ) {
                 Ok(r) => {
@@ -668,37 +680,7 @@ fn call_tool(cfg: &McpConfig, name: &str, args: &Value) -> Value {
                         session.last_seq = r.message.seq;
                         let _ = save_session(&cfg.work_dir, &session);
                     }
-                    ok(serde_json::to_string_pretty(&r.message).unwrap_or_default())
-                }
-                Err(e) => err(e),
-            }
-        }
-
-        "tunl_pull_files" => {
-            let session = match resolve_session(&cfg.work_dir, ag) {
-                Ok(s) => s,
-                Err(e) => return err(e),
-            };
-            let Some(msg_id) = args.get("msg_id").and_then(Value::as_str) else {
-                return err("msg_id is required".into());
-            };
-            let client = TunlClient::new(&session.api_url);
-            match client.get_message_files(&session.code, msg_id, Some(&session.peer_token)) {
-                Ok(r) => {
-                    if r.files.is_empty() {
-                        return ok(format!("Message {msg_id} has no attached files."));
-                    }
-                    let dest = state_dir(&cfg.work_dir).join("inbox").join(msg_id);
-                    match write_files_safely(&dest, &r.files, &[]) {
-                        Ok(written) => ok(serde_json::to_string_pretty(&json!({
-                            "message_id": msg_id,
-                            "from_peer": r.from_peer,
-                            "dest": dest.display().to_string(),
-                            "written": written,
-                        }))
-                        .unwrap_or_default()),
-                        Err(e) => err(e),
-                    }
+                    ok(serde_json::to_string_pretty(&r).unwrap_or_default())
                 }
                 Err(e) => err(e),
             }

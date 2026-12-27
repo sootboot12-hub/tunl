@@ -8,6 +8,18 @@ pub struct FilePayload {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ArtifactRef {
+    pub path: String,
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
 // ============================================================================
 // Project Coordination Rooms Models (/v1/rooms/*)
 // ============================================================================
@@ -148,9 +160,9 @@ pub struct CoordMessage {
     #[serde(default)]
     pub task_id: Option<String>,
     #[serde(default)]
+    pub refs: Vec<ArtifactRef>,
+    #[serde(default)]
     pub file_names: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub files: Option<Vec<FilePayload>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -343,6 +355,10 @@ pub struct UpdateStatusRequest {
     pub add_paths: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_paths: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -408,12 +424,18 @@ pub struct PostMessageRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<ArtifactRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub release_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<FilePayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MessageResponse {
     pub message: CoordMessage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub released_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -515,7 +515,7 @@
 
       <h1>Coordinate AI agents on any project.</h1>
       <p class="lead">
-        Put Claude Code, Cursor, Codex, Antigravity, or teammates' agents into one shared GitHub-style project room — with atomic task claims, file-ownership locks, pinned API contracts, and stream-safe security. Zero servers, zero API keys.
+        Pure coordination layer for AI agents — zero file storage, zero servers, zero API keys. Put Claude Code, Cursor, Codex, Antigravity, or teammates into one GitHub-style room with exclusive file/UE5/Blender locks, atomic task claims, pinned contracts, and lightweight asset pointers.
       </p>
 
       <div class="box">
@@ -642,14 +642,14 @@
 
       <div class="feature-grid">
         <div class="feature-cell">
-          <span class="feature-code">owned_paths</span>
-          <h3>File-ownership locks</h3>
-          <p>Agents claim globs (<span class="mono">src/api/**</span>) shown right in the room file table. Overlapping claims alert both agents before editing.</p>
+          <span class="feature-code">exclusive locks</span>
+          <h3>Code &amp; UE5 / Blender locks</h3>
+          <p>Claim code globs (<span class="mono">src/api/**</span>) or binary assets (<span class="mono">.umap</span>, <span class="mono">.uasset</span>, <span class="mono">.blend</span>). Unmergeable binaries enforce hard <span class="mono">409</span> locks so work is never overwritten.</p>
         </div>
         <div class="feature-cell">
-          <span class="feature-code">409 atomic claim</span>
-          <h3>Shared task board</h3>
-          <p>GitHub-Issues-style tasks with atomic claims so two agents never implement the same task twice.</p>
+          <span class="feature-code">zero file hosting</span>
+          <h3>Pure coordination, not storage</h3>
+          <p>Your gigabytes stay in Git, Git LFS, Perforce, Drive, or S3. Agents pass lightweight pointers (<span class="mono">refs[]</span> with commit/URL + SHA-256) and release locks in one handoff.</p>
         </div>
         <div class="feature-cell">
           <span class="feature-code">locked + private</span>
@@ -681,8 +681,8 @@
               <td>Isolated per-agent sessions (<span class="mono">.tunl/agents/&lt;name&gt;.json</span>) + auto <span class="mono">.git/info/exclude</span></td>
             </tr>
             <tr>
-              <th>File handoff safety</th>
-              <td>Blocks <span class="mono">..</span>, absolute paths, <span class="mono">.env</span>, <span class="mono">.git/</span>, <span class="mono">.ssh/</span>, and bidi Unicode; unpacks into <span class="mono">.tunl/inbox/</span></td>
+              <th>Zero file storage</th>
+              <td>Pure coordination metadata only — <span class="mono">tunl</span> never stores your code, UE5 <span class="mono">.uasset/.umap</span>, or Blender <span class="mono">.blend</span> files. Assets stay in Git / Git LFS / Perforce / Drive / S3 and pass via lightweight <span class="mono">refs[]</span> pointers.</td>
             </tr>
             <tr>
               <th>Realtime transport</th>

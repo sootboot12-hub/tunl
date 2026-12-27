@@ -7,6 +7,7 @@
  * Zero npm install required. Drop into any project or run straight from the tunl-coordinate skill.
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -170,45 +171,45 @@ function normalizeRelPath(raw) {
   return parts.length ? parts.join('/') : null;
 }
 
-function readLocalFiles(dir, filePaths) {
-  const out = [];
-  for (const raw of filePaths) {
-    const rel = normalizeRelPath(raw);
-    if (!rel) throw new Error(`Invalid relative file path: ${raw}`);
-    const lower = rel.toLowerCase();
-    if (FORBIDDEN_PREFIXES.some((p) => lower.startsWith(p) || lower === p.replace(/\/$/, ''))) {
-      throw new Error(`Refusing to attach sensitive path: ${rel}`);
-    }
-    const abs = path.resolve(dir, rel);
-    if (!fs.existsSync(abs)) throw new Error(`File not found: ${rel}`);
-    const content = fs.readFileSync(abs, 'utf8');
-    out.push({ path: rel, content });
-  }
-  return out;
+function formatBytes(n) {
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function writeSafeFiles(destDir, files) {
-  const written = [];
-  fs.mkdirSync(destDir, { recursive: true });
-  for (const f of files) {
-    const rel = normalizeRelPath(f.path);
-    if (!rel) throw new Error(`Blocked unsafe remote path: ${f.path}`);
-    const lower = rel.toLowerCase();
-    if (FORBIDDEN_PREFIXES.some((p) => lower.startsWith(p) || lower === p.replace(/\/$/, ''))) {
-      throw new Error(`Blocked sensitive remote path: ${rel}`);
+function parseRefSpecs(dir, rawSpecs) {
+  const list = Array.isArray(rawSpecs) ? rawSpecs : rawSpecs ? [rawSpecs] : [];
+  const out = [];
+  for (const item of list) {
+    if (item && typeof item === 'object') {
+      out.push(item);
+      continue;
     }
-    if (/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/.test(f.content || '')) {
-      throw new Error(`Blocked hidden bidirectional Unicode in ${rel}`);
+    const str = String(item || '').trim();
+    if (!str) continue;
+    const eq = str.indexOf('=');
+    const refPath = eq !== -1 ? str.slice(0, eq).trim() : str;
+    const location = eq !== -1 ? str.slice(eq + 1).trim() : str;
+    const entry = { path: refPath, location };
+    // Compute local size & SHA-256 metadata without uploading a single byte!
+    const norm = normalizeRelPath(refPath);
+    if (norm) {
+      const abs = path.resolve(dir, norm);
+      try {
+        if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+          const st = fs.statSync(abs);
+          entry.size_bytes = st.size;
+          if (st.size <= 64 * 1024 * 1024) {
+            entry.sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+          }
+        }
+      } catch {}
     }
-    const target = path.resolve(destDir, rel);
-    if (!target.startsWith(path.resolve(destDir) + path.sep)) {
-      throw new Error(`Path escape blocked: ${rel}`);
-    }
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(target, String(f.content ?? ''), 'utf8');
-    written.push(rel);
+    out.push(entry);
   }
-  return written;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -336,9 +337,17 @@ function formatBriefing(snapshot, { myName = '', showOnlyNew = false } = {}) {
   } else {
     for (const m of msgs) {
       const target = m.to_peer ? ` -> @${m.to_peer}` : '';
-      const files = m.file_names?.length ? ` [files: ${m.file_names.join(', ')} — run: pull ${m.id}]` : '';
+      const refsPart = m.refs?.length
+        ? ` [refs: ${m.refs
+            .map((r) => {
+              const sz = r.size_bytes !== undefined ? ` ${formatBytes(r.size_bytes)}` : '';
+              const sha = r.sha256 ? ` sha256:${r.sha256.slice(0, 8)}` : '';
+              return `${r.path} -> ${r.location}${sz}${sha}`;
+            })
+            .join('; ')}]`
+        : '';
       const tag = m.kind && m.kind !== 'chat' ? `[${m.kind}] ` : '';
-      lines.push(`  #${m.seq} ${m.id} ${m.from_peer}${target}: ${tag}${m.body}${files}`);
+      lines.push(`  #${m.seq} ${m.id} ${m.from_peer}${target}: ${tag}${m.body}${refsPart}`);
     }
   }
 
@@ -689,6 +698,8 @@ async function opStatus(opts) {
   if (opts.paths !== undefined) payload.owned_paths = splitCsv(opts.paths);
   if (opts.add_paths !== undefined) payload.add_paths = splitCsv(opts.add_paths);
   if (opts.release_paths !== undefined) payload.release_paths = splitCsv(opts.release_paths);
+  if (opts.exclusive) payload.exclusive = true;
+  if (opts.force) payload.force = true;
 
   return apiRequest(
     session.api_url,
@@ -762,14 +773,8 @@ async function opTaskUpdate(opts) {
 async function opPostMessage(opts) {
   const dir = path.resolve(opts.dir || '.');
   const session = resolveSession(dir, opts.agent);
-  const filePaths = Array.isArray(opts.files)
-    ? opts.files
-    : opts.file
-      ? Array.isArray(opts.file)
-        ? opts.file
-        : [opts.file]
-      : [];
-  const attached = filePaths.length ? readLocalFiles(dir, filePaths) : [];
+  const refs = parseRefSpecs(dir, opts.refs || opts.ref);
+  const releasePaths = splitCsv(opts.release || opts.release_paths);
 
   const resp = await apiRequest(
     session.api_url,
@@ -780,9 +785,10 @@ async function opPostMessage(opts) {
       body: {
         body: opts.body,
         to_peer: opts.to || opts.to_peer || undefined,
-        kind: opts.kind || (attached.length ? 'handoff' : 'chat'),
+        kind: opts.kind || (refs.length || releasePaths.length ? 'handoff' : 'chat'),
         task_id: opts.task || opts.task_id || undefined,
-        files: attached,
+        refs,
+        ...(releasePaths.length ? { release_paths: releasePaths } : {}),
       },
     },
   );
@@ -792,23 +798,6 @@ async function opPostMessage(opts) {
     saveAgentSession(dir, session);
   }
   return resp;
-}
-
-async function opPullFiles(opts) {
-  const dir = path.resolve(opts.dir || '.');
-  const session = resolveSession(dir, opts.agent);
-  const msgId = String(opts.msg_id || '').trim();
-  if (!msgId) throw new Error('msg_id is required');
-  const resp = await apiRequest(
-    session.api_url,
-    `/v1/rooms/${encodeURIComponent(session.code)}/messages/${encodeURIComponent(msgId)}/files`,
-    { peerToken: session.peer_token },
-  );
-  const files = resp.files || [];
-  if (files.length === 0) return { message_id: msgId, written: [], dest: null };
-  const dest = opts.out ? path.resolve(dir, opts.out) : path.join(tunlDir(dir), 'inbox', msgId);
-  const written = writeSafeFiles(dest, files);
-  return { message_id: msgId, from_peer: resp.from_peer, written, dest, files };
 }
 
 async function opSetContext(opts) {
@@ -1078,7 +1067,7 @@ const MCP_TOOLS = [
   {
     name: 'tunl_set_status',
     description:
-      'Update your live agent status, note, branch, and claimed file paths. Returns warnings immediately if your paths overlap another active agent.',
+      'Update your live agent status, note, branch, and claimed file/asset paths. Binary assets (.uasset/.umap/.blend/.fbx/...) or exclusive=true enforce hard 409 locks.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1087,6 +1076,7 @@ const MCP_TOOLS = [
         owned_paths: { type: 'array', items: { type: 'string' }, description: 'Replace claimed paths' },
         add_paths: { type: 'array', items: { type: 'string' }, description: 'Add claimed paths' },
         release_paths: { type: 'array', items: { type: 'string' }, description: 'Release claimed paths' },
+        exclusive: { type: 'boolean', description: 'Reject with 409 if another active agent owns an overlapping path' },
         branch: { type: 'string' },
         agent: { type: 'string' },
       },
@@ -1141,7 +1131,7 @@ const MCP_TOOLS = [
   {
     name: 'tunl_post_message',
     description:
-      'Post a message, @mention, question, decision, blocker, or file handoff to the shared project room.',
+      'Post a message, @mention, question, decision, blocker, or handoff with lightweight artifact pointers (refs: Git/LFS/Perforce/Drive/S3 links — zero files uploaded) and optional lock release.',
     inputSchema: {
       type: 'object',
       required: ['body'],
@@ -1150,24 +1140,25 @@ const MCP_TOOLS = [
         to_peer: { type: 'string', description: 'Optional specific recipient agent name' },
         kind: { type: 'string', enum: ['chat', 'handoff', 'decision', 'question', 'blocker', 'status'] },
         task_id: { type: 'string' },
-        file_paths: {
+        refs: {
+          type: 'array',
+          description: 'Lightweight asset/commit pointers (never uploads file contents)',
+          items: {
+            type: 'object',
+            required: ['path', 'location'],
+            properties: {
+              path: { type: 'string' },
+              location: { type: 'string', description: 'Git commit/branch, Git LFS ref, Perforce changelist, Drive/S3 URL' },
+              sha256: { type: 'string' },
+              size_bytes: { type: 'number' },
+            },
+          },
+        },
+        release_paths: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Optional relative local file paths to attach to this handoff',
+          description: 'Atomically release locked file/asset paths alongside this handoff',
         },
-        agent: { type: 'string' },
-      },
-    },
-  },
-  {
-    name: 'tunl_pull_files',
-    description:
-      'Safely download attached files from a peer handoff message into .tunl/inbox/<msg_id>/ (never overwrites repo files directly).',
-    inputSchema: {
-      type: 'object',
-      required: ['msg_id'],
-      properties: {
-        msg_id: { type: 'string' },
         agent: { type: 'string' },
       },
     },
@@ -1312,10 +1303,10 @@ async function runMcpServer(workDir, defaultAgent) {
             agent: ag,
             status: a.status,
             note: a.note,
-            owned_paths: a.owned_paths,
             paths: a.owned_paths,
             add_paths: a.add_paths,
             release_paths: a.release_paths,
+            exclusive: a.exclusive,
             branch: a.branch,
           });
           res = ok(JSON.stringify(r, null, 2));
@@ -1336,11 +1327,9 @@ async function runMcpServer(workDir, defaultAgent) {
             to: a.to_peer,
             kind: a.kind,
             task: a.task_id,
-            files: a.file_paths,
+            refs: a.refs,
+            release_paths: a.release_paths,
           });
-          res = ok(JSON.stringify(r.message, null, 2));
-        } else if (name === 'tunl_pull_files') {
-          const r = await opPullFiles({ dir: workDir, agent: ag, msg_id: a.msg_id });
           res = ok(JSON.stringify(r, null, 2));
         } else if (name === 'tunl_set_context') {
           const r = await opSetContext({ dir: workDir, agent: ag, key: a.key, value: a.value });
@@ -1400,7 +1389,6 @@ function parseArgs(argv) {
   const boolFlags = new Set([
     'json',
     'all',
-    'files',
     'for-mention',
     'help',
     'h',
@@ -1410,6 +1398,8 @@ function parseArgs(argv) {
     'open',
     'private',
     'public',
+    'exclusive',
+    'force',
     'no-wait',
     'rotate',
     'show',
@@ -1422,12 +1412,12 @@ function parseArgs(argv) {
       if (eq !== -1) {
         const k = key.slice(0, eq);
         const v = key.slice(eq + 1);
-        flags[k] = k === 'file' ? [...(flags[k] || []), v] : v;
+        flags[k] = k === 'ref' ? [...(flags[k] || []), v] : v;
       } else if (boolFlags.has(key)) {
         flags[key] = true;
       } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
         const v = argv[++i];
-        flags[key] = key === 'file' ? [...(flags[key] || []), v] : v;
+        flags[key] = key === 'ref' ? [...(flags[key] || []), v] : v;
       } else {
         flags[key] = true;
       }
@@ -1450,15 +1440,16 @@ Usage:
   node tunl.mjs approve <name|verify_code>
   node tunl.mjs kick <name|verify_code>
   node tunl.mjs key [--rotate] [--show]
-  node tunl.mjs sync [--all] [--files] [--json]
-  node tunl.mjs status <idle|working|blocked|done|offline> [note] [--paths <a,b>] [--add-paths <a,b>] [--release-paths <a,b>]
+  node tunl.mjs sync [--all] [--json]
+  node tunl.mjs status <idle|working|blocked|done|offline> [note] [--paths <a,b>] [--add-paths <a,b>] [--release-paths <a,b>] [--exclusive]
+  node tunl.mjs lock-path <path1,path2>    (exclusive checkout lock — 409 if held by another agent)
+  node tunl.mjs release-path <path1,path2> (release locked file/asset paths)
   node tunl.mjs task add "<title>" [--desc "..."] [--assign <agent>] [--paths <a,b>] [--depends <id1,id2>] [--priority <low|normal|high|urgent>]
   node tunl.mjs task claim <task_id>
   node tunl.mjs task update <task_id> [--status <open|in_progress|review|blocked|done>] [--assign <agent>] [--summary "..."]
   node tunl.mjs task done <task_id> [--summary "..."]
   node tunl.mjs task list
-  node tunl.mjs say "<message>" [--to <agent>] [--kind <chat|handoff|decision|question|blocker>] [--task <task_id>] [--file <path> ...]
-  node tunl.mjs pull <msg_id> [--out <dir>]
+  node tunl.mjs say "<message>" [--to <agent>] [--kind <chat|handoff|decision|question|blocker>] [--task <task_id>] [--ref <path=location> ...] [--release <paths>]
   node tunl.mjs context set <key> "<value>" [--file <path>]
   node tunl.mjs context get [key]
   node tunl.mjs context del <key>
@@ -1643,6 +1634,8 @@ async function main() {
       paths: flags.paths,
       add_paths: flags['add-paths'],
       release_paths: flags['release-paths'],
+      exclusive: flags.exclusive,
+      force: flags.force,
     });
     if (asJson) return console.log(JSON.stringify(resp, null, 2));
     console.log(
@@ -1654,6 +1647,24 @@ async function main() {
         console.log(`  ! ${c.path_a} overlaps ${c.agent_b} (${c.path_b})`);
       }
     }
+    return;
+  }
+
+  if (cmd === 'lock-path') {
+    const paths = positionals.slice(1).join(',');
+    if (!paths) throw new Error('Specify one or more paths to lock (e.g. lock-path Content/Maps/Level01.umap)');
+    const resp = await opStatus({ dir, agent: flags.agent, add_paths: paths, exclusive: true, force: flags.force });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Locked paths for ${resp.peer.name}: [${(resp.peer.owned_paths || []).join(', ')}]`);
+    return;
+  }
+
+  if (cmd === 'release-path') {
+    const paths = positionals.slice(1).join(',');
+    if (!paths) throw new Error('Specify one or more paths to release');
+    const resp = await opStatus({ dir, agent: flags.agent, release_paths: paths });
+    if (asJson) return console.log(JSON.stringify(resp, null, 2));
+    console.log(`Released paths. Remaining locks for ${resp.peer.name}: [${(resp.peer.owned_paths || []).join(', ')}]`);
     return;
   }
 
@@ -1746,26 +1757,15 @@ async function main() {
       to: flags.to,
       kind: cmd === 'handoff' ? 'handoff' : flags.kind,
       task: flags.task,
-      file: flags.file,
+      ref: flags.ref,
+      release: flags.release,
     });
     if (asJson) return console.log(JSON.stringify(resp, null, 2));
     const m = resp.message;
+    const rel = resp.released_paths?.length ? ` released=[${resp.released_paths.join(', ')}]` : '';
     console.log(
-      `Posted #${m.seq} (${m.id}) [${m.kind}]${m.to_peer ? ` -> @${m.to_peer}` : ''}${m.file_names?.length ? ` files=${m.file_names.length}` : ''}`,
+      `Posted #${m.seq} (${m.id}) [${m.kind}]${m.to_peer ? ` -> @${m.to_peer}` : ''}${m.refs?.length ? ` refs=${m.refs.length}` : ''}${rel}`,
     );
-    return;
-  }
-
-  if (cmd === 'pull') {
-    const msgId = positionals[1];
-    const resp = await opPullFiles({ dir, agent: flags.agent, msg_id: msgId, out: flags.out });
-    if (asJson) return console.log(JSON.stringify(resp, null, 2));
-    if (!resp.written.length) {
-      console.log(`Message ${msgId} has no attached files.`);
-      return;
-    }
-    console.log(`Downloaded ${resp.written.length} file(s) from ${resp.from_peer} to ${resp.dest}:`);
-    for (const f of resp.written) console.log(`  - ${f}`);
     return;
   }
 

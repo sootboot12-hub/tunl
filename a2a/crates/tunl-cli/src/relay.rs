@@ -21,8 +21,6 @@ struct StoredPeer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredMessage {
     message: CoordMessage,
-    #[serde(default)]
-    files: Vec<FilePayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -253,7 +251,7 @@ fn save(path: &Path, store: &Store) {
 fn build_snapshot(
     sr: &StoredRoom,
     since_seq: i64,
-    include_files: bool,
+    _include_files: bool,
     for_peer: Option<&str>,
     is_host: bool,
     role_access: &str,
@@ -283,15 +281,7 @@ fn build_snapshot(
         .messages
         .iter()
         .filter(|sm| sm.message.seq > since_seq)
-        .map(|sm| {
-            let mut m = sm.message.clone();
-            if include_files && !sm.files.is_empty() {
-                m.files = Some(sm.files.clone());
-            } else {
-                m.files = None;
-            }
-            m
-        })
+        .map(|sm| sm.message.clone())
         .collect();
 
     let mentions_for_me = for_peer.map(|target| {
@@ -332,10 +322,9 @@ fn push_message(
     kind: String,
     body: String,
     task_id: Option<String>,
-    files: Vec<FilePayload>,
+    refs: Vec<ArtifactRef>,
 ) -> CoordMessage {
     sr.next_seq += 1;
-    let file_names: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
     let msg = CoordMessage {
         id: short_id("msg"),
         seq: sr.next_seq,
@@ -346,19 +335,14 @@ fn push_message(
         kind,
         body,
         task_id,
-        file_names,
-        files: None,
+        refs,
+        file_names: Vec::new(),
         created_at: Utc::now(),
     };
     sr.messages.push(StoredMessage {
         message: msg.clone(),
-        files: files.clone(),
     });
-    let mut out = msg;
-    if !files.is_empty() {
-        out.files = Some(files);
-    }
-    out
+    msg
 }
 
 fn insert_peer_unique(
@@ -1163,6 +1147,48 @@ fn route(
                 return err_resp(401, "invalid X-Peer-Token");
             };
 
+            let mut next_paths = sr.peers[idx].peer.owned_paths.clone();
+            if let Some(paths) = input.owned_paths {
+                next_paths = normalize_path_list(&paths);
+            } else {
+                let release: HashSet<String> = input
+                    .release_paths
+                    .as_deref()
+                    .map(normalize_path_list)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                if !release.is_empty() {
+                    next_paths.retain(|p| !release.contains(p));
+                }
+                if let Some(add) = input.add_paths {
+                    for p in normalize_path_list(&add) {
+                        if !next_paths.contains(&p) {
+                            next_paths.push(p);
+                        }
+                    }
+                    next_paths.truncate(32);
+                }
+            }
+
+            let my_name = sr.peers[idx].peer.name.clone();
+            let all_peers_before: Vec<RoomPeer> = sr.peers.iter().map(|sp| sp.peer.clone()).collect();
+            let conflicts = compute_candidate_conflicts(&my_name, &next_paths, &all_peers_before, Utc::now());
+            let wants_exclusive = input.exclusive == Some(true)
+                || conflicts
+                    .iter()
+                    .any(|c| is_binary_lock_path(&c.path_a) || is_binary_lock_path(&c.path_b));
+            if wants_exclusive && input.force != Some(true) && !conflicts.is_empty() {
+                let first = &conflicts[0];
+                return json_resp(
+                    409,
+                    &serde_json::json!({
+                        "error": format!("Exclusive lock conflict: \"{}\" is already locked by @{} ({}).", first.path_a, first.agent_b, first.path_b),
+                        "conflicts": conflicts
+                    }),
+                );
+            }
+
             if let Some(ref st) = input.status {
                 if !valid_peer_status(st) {
                     return err_resp(400, "invalid status");
@@ -1178,38 +1204,10 @@ fn route(
             if let Some(branch) = input.branch {
                 sr.peers[idx].peer.branch = branch.trim().chars().take(80).collect();
             }
-            if let Some(paths) = input.owned_paths {
-                sr.peers[idx].peer.owned_paths = normalize_path_list(&paths);
-            } else {
-                let release: HashSet<String> = input
-                    .release_paths
-                    .as_deref()
-                    .map(normalize_path_list)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
-                if !release.is_empty() {
-                    sr.peers[idx].peer.owned_paths.retain(|p| !release.contains(p));
-                }
-                if let Some(add) = input.add_paths {
-                    for p in normalize_path_list(&add) {
-                        if !sr.peers[idx].peer.owned_paths.contains(&p) {
-                            sr.peers[idx].peer.owned_paths.push(p);
-                        }
-                    }
-                    sr.peers[idx].peer.owned_paths.truncate(32);
-                }
-            }
+            sr.peers[idx].peer.owned_paths = next_paths;
             sr.peers[idx].peer.last_seen = Utc::now();
             sr.peers[idx].peer.online = sr.peers[idx].peer.status != "offline";
             let updated_peer = sr.peers[idx].peer.clone();
-            let all_peers: Vec<RoomPeer> = sr.peers.iter().map(|sp| sp.peer.clone()).collect();
-            let conflicts = compute_candidate_conflicts(
-                &updated_peer.name,
-                &updated_peer.owned_paths,
-                &all_peers,
-                Utc::now(),
-            );
             sr.room.updated_at = Some(Utc::now());
             save(state_file, &db);
             json_resp(
@@ -1431,23 +1429,43 @@ fn route(
             if body.is_empty() {
                 return err_resp(400, "message body is required");
             }
-            let report = check_files(&input.files, &[], &SafetyLimits::default());
-            if !report.ok {
-                return err_resp(422, &report.errors.join("; "));
+            if !input.files.is_empty() {
+                return err_resp(
+                    400,
+                    "tunl is a pure coordination layer and does not host files. Pass lightweight pointers in refs[] instead.",
+                );
+            }
+            if input.refs.len() > 16 {
+                return err_resp(422, "too many refs (max 16)");
             }
             let mut db = store.lock().unwrap();
             let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
                 return err_resp(404, "room not found");
             };
-            let Some((actor_name, actor_role, _)) = resolve_actor(sr, req) else {
+            let Some((actor_name, actor_role, peer_idx)) = resolve_actor(sr, req) else {
                 return err_resp(401, "valid X-Peer-Token or X-Host-Secret required");
             };
+            let mut released_paths = Vec::new();
+            if let Some(pi) = peer_idx {
+                if !input.release_paths.is_empty() {
+                    let rel_set: HashSet<String> =
+                        normalize_path_list(&input.release_paths).into_iter().collect();
+                    let cur = sr.peers[pi].peer.owned_paths.clone();
+                    released_paths = cur.iter().filter(|p| rel_set.contains(*p)).cloned().collect();
+                    sr.peers[pi].peer.owned_paths.retain(|p| !rel_set.contains(p));
+                }
+            }
             let kind = if valid_msg_kind(&input.kind) {
                 input.kind
             } else {
                 "chat".into()
             };
-            let peer_names: Vec<String> = sr.peers.iter().map(|p| p.peer.name.clone()).collect();
+            let peer_names: Vec<String> = sr
+                .peers
+                .iter()
+                .filter(|p| p.peer.approval_status == "approved")
+                .map(|p| p.peer.name.clone())
+                .collect();
             let to_peer = input
                 .to_peer
                 .map(|t| clean_peer_name(&t, ""))
@@ -1462,33 +1480,23 @@ fn route(
                 kind,
                 body,
                 input.task_id,
-                report.normalized_files,
+                input.refs,
             );
             sr.room.updated_at = Some(Utc::now());
             save(state_file, &db);
-            json_resp(201, &MessageResponse { message: msg })
-        }
-
-        (Method::Get, ["v1", "rooms", code, "messages", msg_id, "files"]) => {
-            let mut db = store.lock().unwrap();
-            let Some(sr) = db.rooms.get_mut(&code.to_ascii_uppercase()) else {
-                return err_resp(404, "room not found");
-            };
-            if resolve_actor(sr, req).is_none() {
-                return err_resp(401, "approved X-Peer-Token or X-Host-Secret required");
-            }
-            let Some(sm) = sr.messages.iter().find(|m| m.message.id == *msg_id) else {
-                return err_resp(404, "message not found");
-            };
             json_resp(
-                200,
-                &MessageFilesResponse {
-                    message_id: sm.message.id.clone(),
-                    from_peer: sm.message.from_peer.clone(),
-                    files: sm.files.clone(),
+                201,
+                &MessageResponse {
+                    message: msg,
+                    released_paths,
                 },
             )
         }
+
+        (Method::Get, ["v1", "rooms", _code, "messages", _msg_id, "files"]) => err_resp(
+            410,
+            "tunl is a pure coordination layer and does not host files. Use message.refs[] pointers.",
+        ),
 
         (Method::Post, ["v1", "rooms", code, "context"]) => {
             let Ok(b) = body_str(req) else {

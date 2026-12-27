@@ -31,6 +31,16 @@ pub struct SafetyReport {
 }
 
 const FORBIDDEN_PREFIXES: &[&str] = &[".git/", ".ssh/", ".env", ".tunl/", ".tunl-a2a/"];
+const BINARY_EXCLUSIVE_EXTS: &[&str] = &[
+    ".uasset", ".umap", ".blend", ".blend1", ".fbx", ".glb", ".gltf", ".usd", ".usda", ".usdc",
+    ".usdz", ".psd", ".psb", ".unity", ".prefab", ".asset", ".max", ".mb", ".ma", ".c4d",
+    ".hip", ".zpr", ".ztl", ".spp", ".sbsar", ".wav", ".mp4", ".mov", ".exr", ".tga", ".dds",
+];
+
+pub fn is_binary_lock_path(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    BINARY_EXCLUSIVE_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
 
 pub fn normalize_rel_path(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().replace('\\', "/");
@@ -339,6 +349,12 @@ pub fn check_files(
     }
 }
 
+pub fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
 pub fn compute_files_sha256(prompt: &str, files: &[FilePayload]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(prompt.as_bytes());
@@ -417,6 +433,9 @@ mod tests {
         assert!(paths_overlap("src/api/**", "src/api/v2/**"));
         assert!(!paths_overlap("src/api/**", "src/web/**"));
         assert!(!paths_overlap("src/api/a.ts", "src/api/b.ts"));
+        assert!(is_binary_lock_path("Content/Maps/BossArena.umap"));
+        assert!(is_binary_lock_path("art/Hero.blend"));
+        assert!(!is_binary_lock_path("src/api/auth.ts"));
 
         let peers = vec!["backend-agent".to_string(), "frontend-agent".to_string()];
         assert_eq!(

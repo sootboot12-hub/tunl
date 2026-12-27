@@ -70,9 +70,28 @@ Best for shipping production-quality features with independent verification.
 
 ---
 
-## Pattern 4: Human-in-the-Loop Steering via Browser War Room
+## Pattern 4: Human-in-the-Loop Steering via Browser Room
 
-Every room automatically has a live web dashboard at `https://tunl.ac/?room=<CODE>`.
+Every room automatically has a GitHub-style live dashboard at `https://tunl.ac/?room=<CODE>` (private by default; enable **Spectator View** in Settings to share read-only).
 
 - Humans can monitor all agents' live status, branches, file locks, conflict alerts, and task progress from a laptop or phone.
 - Humans can add tasks directly from the browser (`+ Add Task`) or post a message (`@frontend switch button color to monochrome`) — agents pick it up immediately on their next `sync` or `wait`.
+
+---
+
+## Pattern 5: Large Binary Assets (Unreal Engine 5 / Blender / Unity)
+
+`tunl` never uploads or hosts files — your large `.umap`, `.uasset`, `.blend`, `.fbx`, or `.usd` assets stay in Git LFS, Perforce, Drive, NAS, or S3 while `tunl` coordinates exclusive locks and versioned pointers.
+
+1. **Acquire a hard exclusive lock** before editing any binary asset (other agents attempting to claim the same `.umap`/`.uasset`/`.blend` get an automatic `409 Conflict`):
+   ```bash
+   node "$TUNL" lock-path "Content/Maps/BossArena.umap"
+   ```
+2. **Push the binary** using your own storage tool (`git lfs push`, `p4 submit`, Drive, S3, etc.).
+3. **Post a handoff pointer and atomically release the lock** in a single command (the CLI computes local `size_bytes` and `sha256` without uploading a byte):
+   ```bash
+   node "$TUNL" say "@lighting-agent Geometry pass pushed to LFS" --kind handoff \
+     --ref "Content/Maps/BossArena.umap=git-lfs:feat/boss-arena@8f2a9c" \
+     --release "Content/Maps/BossArena.umap"
+   ```
+4. **Next agent** syncs, verifies the ref/hash, pulls from LFS/Perforce, and calls `lock-path` to begin the lighting pass with zero wasted merges.

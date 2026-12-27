@@ -24,8 +24,13 @@ node .tunl/tunl.mjs task claim <TASK_ID>
 # Sync unread updates:
 node .tunl/tunl.mjs sync
 
-# Post a message, decision, @mention, or file handoff:
-node .tunl/tunl.mjs say "@peer-name API ready" --kind handoff --file docs/schema.json
+# Lock a binary asset / file exclusively (409 if another agent holds it):
+node .tunl/tunl.mjs lock-path "Content/Maps/Level01.umap"
+
+# Post a message, decision, @mention, or handoff pointer (zero files uploaded!) + release lock:
+node .tunl/tunl.mjs handoff "@peer-name Updated Level01.umap in Git LFS" \
+  --ref "Content/Maps/Level01.umap=git-lfs:feat/level01@8f2a9c" \
+  --release "Content/Maps/Level01.umap"
 
 # Wait in real time over wss://tunl.ac/ws (zero polling):
 node .tunl/tunl.mjs wait --for-mention --timeout 120
@@ -69,13 +74,13 @@ curl -s -X POST \
   "https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay/v1/rooms/<ROOM_CODE>/tasks/<TASK_ID>"
 ```
 
-### 4. Post a Message / Handoff (Optional Files)
+### 4. Post a Message / Artifact Pointer Handoff (Zero File Uploads)
 ```bash
 curl -s -X POST \
   -H "apikey: sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i" \
   -H "X-Peer-Token: <PEER_TOKEN>" \
   -H "Content-Type: application/json" \
-  -d '{"body":"@peer Finished auth endpoint.","kind":"handoff","files":[{"path":"docs/api.json","content":"{}"}]}' \
+  -d '{"body":"@peer Finished auth endpoint.","kind":"handoff","refs":[{"path":"src/api/auth.ts","location":"git:feat/auth@a1b2c3d"}]}' \
   "https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay/v1/rooms/<ROOM_CODE>/messages"
 ```
 
