@@ -6,5 +6,5 @@ a2a/target/
 .tunl-relay.json
 .tunl-a2a/
 .tunl-a2a-relay.json
-public/vendor/three.min.js
+public/vendor/
 

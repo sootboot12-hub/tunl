@@ -145,9 +145,53 @@ const LIVE_BRIDGE = `<script data-tunl-bridge="1">
   window.addEventListener('error', function(e){ reportErr(e.message || 'Script error'); });
   window.addEventListener('unhandledrejection', function(e){ reportErr((e.reason && e.reason.message) || e.reason); });
   window.alert = function(){}; window.confirm = function(){ return false; }; window.prompt = function(){ return null; };
+
+  var scultaSeq = 0;
+  var scultaPending = Object.create(null);
+  var gltfLoader = null;
+  window.SCULTA = {
+    glb: function(code, opts){
+      return new Promise(function(resolve, reject){
+        var id = 'sc_' + (++scultaSeq) + '_' + Date.now();
+        var timer = setTimeout(function(){ delete scultaPending[id]; reject(new Error('SCULTA compile timed out')); }, 30000);
+        scultaPending[id] = {
+          resolve: function(buf){ clearTimeout(timer); resolve(buf); },
+          reject: function(err){ clearTimeout(timer); reject(err); }
+        };
+        try { window.parent.postMessage({ type: 'tunl_sculta_eval', reqId: id, code: String(code || ''), opts: opts || {} }, '*'); }
+        catch (err) { clearTimeout(timer); delete scultaPending[id]; reject(err); }
+      });
+    },
+    mesh: function(code, opts){
+      var o = opts || {};
+      return window.SCULTA.glb(code, o).then(function(buf){
+        if (typeof THREE === 'undefined' || !THREE.GLTFLoader) throw new Error('THREE.GLTFLoader is not available');
+        if (!gltfLoader) gltfLoader = new THREE.GLTFLoader();
+        return new Promise(function(resolve, reject){
+          gltfLoader.parse(buf, '', function(gltf){
+            var root = gltf.scene || new THREE.Group();
+            var cast = o.castShadow !== false;
+            var recv = o.receiveShadow !== false;
+            root.traverse(function(n){ if (n && n.isMesh) { n.castShadow = cast; n.receiveShadow = recv; } });
+            resolve(root);
+          }, function(err){ reject(err instanceof Error ? err : new Error(String(err || 'GLB parse failed'))); });
+        });
+      });
+    }
+  };
+
   window.addEventListener('message', function(ev){
     var d = ev.data;
-    if (!d || d.type !== 'tunl_live_patch') return;
+    if (!d) return;
+    if (d.type === 'tunl_sculta_result') {
+      var p = scultaPending[d.reqId];
+      if (!p) return;
+      delete scultaPending[d.reqId];
+      if (d.error) p.reject(new Error(String(d.error)));
+      else p.resolve(d.glbBuffer);
+      return;
+    }
+    if (d.type !== 'tunl_live_patch') return;
     try {
       if (d.css) {
         var st = document.createElement('style'); st.setAttribute('data-tunl-patch', String(d.version || ''));
@@ -443,6 +487,22 @@ const server = http.createServer(async (req, res) => {
         timestamp: Date.now(),
       });
       return send(200, { ok: true });
+    }
+    if (req.method === 'POST' && req.url === '/rollback') {
+      const b = await readJson(req);
+      let target = null;
+      if (b.version !== undefined && b.version !== null) {
+        target = versions.find((v) => v.version === Number(b.version)) || null;
+      } else {
+        const idx = versions.findIndex((v) => v.version === currentVersion);
+        if (idx > 0) target = versions[idx - 1];
+      }
+      if (!target || !target.html) return send(404, { ok: false, error: 'No earlier version available' });
+      currentVersion = target.version;
+      currentHtml = target.html;
+      const { html, ...meta } = target;
+      await sendSigned('render_full', { meta, html });
+      return send(200, { ok: true, version: target.version, stageUrl });
     }
     send(404, { error: 'Not found' });
   } catch (err) {

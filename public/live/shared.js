@@ -109,9 +109,70 @@ const LIVE_BRIDGE_SCRIPT = `<script data-tunl-bridge="1">
   window.confirm = function(){ return false; };
   window.prompt = function(){ return null; };
 
+  var scultaSeq = 0;
+  var scultaPending = Object.create(null);
+  var gltfLoader = null;
+
+  window.SCULTA = {
+    glb: function(code, opts){
+      return new Promise(function(resolve, reject){
+        var id = 'sc_' + (++scultaSeq) + '_' + Date.now();
+        var timer = setTimeout(function(){
+          delete scultaPending[id];
+          reject(new Error('SCULTA compile timed out'));
+        }, 30000);
+        scultaPending[id] = {
+          resolve: function(buf){ clearTimeout(timer); resolve(buf); },
+          reject: function(err){ clearTimeout(timer); reject(err); }
+        };
+        try {
+          window.parent.postMessage({ type: 'tunl_sculta_eval', reqId: id, code: String(code || ''), opts: opts || {} }, '*');
+        } catch (err) {
+          clearTimeout(timer);
+          delete scultaPending[id];
+          reject(err);
+        }
+      });
+    },
+    mesh: function(code, opts){
+      var o = opts || {};
+      return window.SCULTA.glb(code, o).then(function(buf){
+        if (typeof THREE === 'undefined' || !THREE.GLTFLoader) {
+          throw new Error('THREE.GLTFLoader is not available');
+        }
+        if (!gltfLoader) gltfLoader = new THREE.GLTFLoader();
+        return new Promise(function(resolve, reject){
+          gltfLoader.parse(buf, '', function(gltf){
+            var root = gltf.scene || new THREE.Group();
+            var cast = o.castShadow !== false;
+            var recv = o.receiveShadow !== false;
+            root.traverse(function(node){
+              if (node && node.isMesh) {
+                node.castShadow = cast;
+                node.receiveShadow = recv;
+              }
+            });
+            resolve(root);
+          }, function(err){
+            reject(err instanceof Error ? err : new Error(String(err || 'GLB parse failed')));
+          });
+        });
+      });
+    }
+  };
+
   window.addEventListener('message', function(ev){
     var d = ev.data;
-    if (!d || d.type !== 'tunl_live_patch') return;
+    if (!d) return;
+    if (d.type === 'tunl_sculta_result') {
+      var p = scultaPending[d.reqId];
+      if (!p) return;
+      delete scultaPending[d.reqId];
+      if (d.error) p.reject(new Error(String(d.error)));
+      else p.resolve(d.glbBuffer);
+      return;
+    }
+    if (d.type !== 'tunl_live_patch') return;
     try {
       if (d.css) {
         var style = document.createElement('style');
@@ -605,6 +666,13 @@ export function buildStarterHtml(commandPrefix = '!prompt') {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
   document.body.appendChild(renderer.domElement);
+
+  if (THREE.RoomEnvironment && THREE.PMREMGenerator) {
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.72;
+    pmrem.dispose();
+  }
 
   const controls = new THREE.OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
