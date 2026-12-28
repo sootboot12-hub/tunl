@@ -144,7 +144,7 @@ async function bootStage(room, pkB64) {
   }
 
   // Paint starter canvas immediately so stream never starts blank
-  renderFullHtmlSeamless(buildStarterHtml('!prompt'), 0);
+  renderFullHtmlSeamless(buildStarterHtml('@ai'), 0);
 
   function renderMeta(meta) {
     if (!meta) return;

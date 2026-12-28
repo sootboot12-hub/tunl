@@ -146,7 +146,7 @@ export async function kickCoordPeer({ coordCode, hostSecret, target } = {}) {
   );
 }
 
-// Parse optional leading `@AgentName` or `@all` routing from a !prompt string
+// Parse optional leading `@AgentName` or `@all` routing from an @ai prompt string
 export function parsePromptTarget(promptText, knownNames = []) {
   const raw = String(promptText || '').trim();
   const m = raw.match(/^@([a-zA-Z0-9._-]{2,32})\s+([\s\S]+)$/);

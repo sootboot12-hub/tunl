@@ -78,7 +78,10 @@ const state = {
   replyInChat: saved.replyInChat !== false,
   renderStrategy: ['auto', 'iterative', 'fresh'].includes(saved.renderStrategy) ? saved.renderStrategy : 'auto',
   allowedRole: ['everyone', 'subscriber', 'vip', 'mod'].includes(saved.allowedRole) ? saved.allowedRole : 'everyone',
-  commandPrefix: String(saved.commandPrefix || '!prompt').trim() || '!prompt',
+  commandPrefix: (() => {
+    const p = String(saved.commandPrefix || '').trim();
+    return (!p || p === '!prompt') ? '@ai' : p;
+  })(),
   cooldownSeconds: Number.isFinite(Number(saved.cooldownSeconds)) ? Number(saved.cooldownSeconds) : 15,
   turboMode: saved.turboMode !== false,
   approvalMode: Boolean(saved.approvalMode),
@@ -476,10 +479,14 @@ function handleTwitchPrivMsg(parsed) {
     return;
   }
 
-  // Check prompt prefix
+  // Check prompt prefix (accepts @ai and @ ai)
   let promptBody = null;
   if (state.commandPrefix === '*') {
     if (!message.startsWith('!')) promptBody = message;
+  } else if (state.commandPrefix.startsWith('@')) {
+    const tag = state.commandPrefix.slice(1).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const m = tag ? message.match(new RegExp(`^@\\s*${tag}(?:\\s+|[:,]\\s*)(.+)$`, 'i')) : null;
+    if (m) promptBody = m[1].trim();
   } else if (message.toLowerCase().startsWith(state.commandPrefix.toLowerCase() + ' ')) {
     promptBody = message.slice(state.commandPrefix.length).trim();
   }
@@ -1246,7 +1253,7 @@ function wireEvents() {
   $('btn-save-rules').addEventListener('click', () => {
     state.renderStrategy = $('render-strategy').value;
     state.allowedRole = $('allowed-role').value;
-    state.commandPrefix = $('cmd-prefix').value.trim() || '!prompt';
+    state.commandPrefix = $('cmd-prefix').value.trim() || '@ai';
     state.cooldownSeconds = Math.max(0, Math.min(600, Number($('cooldown').value) || 0));
     state.turboMode = $('turbo-mode').checked;
     state.approvalMode = $('approval-mode').checked;

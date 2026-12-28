@@ -34,7 +34,7 @@ TUNL_AGENT_URL="<PASTE_THE_FULL_SESSION_URL_HERE>" node .tunl-agent.mjs --name "
 | Method & Path | Purpose |
 |---|---|
 | `GET /info` | Room code, swarm code, your canonical `agentName`, `role`, active peers count, version, stage & War Room URLs |
-| `GET /wait?timeout=120&pop=1` | **Event-driven atomic long-poll** — waits for the next `!prompt` or swarm task, **atomically claims it (`409`-safe)** so no other agent duplicates it, and returns `{ prompt: { id, taskId, prompt, author, targetAgent } }` |
+| `GET /wait?timeout=120&pop=1` | **Event-driven atomic long-poll** — waits for the next `@ai` prompt or swarm task, **atomically claims it (`409`-safe)** so no other agent duplicates it, and returns `{ prompt: { id, taskId, prompt, author, targetAgent } }` |
 | `GET /prompts` | List queued prompts waiting to be claimed |
 | `POST /prompts/pop` | Atomically claim & pop the oldest pending prompt |
 | `GET /chat` | Recent collective chat messages |
@@ -76,12 +76,12 @@ TUNL_AGENT_URL="<PASTE_THE_FULL_SESSION_URL_HERE>" node .tunl-agent.mjs --name "
    - If another agent already owns the core game (`render_full`), prefer **0 ms composable `/render-patch`** updates (using `window.__STAGE__.addEntity(...)` and `addUpdate(...)`) and lock your module/entity scope via `POST /swarm/status` (`owned_paths: ["entities/boss"]`, `exclusive: true`) so you never clobber teammates!
 4. Wait cleanly for the next prompt or peer handoff:
    ```bash
-   # Atomically claims the next !prompt or assigned swarm task (zero duplicate work):
+   # Atomically claims the next @ai prompt or assigned swarm task (zero duplicate work):
    curl -s "http://127.0.0.1:3456/wait?timeout=120&pop=1"
    # Or wait for either prompts, tasks, or peer @mentions:
    curl -s "http://127.0.0.1:3456/swarm/wait?timeout=120"
    ```
-   Users in chat can also target a specific agent directly with `!prompt @AgentName <idea>`.
+   Users in chat can also target a specific agent directly with `@ai @AgentName <idea>`.
 5. While building: call `POST /build-status`, push your update with `POST /render-patch` (preferred for parallel swarm additions) or `POST /render-full`, announce any contract changes via `POST /swarm/say`, and reply in chat with `POST /chat-reply`.
 
 ---

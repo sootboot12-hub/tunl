@@ -46,6 +46,25 @@ const RECENT_SESSIONS_KEY = 'tunl_recent_sessions_v1';
 const VIEWER_NAME_KEY = 'tunl_live_viewer_name';
 const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
 const ROLE_ORDER = { everyone: 0, subscriber: 1, vip: 2, mod: 3 };
+const DEFAULT_CMD_PREFIX = '@ai';
+
+function extractPromptBody(text, prefix = DEFAULT_CMD_PREFIX) {
+  const raw = String(text || '').trim();
+  const pfx = String(prefix || DEFAULT_CMD_PREFIX).trim() || DEFAULT_CMD_PREFIX;
+  if (!raw) return null;
+  if (pfx === '*') return raw.startsWith('!') ? null : raw;
+  if (pfx.startsWith('@')) {
+    const tag = pfx.slice(1).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (tag) {
+      const m = raw.match(new RegExp(`^@\\s*${tag}(?:\\s+|[:,]\\s*)(.+)$`, 'i'));
+      return m ? m[1].trim() : null;
+    }
+  }
+  if (raw.toLowerCase().startsWith(pfx.toLowerCase() + ' ')) {
+    return raw.slice(pfx.length).trim() || null;
+  }
+  return null;
+}
 
 const SYSTEM_INSTRUCTION = `You are the live 3D & web game builder on tunl.ac (Twitch for live interactive 3D games).
 Viewers type prompts in collective chat (and Twitch chat), and your output renders INSTANTLY on screen.
@@ -431,14 +450,6 @@ function wireCommonUi() {
     if (!hidden) $('chat-name')?.focus();
   });
 
-  // Compact Quick Prompts toggle
-  const quickRow = $('quick-row');
-  const quickBtn = $('btn-toggle-quick');
-  quickBtn?.addEventListener('click', () => {
-    const hidden = quickRow.classList.toggle('hidden');
-    quickBtn.classList.toggle('active', !hidden);
-  });
-
   // Saved display name
   const defaultName = isViewerMode
     ? (localStorage.getItem(VIEWER_NAME_KEY) || `player${Math.floor(100 + Math.random() * 899)}`)
@@ -451,17 +462,6 @@ function wireCommonUi() {
     if (nameBtn) nameBtn.title = `Name: ${clean}`;
     localStorage.setItem(VIEWER_NAME_KEY, clean);
     mpBridge?.setProfile({ name: clean });
-  });
-
-  // Quick chips populate & submit right into collective chat
-  document.addEventListener('click', (ev) => {
-    const quick = ev.target.getAttribute?.('data-quick');
-    if (quick) {
-      $('chat-input').value = quick;
-      $('chat-form').requestSubmit();
-      quickRow?.classList.add('hidden');
-      quickBtn?.classList.remove('active');
-    }
   });
 
   // Mobile keyboard-aware HUD positioning (iOS Safari + Android Chrome)
@@ -571,16 +571,15 @@ async function bootViewerMode() {
   initMpBridge(paramRoom);
 
   if (isPlayOnlyMode) {
-    // Full-screen playable 3D game immediately — chat optional & read-only (no !prompt edits)
+    // Full-screen playable 3D game immediately — chat optional & read-only (no @ai edits)
     $('chat-sidebar').classList.add('hidden');
     $('btn-float-chat').classList.remove('hidden');
     if ($('float-chat-label')) $('float-chat-label').textContent = 'Chat';
-    $('quick-row').classList.add('hidden');
-    $('btn-toggle-quick')?.classList.add('hidden');
     $('chat-input').placeholder = 'Send a chat message...';
     $('tab-queue').classList.add('hidden');
   }
 
+  let viewerCommandPrefix = DEFAULT_CMD_PREFIX;
   let hostPub = null;
   if (paramPk) {
     try {
@@ -595,7 +594,7 @@ async function bootViewerMode() {
   showToast('Connecting to live game...');
   const starterFallbackTimer = setTimeout(() => {
     if (!hasSynced && loadedVersion < 0) {
-      renderFullSeamless(buildStarterHtml('!prompt'), 0);
+      renderFullSeamless(buildStarterHtml(DEFAULT_CMD_PREFIX), 0);
     }
   }, 3000);
 
@@ -608,7 +607,7 @@ async function bootViewerMode() {
     const qList = $('queue-list');
     qList.innerHTML = '';
     if (q.length === 0) {
-      qList.innerHTML = '<div class="empty-note">Queue is empty. Type !prompt in Collective Chat!</div>';
+      qList.innerHTML = `<div class="empty-note">Queue is empty. Type ${viewerCommandPrefix} in Collective Chat!</div>`;
       return;
     }
     q.forEach((item, idx) => {
@@ -650,7 +649,8 @@ async function bootViewerMode() {
       clearInterval(syncRetry);
       clearTimeout(starterFallbackTimer);
       if (!isPlayOnlyMode && payload.info?.commandPrefix) {
-        const pfx = payload.info.commandPrefix;
+        viewerCommandPrefix = payload.info.commandPrefix;
+        const pfx = viewerCommandPrefix;
         $('chat-input').placeholder = pfx === '*' ? 'Type any idea to build live...' : `Chat or ${pfx} <idea>...`;
       }
       renderViewerQueue(payload);
@@ -745,7 +745,7 @@ async function bootViewerMode() {
       color: '#38bdf8',
       message: text,
       source: 'tunl',
-      kind: text.startsWith('!') ? 'prompt' : 'chat',
+      kind: !isPlayOnlyMode && extractPromptBody(text, viewerCommandPrefix) !== null ? 'prompt' : 'chat',
     });
     transport.send({
       type: 'viewer_chat',
@@ -793,7 +793,10 @@ async function bootHostMode() {
     replyInChat: saved.replyInChat !== false,
     renderStrategy: ['auto', 'iterative', 'fresh'].includes(saved.renderStrategy) ? saved.renderStrategy : 'auto',
     allowedRole: ['everyone', 'subscriber', 'vip', 'mod'].includes(saved.allowedRole) ? saved.allowedRole : 'everyone',
-    commandPrefix: String(saved.commandPrefix || '!prompt').trim() || '!prompt',
+    commandPrefix: (() => {
+      const p = String(saved.commandPrefix || '').trim();
+      return (!p || p === '!prompt') ? DEFAULT_CMD_PREFIX : p;
+    })(),
     cooldownSeconds: Number.isFinite(Number(saved.cooldownSeconds)) ? Number(saved.cooldownSeconds) : 12,
     turboMode: saved.turboMode !== false,
     approvalMode: Boolean(saved.approvalMode),
@@ -1304,7 +1307,7 @@ async function bootHostMode() {
       ab.classList.add('hidden');
     }
 
-    // Swarm Agents chip bar (click any agent to target via !prompt @AgentName)
+    // Swarm Agents chip bar (click any agent to target via @ai @AgentName)
     const onlineAgents = getOnlineSwarmAgents();
     const saWrap = $('swarm-agents-wrap');
     const saRow = $('swarm-agents-row');
@@ -1905,14 +1908,7 @@ async function bootHostMode() {
       return;
     }
 
-    let promptBody = null;
-    if (!msg.playOnly) {
-      if (state.commandPrefix === '*') {
-        if (!text.startsWith('!')) promptBody = text;
-      } else if (text.toLowerCase().startsWith(state.commandPrefix.toLowerCase() + ' ')) {
-        promptBody = text.slice(state.commandPrefix.length).trim();
-      }
-    }
+    const promptBody = msg.playOnly ? null : extractPromptBody(text, state.commandPrefix);
 
     if (promptBody !== null) {
       if (msg.source === 'twitch') {
@@ -2559,7 +2555,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     if (typedOauth) { state.botOauth = typedOauth; $('bot-oauth').value = ''; }
     state.replyInChat = $('reply-chat').checked;
 
-    state.commandPrefix = $('cmd-prefix').value.trim() || '!prompt';
+    state.commandPrefix = $('cmd-prefix').value.trim() || DEFAULT_CMD_PREFIX;
     state.cooldownSeconds = Math.max(0, Math.min(600, Number($('cooldown').value) || 0));
     state.allowedRole = $('allowed-role').value;
     state.renderStrategy = $('render-strategy').value;

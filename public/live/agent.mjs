@@ -895,7 +895,7 @@ async function handleIncoming(msg) {
       if (cur) {
         const { html: _curHtml, ...curMeta } = cur;
         await sendSigned('state_sync', {
-          info: { roomCode, commandPrefix: '!prompt', localAgentOnline: true, coordCode: coordCode || '' },
+          info: { roomCode, commandPrefix: '@ai', localAgentOnline: true, coordCode: coordCode || '' },
           paused: false,
           currentVersion,
           currentMeta: curMeta,

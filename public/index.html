@@ -98,13 +98,6 @@
         <div id="panel-chat" class="dock-panel dock-chat">
           <div id="chat-feed" class="chat-feed"></div>
 
-          <!-- Collapsible Quick Starter Chips (toggled by Zap icon) -->
-          <div id="quick-row" class="quick-row hidden">
-            <button class="chip" type="button" data-quick="!prompt add a giant 3d mecha robot">+ 3D Robot</button>
-            <button class="chip" type="button" data-quick="!prompt build a 3d space shooter game">+ 3D Shooter</button>
-            <button class="chip" type="button" data-quick="!prompt make the sky sunset red and 2x faster">+ Sunset 2x</button>
-          </div>
-
           <!-- Inline Name Edit Popover (toggled by User icon) -->
           <div id="name-popover" class="name-popover hidden">
             <label for="chat-name">Name</label>
@@ -117,10 +110,7 @@
             <button id="btn-edit-name" class="icon-btn sm" type="button" title="Change display name" aria-label="Display name">
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
             </button>
-            <button id="btn-toggle-quick" class="icon-btn sm" type="button" title="Quick demo prompts" aria-label="Quick prompts">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            </button>
-            <input id="chat-input" type="text" maxlength="500" placeholder="Chat, !prompt, or paste API key..." />
+            <input id="chat-input" type="text" maxlength="500" placeholder="Chat, @ai &lt;idea&gt;, or paste API key..." />
             <button id="btn-chat-send" class="send-btn" type="submit" title="Send" aria-label="Send">
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
             </button>
@@ -330,7 +320,7 @@
         <div class="two-col">
           <div class="field">
             <label for="cmd-prefix">Prompt command</label>
-            <input id="cmd-prefix" type="text" value="!prompt" title="Use * for every chat message" />
+            <input id="cmd-prefix" type="text" value="@ai" title="Use * for every chat message" />
           </div>
           <div class="field">
             <label for="cooldown">Cooldown (sec)</label>
@@ -491,7 +481,7 @@
           <strong>1. Playable only</strong>
           <span class="meta-pill ok-pill">Public safe</span>
         </div>
-        <p class="help">Full-screen 3D game. Players can play &amp; chat without editing code or running <code>!prompt</code>.</p>
+        <p class="help">Full-screen 3D game. Players can play &amp; chat without editing or running <code>@ai</code>.</p>
         <div class="row wrap">
           <button id="btn-share-playable" class="btn primary sm" type="button">Copy playable</button>
           <button id="btn-share-obs" class="btn secondary sm" type="button">Copy OBS</button>
@@ -507,7 +497,7 @@
           <div class="share-sub-row">
             <div>
               <b>Collective chat</b>
-              <span>Anyone can send <code>!prompt</code></span>
+              <span>Anyone can send <code>@ai</code></span>
             </div>
             <button id="btn-share-collective" class="btn secondary sm" type="button">Copy</button>
           </div>

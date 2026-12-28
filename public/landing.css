@@ -206,7 +206,7 @@ code {
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 .icon-btn:hover { background: var(--surface-hover); color: var(--text); }
-.icon-btn:active, .dock-tab:active, .btn:active, .send-btn:active, .chip:active, .agent-chip:active {
+.icon-btn:active, .dock-tab:active, .btn:active, .send-btn:active, .agent-chip:active {
   transform: scale(0.94);
 }
 .icon-btn.active {
@@ -302,31 +302,6 @@ code {
 
 .chat-user { font-weight: 700; margin-right: 5px; }
 .chat-note { display: block; font-size: 10px; color: var(--muted); margin-top: 2px; }
-
-/* Quick Starter Chips */
-.quick-row {
-  pointer-events: auto;
-  display: flex;
-  gap: 5px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.quick-row::-webkit-scrollbar { display: none; }
-
-.chip {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: var(--glass);
-  backdrop-filter: blur(10px);
-  color: var(--text);
-  padding: 4px 9px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.chip:hover { border-color: var(--twitch); background: rgba(145, 71, 255, 0.24); }
 
 /* Name Edit Popover */
 .name-popover {
@@ -1183,11 +1158,6 @@ body.obs-mode .hud-layer { display: none !important; }
   .name-popover input {
     height: 34px;
     font-size: 16px;
-  }
-
-  .chip {
-    padding: 7px 12px;
-    font-size: 12px;
   }
 
   /* Full-width native bottom category & undo/redo bar */
