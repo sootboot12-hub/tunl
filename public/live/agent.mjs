@@ -444,9 +444,155 @@ const LIVE_BRIDGE = `<script data-tunl-bridge="1">
     }
   };
 
+  var mpActivated = false;
+  var mpConnectCbs = [];
+  var mpPlayersCbs = [];
+  var mpSharedCbs = [];
+  var mpEventCbs = Object.create(null);
+  var mpFiredConnect = false;
+  var mpState = {
+    id: 'p_local',
+    name: 'Player',
+    color: '#22d3ee',
+    room: '',
+    connected: false,
+    isHost: true,
+    hostId: 'p_local',
+    players: [],
+    shared: {}
+  };
+
+  function mpEnsureActive(){
+    if (mpActivated) return;
+    mpActivated = true;
+    try { window.parent.postMessage({ type: 'tunl_mp_activate' }, '*'); } catch (_) {}
+  }
+
+  function mpFireConnect(){
+    if (!mpState.connected || mpFiredConnect) return;
+    mpFiredConnect = true;
+    var snap = { id: mpState.id, name: mpState.name, color: mpState.color, room: mpState.room, isHost: mpState.isHost, hostId: mpState.hostId, players: mpState.players, shared: mpState.shared };
+    for (var i = 0; i < mpConnectCbs.length; i++) { try { mpConnectCbs[i](snap); } catch (e) { reportErr(e && e.message || e); } }
+  }
+
+  window.MP = {
+    get id(){ return mpState.id; },
+    get name(){ return mpState.name; },
+    get color(){ return mpState.color; },
+    get room(){ return mpState.room; },
+    get connected(){ return mpState.connected; },
+    get isHost(){ return mpState.isHost; },
+    get hostId(){ return mpState.hostId; },
+    get players(){ return mpState.players; },
+    get remotePlayers(){ return mpState.players.filter(function(p){ return !p.isSelf; }); },
+    get shared(){ return mpState.shared; },
+    connect: function(){ mpEnsureActive(); return window.MP; },
+    setState: function(state, opts){
+      mpEnsureActive();
+      if (!state || typeof state !== 'object') return;
+      try { window.parent.postMessage({ type: 'tunl_mp_set_state', state: state, replace: Boolean(opts && opts.replace) }, '*'); } catch (_) {}
+    },
+    setShared: function(shared, opts){
+      mpEnsureActive();
+      if (!shared || typeof shared !== 'object') return;
+      try { window.parent.postMessage({ type: 'tunl_mp_set_shared', shared: shared, replace: Boolean(opts && opts.replace) }, '*'); } catch (_) {}
+    },
+    emit: function(eventName, data){
+      mpEnsureActive();
+      if (!eventName) return;
+      try { window.parent.postMessage({ type: 'tunl_mp_emit', event: String(eventName), data: data }, '*'); } catch (_) {}
+    },
+    onConnect: function(fn){
+      mpEnsureActive();
+      if (typeof fn !== 'function') return function(){};
+      mpConnectCbs.push(fn);
+      if (mpState.connected) {
+        try { fn({ id: mpState.id, name: mpState.name, color: mpState.color, room: mpState.room, isHost: mpState.isHost, hostId: mpState.hostId, players: mpState.players, shared: mpState.shared }); } catch (e) { reportErr(e && e.message || e); }
+      }
+      return function(){ var idx = mpConnectCbs.indexOf(fn); if (idx !== -1) mpConnectCbs.splice(idx, 1); };
+    },
+    onPlayers: function(fn){
+      mpEnsureActive();
+      if (typeof fn !== 'function') return function(){};
+      mpPlayersCbs.push(fn);
+      if (mpState.players.length) {
+        try { fn(mpState.players, { joined: null, left: null }); } catch (e) { reportErr(e && e.message || e); }
+      }
+      return function(){ var idx = mpPlayersCbs.indexOf(fn); if (idx !== -1) mpPlayersCbs.splice(idx, 1); };
+    },
+    onShared: function(fn){
+      mpEnsureActive();
+      if (typeof fn !== 'function') return function(){};
+      mpSharedCbs.push(fn);
+      if (mpState.shared && Object.keys(mpState.shared).length) {
+        try { fn(mpState.shared); } catch (e) { reportErr(e && e.message || e); }
+      }
+      return function(){ var idx = mpSharedCbs.indexOf(fn); if (idx !== -1) mpSharedCbs.splice(idx, 1); };
+    },
+    onEvent: function(eventName, fn){
+      mpEnsureActive();
+      if (!eventName || typeof fn !== 'function') return function(){};
+      var key = String(eventName);
+      if (!mpEventCbs[key]) mpEventCbs[key] = [];
+      mpEventCbs[key].push(fn);
+      return function(){ var arr = mpEventCbs[key]; if (!arr) return; var idx = arr.indexOf(fn); if (idx !== -1) arr.splice(idx, 1); };
+    },
+    lerp: function(cur, target, dt, speed){
+      var k = 1 - Math.exp(-(speed || 12) * Math.min(dt || 0.016, 0.1));
+      return cur + (target - cur) * k;
+    },
+    lerpAngle: function(cur, target, dt, speed){
+      var diff = ((target - cur + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+      var k = 1 - Math.exp(-(speed || 12) * Math.min(dt || 0.016, 0.1));
+      return cur + diff * k;
+    }
+  };
+  try { window.parent.postMessage({ type: 'tunl_mp_ready' }, '*'); } catch (_) {}
+
   window.addEventListener('message', function(ev){
     var d = ev.data;
     if (!d) return;
+    if (d.type === 'tunl_mp_init') {
+      if (d.self) {
+        mpState.id = d.self.id || mpState.id;
+        mpState.name = d.self.name || mpState.name;
+        mpState.color = d.self.color || mpState.color;
+      }
+      if (d.room !== undefined) mpState.room = d.room;
+      mpState.connected = Boolean(d.connected);
+      mpState.hostId = d.hostId || mpState.id;
+      mpState.isHost = Boolean(d.isHost);
+      if (Array.isArray(d.players)) mpState.players = d.players;
+      if (d.shared && typeof d.shared === 'object') mpState.shared = d.shared;
+      mpFireConnect();
+      for (var i = 0; i < mpPlayersCbs.length; i++) { try { mpPlayersCbs[i](mpState.players, { joined: null, left: null }); } catch (e) { reportErr(e && e.message || e); } }
+      if (Object.keys(mpState.shared).length) {
+        for (var j = 0; j < mpSharedCbs.length; j++) { try { mpSharedCbs[j](mpState.shared); } catch (e) { reportErr(e && e.message || e); } }
+      }
+      return;
+    }
+    if (d.type === 'tunl_mp_players') {
+      if (d.connected !== undefined) mpState.connected = Boolean(d.connected);
+      if (d.hostId !== undefined) mpState.hostId = d.hostId;
+      if (d.isHost !== undefined) mpState.isHost = Boolean(d.isHost);
+      if (Array.isArray(d.players)) mpState.players = d.players;
+      mpFireConnect();
+      var meta = { joined: d.joined || null, left: d.left || null };
+      for (var k = 0; k < mpPlayersCbs.length; k++) { try { mpPlayersCbs[k](mpState.players, meta); } catch (e) { reportErr(e && e.message || e); } }
+      return;
+    }
+    if (d.type === 'tunl_mp_shared') {
+      if (d.shared && typeof d.shared === 'object') mpState.shared = d.shared;
+      for (var s = 0; s < mpSharedCbs.length; s++) { try { mpSharedCbs[s](mpState.shared); } catch (e) { reportErr(e && e.message || e); } }
+      return;
+    }
+    if (d.type === 'tunl_mp_event') {
+      var evList = mpEventCbs[d.event] || [];
+      for (var m = 0; m < evList.length; m++) { try { evList[m](d.data, d.from); } catch (e) { reportErr(e && e.message || e); } }
+      var starList = mpEventCbs['*'] || [];
+      for (var n = 0; n < starList.length; n++) { try { starList[n](d.event, d.data, d.from); } catch (e) { reportErr(e && e.message || e); } }
+      return;
+    }
     if (d.type === 'tunl_sculta_result') {
       var p = scultaPending[d.reqId];
       if (!p) return;

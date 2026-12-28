@@ -143,6 +143,40 @@ window.__STAGE__ = {
 };
 ```
 
+### Built-In Real-Time Multiplayer (`window.MP`)
+Every 3D game on `tunl.ac` automatically has **`window.MP`** pre-injected and bridged safely through the parent page (keeps iframe `connect-src 'none'`). Everyone opening the host page or the shared **Playable link** (`?mode=play`) joins the **same live multiplayer world automatically** — zero room codes or WebSocket setup!
+- **Identity & State:** `MP.id`, `MP.name`, `MP.color`, `MP.isHost` *(auto-elected, auto-migrates if host leaves)*, `MP.players`, `MP.remotePlayers`, `MP.shared`.
+- **Methods:**
+  - `MP.setState({ x, y, z, ry, anim })` — sync my player (auto-throttled to 20 Hz, safe to call inside `animate()`).
+  - `if (MP.isHost) MP.setShared({ bossHp, scores, round })` — host-authoritative world state (auto-synced to late joiners).
+  - `MP.emit('shoot', { pos, dir })` / `MP.onEvent('shoot', (data, from) => {})` — instant events (shots, hits, pickups, emotes).
+  - `MP.onPlayers((players, { joined, left }) => {})` / `MP.onShared((world) => {})` — reactive listeners.
+  - `MP.lerp(cur, target, dt, 12)` / `MP.lerpAngle(cur, target, dt, 12)` — smooth remote avatar interpolation.
+
+```js
+// Example: 10-line multiplayer sync inside any Three.js game
+const remotes = new Map();
+MP.onPlayers((players) => {
+  const alive = new Set(players.map((p) => p.id));
+  for (const [id, mesh] of remotes) if (!alive.has(id)) { scene.remove(mesh); remotes.delete(id); }
+  for (const p of MP.remotePlayers) {
+    if (!remotes.has(p.id)) { const m = createAvatarMesh(p.color, p.name); scene.add(m); remotes.set(p.id, m); }
+  }
+});
+MP.onEvent('shoot', (d, from) => spawnProjectile(d.pos, d.dir, from.color));
+// Inside animate(dt):
+MP.setState({ x: player.position.x, y: player.position.y, z: player.position.z, ry: player.rotation.y });
+for (const p of MP.remotePlayers) {
+  const m = remotes.get(p.id);
+  if (m && p.state.x !== undefined) {
+    m.position.x = MP.lerp(m.position.x, p.state.x, dt, 14);
+    m.position.y = MP.lerp(m.position.y, p.state.y, dt, 14);
+    m.position.z = MP.lerp(m.position.z, p.state.z, dt, 14);
+    m.rotation.y = MP.lerpAngle(m.rotation.y, p.state.ry || 0, dt, 14);
+  }
+}
+```
+
 ### Strict Sandbox CSP Rules
 - `connect-src 'none'` is enforced inside the game iframe — do **NOT** use external CDN `<script>` tags, Google Fonts, external image URLs, `fetch()`, `WebSocket`, or `alert()`/`prompt()`.
 - Use global `THREE`, `window.SCULTA.mesh(...)`, procedural `THREE.CanvasTexture`, inline CSS/JS, and Web Audio API.

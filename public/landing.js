@@ -37,6 +37,7 @@ import {
   parsePromptTarget,
   CoordWakeupClient,
 } from './live/coord.js';
+import { TunlMpBridge } from './live/mp-bridge.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -58,6 +59,13 @@ PRE-LOADED AAA 3D ENGINE (ALREADY AVAILABLE GLOBALLY — NO <script src> OR IMPO
   - \`AAA.addGodRays(scene, opts)\`, \`AAA.makeFlameMaterial()\`, \`AAA.makeSoftSpriteTexture(innerRgba, outerRgba)\`.
 - \`window.SCULTA\` (Rust/WASM parametric CAD & 3D modeling engine) is pre-wired for watertight beveled, boolean-carved, multi-material PBR hero models:
   \`const group = await window.SCULTA.mesh(pipeCode)\` -> returns a shadow-casting \`THREE.Group\` (auto-converted to Three.js Y-up, +Z front, with named child meshes via \`group.getObjectByName('part')\`).
+- \`window.MP\` (Built-in real-time Multiplayer SDK — zero WebSocket setup needed, works inside CSP sandbox! Use whenever the user asks for multiplayer, co-op, PvP, arena, racing with friends, or shared world):
+  - Identity: \`MP.id\`, \`MP.name\`, \`MP.color\`, \`MP.isHost\` (auto-elected & auto-migrates), \`MP.players\`, \`MP.remotePlayers\`, \`MP.shared\`.
+  - Sync my player (auto-throttled 20 Hz, safe in animate loop): \`MP.setState({ x, y, z, ry, anim })\`.
+  - Host syncs world state (boss HP, pickups, scores): \`if (MP.isHost) MP.setShared({ scores, bossHp })\`.
+  - Instant events (shots, hits, pickups, emotes): \`MP.emit('shoot', { pos, dir })\` and \`MP.onEvent('shoot', (data, from) => ...)\`.
+  - Listeners: \`MP.onPlayers((players, { joined, left }) => ...)\`, \`MP.onShared((world) => ...)\`.
+  - Smooth remote avatars: \`MP.lerp(cur, target, dt, 12)\` and \`MP.lerpAngle(cur, target, dt, 12)\`.
   Sculta-Pipe syntax (Z-up, -Y is front, default meters):
   - Assign every visible part to a name (\`torso = ...\`, \`head = ...\`, \`visor = ...\`); prefix temp helpers with \`_\` (\`_cut = ...\`); NEVER end a multi-line script with a bare unnamed expression.
   - Prims: \`box(sx,sy,sz)\`, \`cyl(r,h,segs=32,axis="z"|"x"|"y")\`, \`cone(r0,r1,h)\`, \`sphere(r)\`, \`torus(R,r)\`, \`pipe(ro,ri,h)\`, \`revolve([(r,z),...])\`, \`extrude2d([(x,y),...],d0,d1,plane="xy"|"xz"|"yz")\`, \`loft([(z,[(x,y),...]),...])\`, \`gear(z,m=,h=,bore=)\`, \`tube([(x,y,z),...],r=)\`, \`text3d("T",height=,depth=)\`.
@@ -223,7 +231,32 @@ let swapTok = 0;
 let toastTimer = null;
 let buildTimerInt = null;
 let buildStartTs = 0;
+let mpBridge = null;
 const renderedChatIds = new Set();
+
+function initMpBridge(roomCode) {
+  const clean = cleanRoomCode(roomCode);
+  if (!clean) return;
+  if (mpBridge) {
+    mpBridge.switchRoom(clean);
+    return;
+  }
+  mpBridge = new TunlMpBridge({
+    roomCode: clean,
+    name: $('chat-name')?.value?.trim() || 'Player',
+    onDispatch(msg) {
+      for (const f of frames) {
+        try { f?.contentWindow?.postMessage(msg, '*'); } catch {}
+      }
+    },
+    onPeerNotice(kind, peer, count) {
+      if (kind === 'join') showToast(`${peer.name} joined the match (${count} players)`);
+      else if (kind === 'leave') showToast(`${peer.name} left (${count} online)`);
+    },
+  });
+}
+
+window.addEventListener('beforeunload', () => mpBridge?.disconnect());
 
 function showToast(text, isError = false) {
   const el = $('toast');
@@ -432,6 +465,7 @@ function wireCommonUi() {
     $('chat-name').value = clean;
     if (nameBtn) nameBtn.title = `Name: ${clean}`;
     localStorage.setItem(VIEWER_NAME_KEY, clean);
+    mpBridge?.setProfile({ name: clean });
   });
 
   // Quick chips populate & submit right into collective chat
@@ -548,6 +582,7 @@ async function bootViewerMode() {
   $('btn-reset')?.classList.add('hidden');
   $('role-hint').textContent = isPlayOnlyMode ? 'Play only' : 'Viewer';
   if ($('topbar')) $('topbar').title = paramRoom;
+  initMpBridge(paramRoom);
 
   if (isPlayOnlyMode) {
     // Full-screen playable 3D game immediately — chat optional & read-only (no !prompt edits)
@@ -2288,6 +2323,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     hydrateDrawer();
     renderRecentSessionsList();
     connectRelay();
+    mpBridge?.switchRoom(state.roomCode);
     if (!$('ai-modal')?.classList.contains('hidden')) await ensureCoordRoom();
     showToast(`New session ${state.roomCode} ready — copy the new URL for your AI swarm`);
   }
@@ -2315,6 +2351,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       hydrateDrawer();
       renderRecentSessionsList();
       connectRelay();
+      mpBridge?.switchRoom(state.roomCode);
       if (state.coordCode && state.coordHostSecret) {
         connectCoordWakeup();
         refreshCoordState();
@@ -2440,6 +2477,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     persist();
     hydrateDrawer();
     connectRelay();
+    mpBridge?.switchRoom(next);
     showToast(`Switched to room ${next}`);
   });
 
@@ -2707,6 +2745,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   // Boot live Host room immediately (zero DB calls until Connect AI is used, unless resuming a swarm tab)
+  initMpBridge(state.roomCode);
   hydrateDrawer();
   resetToStarter(false);
   connectRelay();
@@ -2783,16 +2822,20 @@ function compileScultaGlb(code, opts = {}) {
   return job;
 }
 
-// Surface sandbox runtime errors & handle parent-bridged SCULTA WASM compilation requests
+// Surface sandbox runtime errors & handle parent-bridged SCULTA WASM + window.MP multiplayer requests
 window.addEventListener('message', (ev) => {
   const d = ev.data;
   if (!d) return;
+  const isSandboxFrame = Boolean(ev.source && (ev.source === frames[0]?.contentWindow || ev.source === frames[1]?.contentWindow));
   if (d.type === 'tunl_sandbox_error' && d.message) {
     showToast(`3D Scene Error: ${d.message}`, true);
     return;
   }
+  if (isSandboxFrame && typeof d.type === 'string' && d.type.startsWith('tunl_mp_')) {
+    mpBridge?.handleIframeMessage(d);
+    return;
+  }
   if (d.type === 'tunl_sculta_eval' && d.reqId) {
-    const isSandboxFrame = ev.source && (ev.source === frames[0]?.contentWindow || ev.source === frames[1]?.contentWindow);
     if (!isSandboxFrame) return;
     const target = ev.source;
     const reqId = d.reqId;
