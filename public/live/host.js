@@ -12,10 +12,15 @@ import {
   TunlLiveTransport,
   buildStarterHtml,
 } from './shared.js';
+import {
+  PROVIDERS,
+  getProviderMeta,
+  fetchProviderModels,
+  streamProviderText,
+} from './providers.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
-const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
 const ROLE_ORDER = { everyone: 0, subscriber: 1, vip: 2, mod: 3 };
 
@@ -52,12 +57,14 @@ function loadSaved() {
 }
 
 const saved = loadSaved();
+const initProvider = PROVIDERS[saved.aiProvider] ? saved.aiProvider : 'gemini';
 const state = {
   roomCode: cleanRoomCode(saved.roomCode) || randomRoomCode(),
   identity: null, // { privateKey, publicKey, privateJwk, publicKeyB64 }
   twitchChannel: String(saved.twitchChannel || '').trim().toLowerCase().replace(/^#/, ''),
-  geminiApiKey: String(saved.geminiApiKey || ''),
-  geminiModel: String(saved.geminiModel || 'gemini-flash-latest'),
+  aiProvider: initProvider,
+  aiApiKey: String(saved.aiApiKey ?? saved.geminiApiKey ?? ''),
+  aiModel: String(saved.aiModel ?? saved.geminiModel ?? PROVIDERS[initProvider].defaultModel),
   botUsername: String(saved.botUsername || ''),
   botOauth: String(saved.botOauth || ''),
   replyInChat: saved.replyInChat !== false,
@@ -80,8 +87,11 @@ function persistConfig() {
       privateJwk: state.identity?.privateJwk || null,
       publicKeyB64: state.identity?.publicKeyB64 || '',
       twitchChannel: state.twitchChannel,
-      geminiApiKey: state.geminiApiKey,
-      geminiModel: state.geminiModel,
+      aiProvider: state.aiProvider,
+      aiApiKey: state.aiApiKey,
+      aiModel: state.aiModel,
+      geminiApiKey: state.aiApiKey,
+      geminiModel: state.aiModel,
       botUsername: state.botUsername,
       botOauth: state.botOauth,
       replyInChat: state.replyInChat,
@@ -550,10 +560,10 @@ function enqueuePrompt({ prompt, author = 'viewer', authorColor = '#a78bfa', sou
   return { ok: true, status: 'queued', position: queue.length, item };
 }
 
-// ---------- Direct Browser Gemini Streaming + Offline Demo Engine ----------
+// ---------- Direct Browser Multi-Provider AI Streaming + Offline Demo Engine ----------
 
 async function callGeminiStreaming({ prompt, author, curObj, signal, onProgress }) {
-  if (state.demoMode || !state.geminiApiKey) {
+  if (state.demoMode || !state.aiApiKey) {
     return runInstantDemo({ prompt, author, curObj, onProgress });
   }
 
@@ -585,91 +595,16 @@ async function callGeminiStreaming({ prompt, author, curObj, signal, onProgress 
     .filter(Boolean)
     .join('\n\n');
 
-  const modelId = String(state.geminiModel || 'gemini-flash-latest').replace(/^models\//, '');
-  const url = `${GEMINI_BASE}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`;
-
-  async function doFetch(withTurboThinking) {
-    const genCfg = { temperature: 0.85, maxOutputTokens: 8192 };
-    if (withTurboThinking && /flash|2\.5|3\./i.test(modelId)) {
-      genCfg.thinkingConfig = { thinkingBudget: 0 };
-    }
-    return fetch(url, {
-      method: 'POST',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': state.geminiApiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-        contents: [{ role: 'user', parts: [{ text: userMsg }] }],
-        generationConfig: genCfg,
-      }),
-    });
-  }
-
-  let res = await doFetch(state.turboMode);
-  if (res.status === 400 && state.turboMode) {
-    const errTxt = await res.text().catch(() => '');
-    if (/thinking/i.test(errTxt)) {
-      res = await doFetch(false);
-    } else {
-      throw new Error(`Gemini 400: ${errTxt.slice(0, 180)}`);
-    }
-  }
-
-  if (!res.ok) {
-    const errTxt = await res.text().catch(() => '');
-    let msg = `Gemini API (${res.status})`;
-    try {
-      const j = JSON.parse(errTxt);
-      if (j?.error?.message) msg = j.error.message;
-    } catch {
-      if (errTxt) msg += `: ${errTxt.slice(0, 180)}`;
-    }
-    throw new Error(msg);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = '';
-  let fullText = '';
-  let lastEmit = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split(/\r?\n/);
-    buf = lines.pop() || '';
-
-    for (const line of lines) {
-      if (!line.startsWith('data:')) continue;
-      const jsonStr = line.slice(5).trim();
-      if (!jsonStr || jsonStr === '[DONE]') continue;
-      try {
-        const chunk = JSON.parse(jsonStr);
-        const parts = chunk?.candidates?.[0]?.content?.parts || [];
-        for (const p of parts) {
-          if (typeof p.text === 'string' && !p.thought) fullText += p.text;
-        }
-      } catch {}
-    }
-
-    const now = Date.now();
-    if (now - lastEmit > 110) {
-      lastEmit = now;
-      const modeHint = /MODE:\s*PATCH/i.test(fullText) ? 'patch' : 'full';
-      const sumMatch = fullText.match(/SUMMARY:\s*([^\n]+)/i);
-      const preview = fullText.split('\n').slice(-4).join('\n').slice(-240);
-      onProgress({
-        chars: fullText.length,
-        modeHint,
-        summary: sumMatch ? sumMatch[1].trim() : '',
-        preview,
-      });
-    }
-  }
+  const fullText = await streamProviderText({
+    provider: state.aiProvider,
+    apiKey: state.aiApiKey,
+    model: state.aiModel,
+    systemInstruction: SYSTEM_INSTRUCTION,
+    userMessage: userMsg,
+    turboMode: state.turboMode,
+    signal,
+    onProgress,
+  });
 
   const action = extractModelAction(fullText);
   if (action.kind === 'empty') {
@@ -962,11 +897,12 @@ function renderBadges() {
   tw.textContent = state.twitchChannel ? `Twitch: #${state.twitchChannel} (${twitchStatus})` : 'Twitch: Off';
   tw.className = `pill ${twitchStatus === 'connected' ? 'ok' : twitchStatus === 'error' ? 'err' : state.twitchChannel ? 'warn' : ''}`;
 
-  const isDemo = state.demoMode || !state.geminiApiKey;
+  const isDemo = state.demoMode || !state.aiApiKey;
+  const pMeta = getProviderMeta(state.aiProvider);
   const gb = $('gemini-badge');
-  gb.textContent = isDemo ? 'Gemini: Demo Mode' : `Gemini: ${state.geminiModel}`;
+  gb.textContent = isDemo ? 'AI: Demo Mode' : `${pMeta.name}: ${state.aiModel}`;
   gb.className = `pill ${isDemo ? 'warn' : 'ok'}`;
-  $('key-status').textContent = state.geminiApiKey ? '(key saved locally)' : '(no key — demo mode)';
+  $('key-status').textContent = state.aiApiKey ? '(key saved locally)' : '(no key — demo mode)';
   $('btn-pause').textContent = paused ? 'Resume Queue' : 'Pause Queue';
 }
 
@@ -1025,9 +961,21 @@ function renderLists() {
   }
 }
 
+function syncModelDatalist(models) {
+  const dl = $('model-list');
+  dl.innerHTML = '';
+  for (const id of models) {
+    const opt = document.createElement('option');
+    opt.value = id;
+    dl.appendChild(opt);
+  }
+}
+
 function hydrateInputs() {
   $('twitch-channel').value = state.twitchChannel;
-  $('gemini-model').value = state.geminiModel;
+  $('ai-provider').value = state.aiProvider;
+  $('gemini-model').value = state.aiModel;
+  syncModelDatalist(getProviderMeta(state.aiProvider).models);
   $('bot-user').value = state.botUsername;
   $('reply-chat').checked = state.replyInChat;
   $('render-strategy').value = state.renderStrategy;
@@ -1070,14 +1018,22 @@ function wireEvents() {
     notify('Rotated signing key & created fresh room!');
   });
 
+  $('ai-provider').addEventListener('change', () => {
+    const meta = getProviderMeta($('ai-provider').value);
+    $('gemini-model').value = meta.defaultModel;
+    $('gemini-key').placeholder = `${meta.keyPlaceholder} (stored locally only)`;
+    syncModelDatalist(meta.models);
+  });
+
   $('btn-save-setup').addEventListener('click', () => {
     state.twitchChannel = $('twitch-channel').value.trim().toLowerCase().replace(/^#/, '');
-    state.geminiModel = $('gemini-model').value.trim() || 'gemini-flash-latest';
+    state.aiProvider = $('ai-provider').value;
+    state.aiModel = $('gemini-model').value.trim() || getProviderMeta(state.aiProvider).defaultModel;
     state.botUsername = $('bot-user').value.trim().toLowerCase();
     state.replyInChat = $('reply-chat').checked;
     const key = $('gemini-key').value.trim();
     if (key) {
-      state.geminiApiKey = key;
+      state.aiApiKey = key;
       $('gemini-key').value = '';
     }
     const oauth = $('bot-oauth').value.trim();
@@ -1097,35 +1053,21 @@ function wireEvents() {
   });
 
   $('btn-clear-key').addEventListener('click', () => {
-    state.geminiApiKey = '';
+    state.aiApiKey = '';
     persistConfig();
     renderBadges();
-    notify('Cleared saved Gemini API key (Demo Mode active)');
+    notify('Cleared saved AI API key (Demo Mode active)');
   });
 
   $('btn-fetch-models').addEventListener('click', async () => {
-    const key = $('gemini-key').value.trim() || state.geminiApiKey;
-    if (!key) return notify('Paste your Gemini API key first', true);
+    const providerId = $('ai-provider').value;
+    const key = $('gemini-key').value.trim() || state.aiApiKey;
     try {
-      notify('Fetching Gemini models...');
-      const res = await fetch(`${GEMINI_BASE}/models?pageSize=100`, {
-        headers: { 'x-goog-api-key': key },
-      });
-      if (!res.ok) throw new Error(`Gemini API ${res.status}`);
-      const data = await res.json();
-      const dl = $('model-list');
-      dl.innerHTML = '<option value="gemini-flash-latest"></option><option value="gemini-pro-latest"></option>';
-      const models = (data.models || [])
-        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-        .map((m) => String(m.name || '').replace(/^models\//, ''))
-        .filter((id) => id.startsWith('gemini'))
-        .sort((a, b) => b.localeCompare(a));
-      for (const id of models) {
-        const opt = document.createElement('option');
-        opt.value = id;
-        dl.appendChild(opt);
-      }
-      notify(`Loaded ${models.length} Gemini models!`);
+      notify(`Fetching ${getProviderMeta(providerId).name} models...`);
+      const models = await fetchProviderModels(providerId, key);
+      syncModelDatalist(models);
+      if (models.length && !$('gemini-model').value.trim()) $('gemini-model').value = models[0];
+      notify(`Loaded ${models.length} models!`);
     } catch (err) {
       notify(err.message, true);
     }
@@ -1264,6 +1206,10 @@ async function boot() {
   resetToStarter(false);
   connectRelay();
   if (state.twitchChannel) connectTwitch();
+
+  if (new URLSearchParams(location.search).get('launched') === '1') {
+    notify('Your Twitch Live Stage is ready! Copy or open the Stage URL above to go live.');
+  }
 }
 
 boot();

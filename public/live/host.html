@@ -10,7 +10,7 @@
   <header class="topbar">
     <div>
       <h1>tunl.ac/live — Streamer Host Studio</h1>
-      <p class="subtitle">100% browser-native · Keep this tab private (API key stays only in this browser). Share or capture the signed Stage URL below.</p>
+      <p class="subtitle"><a href="../">← Back to Quick Setup</a> · 100% browser-native · Keep this tab private (API key stays only in this browser).</p>
     </div>
     <div class="status-pills">
       <span id="ws-badge" class="pill warn">Relay: Connecting</span>
@@ -70,19 +70,30 @@
   </section>
 
   <main class="grid">
-    <!-- 1. Twitch & Gemini Setup -->
+    <!-- 1. Twitch & AI Provider Setup -->
     <section class="card">
-      <h2>1. Twitch Chat &amp; Gemini API</h2>
+      <h2>1. Twitch Chat &amp; AI API Key</h2>
       <div class="field">
         <label for="twitch-channel">Twitch Channel (reads live chat instantly, no login needed)</label>
         <input id="twitch-channel" type="text" placeholder="e.g. yourchannelname">
       </div>
-      <div class="field">
-        <label for="gemini-key">Gemini API Key <span id="key-status" class="inline-tag"></span></label>
-        <input id="gemini-key" type="password" placeholder="Stored only in this browser's localStorage">
+      <div class="two-col">
+        <div class="field">
+          <label for="ai-provider">AI Provider</label>
+          <select id="ai-provider">
+            <option value="gemini">Google Gemini</option>
+            <option value="openai">OpenAI (GPT)</option>
+            <option value="openrouter">OpenRouter (Any Model)</option>
+            <option value="anthropic">Anthropic Claude</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="gemini-key">AI API Key <span id="key-status" class="inline-tag"></span></label>
+          <input id="gemini-key" type="password" placeholder="Stored only in this browser">
+        </div>
       </div>
       <div class="field">
-        <label for="gemini-model">Gemini Model</label>
+        <label for="gemini-model">Model</label>
         <div class="row">
           <input id="gemini-model" list="model-list" type="text" value="gemini-flash-latest">
           <datalist id="model-list">

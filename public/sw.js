@@ -2,6 +2,8 @@ const CACHE_NAME = 'tunl-v2.0.0';
 const APP_SHELL = [
   './',
   './index.html',
+  './landing.css',
+  './landing.js',
   './home.js',
   './SKILL.md',
   './tunl.mjs',
