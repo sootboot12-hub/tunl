@@ -344,6 +344,28 @@ export class TunlPluginHost {
       } catch {}
     }
     this.onChange();
+    this._refreshInstalledSafe();
+  }
+
+  // Silently pick up bug-fix plugin updates (only if no new permissions are requested)
+  async _refreshInstalledSafe() {
+    for (const rec of [...this.plugins.values()]) {
+      if (!rec.manifestUrl) continue;
+      try {
+        const latest = await fetchPluginManifest(rec.manifestUrl);
+        if (latest.manifest.id !== rec.manifest.id) continue;
+        const approved = new Set(rec.manifest.permissions || []);
+        const hasNewPerm = (latest.manifest.permissions || []).some((p) => !approved.has(p));
+        if (hasNewPerm) continue;
+        if (latest.manifest.version !== rec.manifest.version || latest.entryUrl !== rec.entryUrl) {
+          rec.manifest = latest.manifest;
+          rec.entryUrl = latest.entryUrl;
+          this.persist();
+          if (rec.enabled) this._mount(rec);
+          this.onChange();
+        }
+      } catch {}
+    }
   }
 
   persist() {
@@ -402,18 +424,15 @@ export class TunlPluginHost {
     if (!rec) return null;
     rec.config = { ...rec.config, ...(patch || {}) };
     if (enable) rec.enabled = true;
+    rec.status = rec.enabled ? 'connecting' : 'disconnected';
+    rec.badge = rec.enabled ? 'Connecting' : '';
+    rec.detail = '';
     this.persist();
     if (rec.enabled) {
-      if (!rec.iframe) {
-        this._mount(rec);
-      } else if (rec.ready) {
-        this._post(rec, {
-          type: 'tunl_plugin_config',
-          pluginId: rec.manifest.id,
-          config: rec.config,
-          context: this.getContext(),
-        });
-      }
+      // Always remount cleanly so old WebSockets/timers from previous channels are 100% torn down
+      this._mount(rec);
+    } else {
+      this._unmount(rec);
     }
     this.onChange();
     return rec;

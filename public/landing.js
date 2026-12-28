@@ -366,6 +366,7 @@ function appendChatRow(msg) {
   const feed = $('chat-feed');
   const row = document.createElement('div');
   row.className = `chat-msg ${msg.kind || 'chat'}`;
+  if (msg.fromPlugin) row.dataset.pluginId = msg.fromPlugin;
 
   if (msg.source === 'host') {
     const tag = document.createElement('span');
@@ -1854,6 +1855,7 @@ async function bootHostMode() {
     } else {
       ctrl = document.createElement('input');
       ctrl.type = field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text';
+      if (field.type === 'text') ctrl.setAttribute('enterkeyhint', 'go');
       if (field.placeholder) ctrl.placeholder = field.placeholder;
       ctrl.value = field.type === 'password' ? '' : String(value ?? '');
     }
@@ -2882,6 +2884,18 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
   $('btn-plugin-cancel')?.addEventListener('click', () => renderPluginInstallPreview(null));
 
+  function clearPluginChatRows(pluginId) {
+    const feed = $('chat-feed');
+    if (feed) {
+      for (const el of [...feed.querySelectorAll(`[data-plugin-id="${pluginId}"]`)]) {
+        el.remove();
+      }
+    }
+    for (let i = chatLog.length - 1; i >= 0; i--) {
+      if (chatLog[i]?.fromPlugin === pluginId) chatLog.splice(i, 1);
+    }
+  }
+
   $('plugin-pills-slot')?.addEventListener('click', (ev) => {
     const saveBtn = ev.target.closest?.('[data-plugin-save]');
     if (saveBtn && pluginHost) {
@@ -2889,6 +2903,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const card = document.querySelector(`[data-plugin-card="${id}"]`);
       const rec = pluginHost.get(id);
       if (!card || !rec) return;
+      const prevConfigJson = JSON.stringify(rec.config || {});
       const patch = {};
       for (const ctrl of card.querySelectorAll('[data-plugin-key]')) {
         const key = ctrl.dataset.pluginKey;
@@ -2904,8 +2919,21 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           patch[key] = ctrl.value.trim();
         }
       }
-      pluginHost.updateConfig(id, patch, { enable: true });
-      showToast(`Saved & started ${rec.manifest.name}`);
+      const nextRec = pluginHost.updateConfig(id, patch, { enable: true });
+      const changed = JSON.stringify(nextRec?.config || {}) !== prevConfigJson;
+      if (changed && rec.manifest.permissions.includes('chat:inject')) {
+        clearPluginChatRows(id);
+        const targetLabel = patch.channel ? ` (#${patch.channel.replace(/^(?:https?:\/\/)?(?:www\.|m\.)?twitch\.tv\//i, '').replace(/^[#@]+/, '').split(/[\s/?#]/)[0]})` : '';
+        appendChatRow({
+          id: `plg-sw-${id}-${Date.now()}`,
+          displayName: rec.manifest.name,
+          color: rec.manifest.color,
+          message: `Switched chat source${targetLabel} — connecting...`,
+          source: 'agent',
+          kind: 'system',
+        });
+      }
+      showToast(`Connecting ${rec.manifest.name}...`);
       return;
     }
     const discBtn = ev.target.closest?.('[data-plugin-disconnect]');
@@ -2921,6 +2949,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const id = rmBtn.dataset.pluginRemove;
       const rec = pluginHost.get(id);
       pluginHost.uninstall(id);
+      clearPluginChatRows(id);
       syncPluginPillCards();
       showToast(`Removed ${rec?.manifest?.name || id}`);
     }
