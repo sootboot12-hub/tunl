@@ -248,7 +248,6 @@ function renderFullSeamless(rawHtml, version) {
       front.classList.remove('active');
       activeIdx = backIdx;
       loadedVersion = version;
-      $('version-pill').textContent = `v${version}`;
       setTimeout(() => {
         if (activeIdx === backIdx) front.srcdoc = '';
       }, 220);
@@ -265,7 +264,6 @@ function applyHotPatch({ css, js, version, baseVersion, fallbackHtml }) {
       '*',
     );
     loadedVersion = version;
-    $('version-pill').textContent = `v${version}`;
     return true;
   }
   if (fallbackHtml) {
@@ -358,7 +356,6 @@ const ICON_EYE_OFF = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="cu
 function wireCommonUi() {
   const sidebar = $('chat-sidebar');
   const floatBtn = $('btn-float-chat');
-  const codeToggleBtn = $('btn-toggle-code');
 
   const tabs = [
     ['tab-chat', 'panel-chat'],
@@ -376,16 +373,12 @@ function wireCommonUi() {
       $(ot)?.classList.toggle('active', ot === tId);
       $(op)?.classList.toggle('hidden', ot !== tId);
     }
-    const isCode = tId === 'tab-code';
-    sidebar.classList.toggle('code-open', isCode);
-    codeToggleBtn?.classList.toggle('active', isCode);
+    sidebar.classList.toggle('code-open', tId === 'tab-code');
   }
 
   const toggleChat = () => {
     const hidden = sidebar.classList.toggle('hidden');
     floatBtn.classList.toggle('hidden', !hidden);
-    if (hidden) codeToggleBtn?.classList.remove('active');
-    else codeToggleBtn?.classList.toggle('active', $('tab-code')?.classList.contains('active'));
   };
 
   $('btn-collapse-chat')?.addEventListener('click', toggleChat);
@@ -394,11 +387,6 @@ function wireCommonUi() {
   for (const [tId] of tabs) {
     $(tId)?.addEventListener('click', () => activateTab(tId));
   }
-
-  codeToggleBtn?.addEventListener('click', () => {
-    const isCodeOpen = !sidebar.classList.contains('hidden') && $('tab-code')?.classList.contains('active');
-    activateTab(isCodeOpen ? 'tab-chat' : 'tab-code');
-  });
 
   // Compact Name popover toggle
   const namePop = $('name-popover');
@@ -458,17 +446,14 @@ async function bootViewerMode() {
   $('tab-code').classList.add('hidden');
   $('btn-pause')?.classList.add('hidden');
   $('btn-reset')?.classList.add('hidden');
-  $('ai-quick-bar')?.classList.add('hidden');
   $('role-hint').textContent = isPlayOnlyMode ? 'Play only' : 'Viewer';
-  $('room-pill').textContent = paramRoom;
-  $('engine-pill').classList.add('hidden');
+  if ($('topbar')) $('topbar').title = paramRoom;
 
   if (isPlayOnlyMode) {
     // Full-screen playable 3D game immediately — chat optional & read-only (no !prompt edits)
     $('chat-sidebar').classList.add('hidden');
     $('btn-float-chat').classList.remove('hidden');
     if ($('float-chat-label')) $('float-chat-label').textContent = 'Chat';
-    $('chat-banner').textContent = 'Playable only — chat freely (editing disabled)';
     $('quick-row').classList.add('hidden');
     $('btn-toggle-quick')?.classList.add('hidden');
     $('chat-input').placeholder = 'Send a chat message...';
@@ -479,12 +464,9 @@ async function bootViewerMode() {
   if (paramPk) {
     try {
       hostPub = await importHostPublicKey(paramPk);
-      $('verify-pill').textContent = 'Verified';
     } catch {
-      $('verify-pill').textContent = 'Invalid key';
+      showToast('Invalid host verification key', true);
     }
-  } else {
-    $('verify-pill').textContent = 'Unsigned';
   }
 
   let hasSynced = false;
@@ -546,11 +528,9 @@ async function bootViewerMode() {
       hasSynced = true;
       clearInterval(syncRetry);
       clearTimeout(starterFallbackTimer);
-      const cmdEl = $('cmd-hint');
-      if (cmdEl && payload.info?.commandPrefix) cmdEl.textContent = payload.info.commandPrefix;
-      if (payload.info?.twitchChannel) {
-        $('twitch-pill').textContent = `#${payload.info.twitchChannel}`;
-        $('twitch-pill').classList.remove('hidden');
+      if (!isPlayOnlyMode && payload.info?.commandPrefix) {
+        const pfx = payload.info.commandPrefix;
+        $('chat-input').placeholder = pfx === '*' ? 'Type any idea to build live...' : `Chat or ${pfx} <idea>...`;
       }
       renderViewerQueue(payload);
       renderViewerHistory(payload.versions, payload.currentVersion);
@@ -587,7 +567,11 @@ async function bootViewerMode() {
   const transport = new TunlLiveTransport({
     roomCode: paramRoom,
     onStatus(st) {
-      $('relay-dot').className = `dot ${st}`;
+      const dot = $('relay-dot');
+      if (dot) {
+        dot.className = `dot ${st}`;
+        dot.title = `${paramRoom} · ${st}`;
+      }
       if (st === 'connected') transport.send({ type: 'sync_req', room: paramRoom });
     },
     onMessage(msg) {
@@ -842,28 +826,12 @@ async function bootHostMode() {
     }, 160);
   }
 
-  function renderChatBanner() {
-    const banner = $('chat-banner');
-    if (!banner) return;
-    const prefix = state.commandPrefix === '*' ? '(any chat)' : state.commandPrefix;
-    banner.textContent = '';
-    if (localAgentConnected) {
-      const strong = document.createElement('strong');
-      strong.textContent = localAgentName;
-      const code = document.createElement('code');
-      code.id = 'cmd-hint';
-      code.textContent = prefix;
-      const span = document.createElement('span');
-      span.textContent = '<idea>';
-      banner.append(strong, ' connected · Type ', code, ' ', span);
-    } else {
-      const code = document.createElement('code');
-      code.id = 'cmd-hint';
-      code.textContent = prefix;
-      const span = document.createElement('span');
-      span.textContent = '<idea>';
-      banner.append('Type ', code, ' ', span, ' to build live in 3D');
-    }
+  function updateChatPlaceholder() {
+    const input = $('chat-input');
+    if (!input) return;
+    input.placeholder = state.commandPrefix === '*'
+      ? 'Type any idea to build live...'
+      : `Chat or ${state.commandPrefix} <idea>...`;
   }
 
   function renderRecentSessionsList() {
@@ -899,8 +867,8 @@ async function bootHostMode() {
   }
 
   function renderHeaderState() {
-    $('room-pill').textContent = state.roomCode;
-    renderChatBanner();
+    if ($('topbar')) $('topbar').title = state.roomCode;
+    updateChatPlaceholder();
     const pauseBtn = $('btn-pause');
     if (pauseBtn) {
       pauseBtn.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
@@ -910,27 +878,7 @@ async function bootHostMode() {
     }
     $('btn-clear-queue').classList.toggle('hidden', queue.length === 0);
 
-    const ep = $('engine-pill');
-    if (state.aiEngine === 'local') {
-      ep.textContent = localAgentConnected ? `${localAgentName} live` : 'AI waiting';
-      ep.className = `meta-pill hide-md ${localAgentConnected ? 'ok-pill' : ''}`;
-    } else if (state.aiEngine === 'api' && state.aiApiKey) {
-      ep.textContent = `${getProviderMeta(state.aiProvider).name}`;
-      ep.className = 'meta-pill hide-md ok-pill';
-    } else {
-      ep.textContent = 'Demo';
-      ep.className = 'meta-pill hide-md';
-    }
-
-    const tp = $('twitch-pill');
-    if (state.twitchChannel) {
-      tp.textContent = `#${state.twitchChannel}${twitchStatus === 'connected' ? '' : ` (${twitchStatus})`}`;
-      tp.classList.remove('hidden');
-    } else {
-      tp.classList.add('hidden');
-    }
-
-    // Top bar Connect AI button + inline Chat Quick Bar
+    // Top bar Connect AI button
     const connectBtn = $('btn-connect-ai');
     if (connectBtn) {
       connectBtn.classList.toggle('connected', localAgentConnected);
@@ -939,7 +887,6 @@ async function bootHostMode() {
         ? (localAgentName === 'AI' ? 'AI Live' : localAgentName)
         : 'Connect AI';
     }
-    $('ai-quick-bar')?.classList.toggle('hidden', localAgentConnected);
 
     // Connect AI Modal + Settings Local AI fields
     const statusText = localAgentConnected
@@ -1012,6 +959,8 @@ async function bootHostMode() {
 
     const vEl = $('version-list');
     vEl.innerHTML = '';
+    const canUndo = versions.findIndex((v) => v.version === currentVersion) > 0;
+    $('btn-undo')?.classList.toggle('hidden', !canUndo);
     for (const v of versions.slice().reverse()) {
       const isCur = v.version === currentVersion;
       const row = document.createElement('div');
@@ -1207,7 +1156,11 @@ async function bootHostMode() {
     transport = new TunlLiveTransport({
       roomCode: state.roomCode,
       onStatus(st) {
-        $('relay-dot').className = `dot ${st}`;
+        const dot = $('relay-dot');
+        if (dot) {
+          dot.className = `dot ${st}`;
+          dot.title = `${state.roomCode} · ${st}`;
+        }
         if (st === 'connected') {
           transport.send({ type: 'agent_ping', room: state.roomCode });
           if (currentVersion === 0) {
@@ -1836,7 +1789,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-connect-ai')?.addEventListener('click', openAiModal);
   $('btn-close-ai')?.addEventListener('click', closeAiModal);
   $('ai-backdrop')?.addEventListener('click', closeAiModal);
-  $('btn-quick-copy-ai')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
   $('btn-ai-copy-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
   $('btn-ai-toggle-reveal')?.addEventListener('click', () => {
     aiUrlRevealed = !aiUrlRevealed;
@@ -2035,7 +1987,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
     showToast(`Exported v${currentVersion} standalone HTML`);
   });
-  $('btn-undo').addEventListener('click', () => {
+  $('btn-undo')?.addEventListener('click', () => {
     if (!rollbackOne()) showToast('Already at starter 3D stage');
   });
   $('btn-pause').addEventListener('click', () => {
@@ -2117,7 +2069,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     id: 'welcome-sys',
     displayName: 'tunl',
     color: '#bf94ff',
-    message: `Session ${state.roomCode} is live! Click "Copy URL" above and paste it into any AI agent to connect, or try "${state.commandPrefix} add a giant 3d mecha robot".`,
+    message: `Session ${state.roomCode} is live. Click Connect AI to pair an agent, or type "${state.commandPrefix} add a giant 3d mecha robot".`,
     source: 'agent',
     kind: 'system',
   });

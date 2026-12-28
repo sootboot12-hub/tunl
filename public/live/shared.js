@@ -728,8 +728,7 @@ export class TunlLiveTransport {
   }
 }
 
-export function buildStarterHtml(commandPrefix = '!prompt') {
-  const safePrefix = String(commandPrefix || '!prompt').replace(/[<>&"']/g, '');
+export function buildStarterHtml() {
   return sanitizeGeneratedHtml(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -746,36 +745,14 @@ export function buildStarterHtml(commandPrefix = '!prompt') {
     touch-action: none;
   }
   canvas { display: block; width: 100%; height: 100%; }
-  .overlay {
-    position: fixed; right: 16px; bottom: 16px; z-index: 5;
-    display: flex; flex-direction: column; gap: 4px;
-    padding: 9px 13px; border-radius: 10px;
-    background: rgba(14, 14, 18, 0.56);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(10px);
-    pointer-events: none; max-width: 300px; text-align: right;
-  }
-  .row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 10.5px; color: #a1a1aa; font-weight: 600; }
-  .dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; }
-  .title { font-size: 13px; font-weight: 700; letter-spacing: -0.01em; color: #fafafa; }
-  .cmd {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px; color: #d4d4d8;
-  }
-  .cmd b { color: #fafafa; }
-  @media (max-width: 720px) { .overlay { display: none; } }
 </style>
 </head>
 <body>
-<div class="overlay" id="stage-overlay">
-  <div class="row"><span class="dot"></span> 3D Stage Ready · Drag to orbit</div>
-  <div class="title" id="stage-title">Waiting for prompt or AI agent</div>
-  <div class="cmd">Type <b>${safePrefix}</b> &lt;idea&gt;</div>
-</div>
 <script>
 (function () {
   if (typeof THREE === 'undefined') {
-    document.getElementById('stage-title').textContent = '3D engine loading...';
+    document.body.style.cssText = 'display:grid;place-items:center;height:100vh;color:#a1a1aa;font:600 13px Inter,sans-serif;';
+    document.body.textContent = '3D engine loading...';
     return;
   }
 
