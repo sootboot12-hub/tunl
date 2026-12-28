@@ -2175,7 +2175,13 @@ async function bootHostMode() {
       return;
     }
 
-    const promptBody = msg.playOnly ? null : extractPromptBody(text, state.commandPrefix);
+    const pluginTrigger = msg.fromPlugin
+      ? String(pluginHost?.get(msg.fromPlugin)?.config?.triggerCommand || '').trim()
+      : '';
+    const promptBody = msg.playOnly
+      ? null
+      : (extractPromptBody(text, pluginTrigger || state.commandPrefix) ??
+        (pluginTrigger ? extractPromptBody(text, state.commandPrefix) : null));
 
     if (promptBody !== null) {
       if (msg.fromPlugin || msg.source === 'twitch') {
