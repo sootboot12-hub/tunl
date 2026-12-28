@@ -44,8 +44,8 @@ jobs:
           VER="${GITHUB_SHA:0:7}"
           BUILD_VER="v2.1.${GITHUB_RUN_NUMBER}"
           sed -i "s|landing\.css?v=1|landing.css?v=${VER}|g; s|landing\.js?v=1|landing.js?v=${VER}|g; s|v2\.1\.0|${BUILD_VER}|g" _site/index.html
-          sed -i "s|\./live/shared\.js|./live/shared.js?v=${VER}|g; s|\./live/providers\.js|./live/providers.js?v=${VER}|g; s|\./live/coord\.js|./live/coord.js?v=${VER}|g; s|\./live/mp-bridge\.js|./live/mp-bridge.js?v=${VER}|g; s|\./live/plugins\.js|./live/plugins.js?v=${VER}|g; s|\./vendor/sculta-edge\.mjs|./vendor/sculta-edge.mjs?v=${VER}|g; s|\./vendor/sculta\.wasm|./vendor/sculta.wasm?v=${VER}|g" _site/landing.js
-          sed -i "s|\./ws-mux\.js|./ws-mux.js?v=${VER}|g" _site/live/shared.js _site/live/mp-bridge.js _site/live/coord.js
+          sed -i "s|\./live/runtime-config\.js|./live/runtime-config.js?v=${VER}|g; s|\./live/shared\.js|./live/shared.js?v=${VER}|g; s|\./live/providers\.js|./live/providers.js?v=${VER}|g; s|\./live/coord\.js|./live/coord.js?v=${VER}|g; s|\./live/mp-bridge\.js|./live/mp-bridge.js?v=${VER}|g; s|\./live/plugins\.js|./live/plugins.js?v=${VER}|g; s|\./vendor/sculta-edge\.mjs|./vendor/sculta-edge.mjs?v=${VER}|g; s|\./vendor/sculta\.wasm|./vendor/sculta.wasm?v=${VER}|g" _site/landing.js
+          sed -i "s|\./ws-mux\.js|./ws-mux.js?v=${VER}|g; s|\./runtime-config\.js|./runtime-config.js?v=${VER}|g" _site/live/shared.js _site/live/mp-bridge.js _site/live/coord.js
           sed -i "s|\./shared\.js|./shared.js?v=${VER}|g" _site/live/mp-bridge.js
           sed -i "s|/vendor/three\.min\.js\`|/vendor/three.min.js?v=${VER}\`|g" _site/live/shared.js
           sed -i "s|/vendor/three\.min\.js'|/vendor/three.min.js?v=${VER}'|g" _site/live/agent.mjs

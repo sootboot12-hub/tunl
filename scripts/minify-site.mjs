@@ -9,6 +9,7 @@ const targets = [
   'landing.css',
   'home.js',
   'sw.js',
+  'live/runtime-config.js',
   'live/ws-mux.js',
   'live/shared.js',
   'live/providers.js',

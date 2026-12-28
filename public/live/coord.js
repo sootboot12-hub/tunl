@@ -3,39 +3,25 @@
 // (atomic task claims, agent roster, exclusive locks, pinned scene contracts, @mentions).
 
 import { acquirePhoenixMux, buildRoomWsUrl } from './ws-mux.js';
+import { getRuntimeConfig, isSupabaseUrl } from './runtime-config.js';
 
-const DEFAULT_COORD_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
 export const COORD_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
-const DEFAULT_COORD_WS_URL = 'wss://tunl.ac/ws';
-
-function resolveCoordEndpoints() {
-  let api = DEFAULT_COORD_API_BASE;
-  let ws = DEFAULT_COORD_WS_URL;
-  if (typeof location !== 'undefined') {
-    const qp = new URLSearchParams(location.search);
-    const paramApi = (qp.get('api') || qp.get('coord_api') || '').trim();
-    const paramWs = (qp.get('ws') || '').trim();
-    if (/^https?:\/\//i.test(paramApi)) api = paramApi.replace(/\/+$/, '');
-    if (/^wss?:\/\//i.test(paramWs)) ws = paramWs;
-  }
-  return { api, ws };
-}
-
-const _resolved = resolveCoordEndpoints();
-export const COORD_API_BASE = _resolved.api;
-export const COORD_WS_URL = _resolved.ws;
+export const COORD_API_BASE = getRuntimeConfig().coordApiBase;
+export const COORD_WS_URL = getRuntimeConfig().wsUrl;
 
 async function coordFetch(path, { method = 'GET', hostSecret = '', peerToken = '', joinKey = '', body = null } = {}) {
-  const headers = {
-    apikey: COORD_ANON_KEY,
-    Authorization: `Bearer ${COORD_ANON_KEY}`,
-  };
+  const apiBase = getRuntimeConfig().coordApiBase;
+  const headers = {};
+  if (isSupabaseUrl(apiBase)) {
+    headers.apikey = COORD_ANON_KEY;
+    headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
+  }
   if (hostSecret) headers['X-Host-Secret'] = hostSecret;
   if (peerToken) headers['X-Peer-Token'] = peerToken;
   if (joinKey) headers['X-Join-Key'] = joinKey;
   if (body !== null) headers['Content-Type'] = 'application/json';
 
-  const res = await fetch(`${COORD_API_BASE}${path}`, {
+  const res = await fetch(`${apiBase}${path}`, {
     method,
     headers,
     body: body !== null ? JSON.stringify(body) : undefined,
@@ -168,9 +154,10 @@ export function parsePromptTarget(promptText, knownNames = []) {
 
 // Lightweight realtime wake-up listener for `realtime:a2a:<COORD_CODE>` (multiplexed!)
 export class CoordWakeupClient {
-  constructor({ coordCode, wsUrl = COORD_WS_URL, onEvent }) {
+  constructor({ coordCode, wsUrl = '', onEvent }) {
     this.coordCode = String(coordCode || '').trim().toUpperCase();
-    this.wsUrl = buildRoomWsUrl(wsUrl, this.coordCode ? `a2a:${this.coordCode}` : '');
+    const baseWs = wsUrl || getRuntimeConfig().wsUrl || COORD_WS_URL;
+    this.wsUrl = buildRoomWsUrl(baseWs, this.coordCode ? `a2a:${this.coordCode}` : '');
     this.topic = `realtime:a2a:${this.coordCode}`;
     this.onEvent = onEvent || (() => {});
     this.sub = null;

@@ -4,6 +4,7 @@
 // - Dual realtime transport: BroadcastChannel (<1ms local) + wss://tunl.ac/ws (global fan-out with auto-chunking)
 
 import { acquirePhoenixMux, buildRoomWsUrl } from './ws-mux.js';
+import { getRuntimeConfig } from './runtime-config.js';
 
 const _paramWs = typeof location !== 'undefined'
   ? (new URLSearchParams(location.search).get('ws') || '').trim()
@@ -687,9 +688,10 @@ export async function verifyHostPacket(publicKey, packet) {
 // ---------- Dual Realtime Transport (BroadcastChannel + wss://tunl.ac/ws) ----------
 
 export class TunlLiveTransport {
-  constructor({ roomCode, wsUrl = TUNL_WS_URL, onMessage, onStatus }) {
+  constructor({ roomCode, wsUrl = '', onMessage, onStatus }) {
     this.roomCode = cleanRoomCode(roomCode);
-    this.wsUrl = buildRoomWsUrl(wsUrl, this.roomCode ? `live:${this.roomCode}` : '');
+    const baseWs = wsUrl || getRuntimeConfig().wsUrl || TUNL_WS_URL;
+    this.wsUrl = buildRoomWsUrl(baseWs, this.roomCode ? `live:${this.roomCode}` : '');
     this.onMessage = onMessage || (() => {});
     this.onStatus = onStatus || (() => {});
     this.topic = `realtime:live:${this.roomCode}`;
