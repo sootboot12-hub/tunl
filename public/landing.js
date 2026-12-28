@@ -4,6 +4,10 @@
 // - Host Mode (default at /) vs Viewer Mode (?room=LIVE-XXXX&pk=...)
 
 import {
+  resolveRuntimeConfig,
+  getRuntimeConfig,
+} from './live/runtime-config.js';
+import {
   TUNL_WS_URL,
   buildRoomWsUrl,
   cleanRoomCode,
@@ -265,7 +269,7 @@ const renderedChatIds = new Set();
 function initMpBridge(roomCode) {
   const clean = cleanRoomCode(roomCode);
   if (!clean) return;
-  const sharedWsUrl = buildRoomWsUrl(TUNL_WS_URL, `live:${clean}`);
+  const sharedWsUrl = buildRoomWsUrl(getRuntimeConfig().wsUrl || TUNL_WS_URL, `live:${clean}`);
   if (mpBridge) {
     mpBridge.wsUrl = sharedWsUrl;
     mpBridge.switchRoom(clean);
@@ -777,7 +781,30 @@ async function bootViewerMode() {
     });
   });
 
+  // Fast path: if VPS Rust relay snapshot cache is active, load P-256 verified game state over HTTP (<50ms, works even if host closed tab!)
+  async function tryFetchCachedSnapshot() {
+    const snapBase = getRuntimeConfig().snapshotBase;
+    if (!snapBase || !paramRoom) return;
+    try {
+      const qs = paramPk ? `?pk=${encodeURIComponent(paramPk)}` : '';
+      const res = await fetch(`${snapBase}/v1/live/${encodeURIComponent(paramRoom)}/snapshot${qs}`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.ok && Array.isArray(data.packets) && data.packets.length > 0) {
+        hasSynced = true;
+        clearTimeout(syncRetry);
+        clearTimeout(starterFallbackTimer);
+        for (const pkt of data.packets) {
+          if (pkt?.signed) await handleSigned(pkt.signed);
+        }
+      }
+    } catch {}
+  }
+
   transport.connect();
+  tryFetchCachedSnapshot();
   let syncAttempts = 0;
   const SYNC_RETRY_DELAYS = [2500, 4500, 8000, 12000, 15000];
   function scheduleViewerSyncRetry() {
@@ -995,7 +1022,7 @@ async function bootHostMode() {
     if (!state.coordCode || !state.coordHostSecret) return;
     coordWakeup = new CoordWakeupClient({
       coordCode: state.coordCode,
-      wsUrl: buildRoomWsUrl(TUNL_WS_URL, `live:${state.roomCode}`),
+      wsUrl: buildRoomWsUrl(getRuntimeConfig().wsUrl || TUNL_WS_URL, `live:${state.roomCode}`),
       onEvent() {
         clearTimeout(coordRefreshTimer);
         coordRefreshTimer = setTimeout(() => refreshCoordState(), 140);
@@ -2679,7 +2706,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   const openShare = () => {
     $('share-backdrop').classList.remove('hidden');
     $('share-modal').classList.remove('hidden');
-    ensureCoordRoom();
   };
   const closeShare = () => { $('share-backdrop').classList.add('hidden'); $('share-modal').classList.add('hidden'); };
   const openAiModal = () => {
@@ -3090,28 +3116,22 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-share-playable').addEventListener('click', async () => {
     await copyToClipboard(getShareUrl('playable'));
     closeShare();
-    showToast('Copied Playable-only link (read-only fullscreen game)');
+    showToast('Copied Play Game link');
   });
   $('btn-share-obs').addEventListener('click', async () => {
     await copyToClipboard(getShareUrl('obs'));
     closeShare();
-    showToast('Copied OBS fullscreen URL (&hud=0)');
+    showToast('Copied OBS Overlay link');
   });
   $('btn-share-collective').addEventListener('click', async () => {
     await copyToClipboard(getShareUrl('collective'));
     closeShare();
-    showToast('Copied Editable collective prompt link');
+    showToast('Copied Build Together link');
   });
   $('btn-share-editable').addEventListener('click', async () => {
     await copyToClipboard(getShareUrl('editable'));
     closeShare();
-    showToast('Copied secret Co-Dev URL (#k=)');
-  });
-  $('btn-share-agent').addEventListener('click', async () => {
-    if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
-    await copyToClipboard(getAgentSessionUrl());
-    closeShare();
-    showToast(`Copied ${state.roomCode} AI swarm URL — paste into 1 or more AI agents!`);
+    showToast('Copied private Co-Dev link');
   });
   $('btn-copy-share').addEventListener('click', async () => {
     await copyToClipboard(getShareUrl('collective'));
@@ -3403,8 +3423,11 @@ window.addEventListener('message', (ev) => {
 });
 
 wireCommonUi();
-if (isViewerMode) {
-  bootViewerMode();
-} else {
-  bootHostMode();
-}
+(async () => {
+  await resolveRuntimeConfig();
+  if (isViewerMode) {
+    bootViewerMode();
+  } else {
+    bootHostMode();
+  }
+})();

@@ -1099,6 +1099,61 @@ body.obs-mode .hud-layer { display: none !important; }
   flex-direction: column;
   gap: 11px;
 }
+.share-pills {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.share-pill {
+  appearance: none;
+  width: 100%;
+  min-height: 64px;
+  padding: 11px 14px;
+  border-radius: 20px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  transition: background 140ms ease, border-color 140ms ease, transform 90ms ease;
+}
+.share-pill:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--border-hi);
+}
+.share-pill:active { transform: scale(0.98); }
+.share-copy-ic {
+  flex-shrink: 0;
+  color: var(--subtle);
+  transition: color 140ms ease;
+}
+.share-pill:hover .share-copy-ic { color: var(--text); }
+
+.set-ic.ic-share-play {
+  background: rgba(34, 197, 94, 0.16);
+  border-color: rgba(34, 197, 94, 0.36);
+  color: #86efac;
+}
+.set-ic.ic-share-chat {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.36);
+  color: #7dd3fc;
+}
+.set-ic.ic-share-codev {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.36);
+  color: #fcd34d;
+}
+.set-ic.ic-share-obs {
+  background: rgba(168, 85, 247, 0.18);
+  border-color: rgba(168, 85, 247, 0.38);
+  color: #d8b4fe;
+}
+
 .share-option {
   padding: 11px;
   border-radius: 10px;
@@ -1115,27 +1170,6 @@ body.obs-mode .hud-layer { display: none !important; }
   gap: 8px;
   font-size: 13px;
 }
-.share-sub-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.share-sub-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--border);
-}
-.share-sub-row.highlight {
-  border-color: rgba(145, 71, 255, 0.55);
-  background: rgba(145, 71, 255, 0.12);
-}
-.share-sub-row b { display: block; font-size: 12px; color: var(--text); }
-.share-sub-row span { display: block; font-size: 11px; color: var(--muted); }
 
 .ai-hero-box {
   border-color: rgba(145, 71, 255, 0.5);
@@ -1511,7 +1545,8 @@ body.obs-mode .hud-layer { display: none !important; }
     font-size: 16px;
     border-radius: 10px;
   }
-  .set-pill {
+  .set-pill,
+  .share-pill {
     min-height: 68px;
     padding: 12px 14px;
   }
