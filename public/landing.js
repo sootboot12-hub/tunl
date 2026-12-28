@@ -1296,6 +1296,87 @@ async function bootHostMode() {
       revealBtn.classList.toggle('active', aiUrlRevealed);
     }
     renderSwarmModalRoster();
+
+    // Big Settings Pills live status & badges
+    const pm = getProviderMeta(state.aiProvider);
+    $('set-card-api')?.classList.toggle('is-connected', apiActive);
+    if ($('set-sub-api')) {
+      $('set-sub-api').textContent = state.aiApiKey
+        ? `${pm.shortName || pm.name} · ${state.aiModel}`
+        : 'Gemini, OpenAI, Claude, OpenRouter';
+    }
+    const apiBadge = $('set-badge-api');
+    if (apiBadge) {
+      if (apiActive) {
+        apiBadge.textContent = 'Active';
+        apiBadge.className = 'set-badge ok';
+      } else if (state.aiApiKey) {
+        apiBadge.textContent = 'Saved';
+        apiBadge.className = 'set-badge';
+      } else {
+        apiBadge.className = 'set-badge hidden';
+      }
+    }
+    $('btn-clear-key')?.classList.toggle('hidden', !state.aiApiKey);
+    $('btn-use-demo')?.classList.toggle('hidden', state.aiEngine === 'demo');
+
+    $('set-card-agent')?.classList.toggle('is-connected', onlineAgents.length > 0);
+    if ($('set-sub-agent')) {
+      $('set-sub-agent').textContent = onlineAgents.length >= 2
+        ? onlineAgents.map((a) => a.name).join(', ')
+        : onlineAgents.length === 1
+          ? `${onlineAgents[0].name} connected`
+          : 'Antigravity, Claude Code, Codex, Cursor';
+    }
+    const agentBadge = $('set-badge-agent');
+    if (agentBadge) {
+      if (onlineAgents.length >= 2) {
+        agentBadge.textContent = `${onlineAgents.length} Live`;
+        agentBadge.className = 'set-badge ok';
+      } else if (onlineAgents.length === 1) {
+        agentBadge.textContent = 'Live';
+        agentBadge.className = 'set-badge ok';
+      } else if (state.aiEngine === 'local') {
+        agentBadge.textContent = 'Waiting';
+        agentBadge.className = 'set-badge warn';
+      } else {
+        agentBadge.className = 'set-badge hidden';
+      }
+    }
+
+    const twitchLive = Boolean(state.twitchChannel) && twitchStatus === 'connected';
+    $('set-card-twitch')?.classList.toggle('is-connected', twitchLive);
+    if ($('set-sub-twitch')) {
+      $('set-sub-twitch').textContent = state.twitchChannel
+        ? `#${state.twitchChannel}${state.botUsername ? ` · bot @${state.botUsername}` : ''}`
+        : 'Bridge live Twitch chat into your game';
+    }
+    const twitchBadge = $('set-badge-twitch');
+    if (twitchBadge) {
+      if (twitchLive) {
+        twitchBadge.textContent = 'Live';
+        twitchBadge.className = 'set-badge ok';
+      } else if (state.twitchChannel && twitchStatus === 'connecting') {
+        twitchBadge.textContent = 'Connecting';
+        twitchBadge.className = 'set-badge warn';
+      } else if (state.twitchChannel && twitchStatus === 'error') {
+        twitchBadge.textContent = 'Error';
+        twitchBadge.className = 'set-badge err';
+      } else {
+        twitchBadge.className = 'set-badge hidden';
+      }
+    }
+    $('btn-disconnect-twitch')?.classList.toggle('hidden', !state.twitchChannel);
+
+    if ($('set-sub-rules')) {
+      $('set-sub-rules').textContent = `${state.cooldownSeconds}s cooldown · ${state.approvalMode ? 'Manual approval' : state.allowedRole}`;
+    }
+    if ($('set-badge-rules')) {
+      $('set-badge-rules').textContent = state.commandPrefix === '*' ? 'All chat' : state.commandPrefix;
+    }
+    if ($('set-sub-room')) {
+      $('set-sub-room').textContent = `${state.roomCode} · Links, OBS, Export, Reset`;
+    }
   }
 
   function renderQueueAndHistory() {
@@ -2282,15 +2363,26 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     }
   }
 
-  // ---------- Settings Drawer Wiring ----------
+  // ---------- Settings Drawer Wiring (Big Icon Pills Accordion) ----------
   function selectEngineTab(eng) {
     state.aiEngine = ['demo', 'api', 'local'].includes(eng) ? eng : 'demo';
-    for (const b of document.querySelectorAll('#engine-tabs .seg-btn')) {
-      b.classList.toggle('active', b.dataset.engine === state.aiEngine);
+  }
+
+  function openSettingsPill(sectionId, { toggle = false } = {}) {
+    for (const card of document.querySelectorAll('#settings-pills .set-card')) {
+      const id = card.dataset.set;
+      const body = card.querySelector('.set-body');
+      const btn = card.querySelector('.set-pill');
+      const wasOpen = card.classList.contains('open');
+      const shouldOpen = sectionId ? (id === sectionId ? (toggle ? !wasOpen : true) : false) : false;
+      card.classList.toggle('open', shouldOpen);
+      body?.classList.toggle('hidden', !shouldOpen);
+      btn?.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+      if (shouldOpen && id === 'agent') ensureCoordRoom();
+      if (shouldOpen) {
+        requestAnimationFrame(() => card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+      }
     }
-    $('engine-demo-box').classList.toggle('hidden', state.aiEngine !== 'demo');
-    $('engine-api-box').classList.toggle('hidden', state.aiEngine !== 'api');
-    $('engine-local-box').classList.toggle('hidden', state.aiEngine !== 'local');
   }
 
   function syncModels(models) {
@@ -2327,11 +2419,11 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     renderHeaderState();
   }
 
-  const openDrawer = () => {
+  const openDrawer = (sectionId = null) => {
     hydrateDrawer();
+    openSettingsPill(typeof sectionId === 'string' ? sectionId : null);
     $('drawer-backdrop').classList.remove('hidden');
     $('settings-drawer').classList.remove('hidden');
-    if (state.aiEngine === 'local') ensureCoordRoom();
   };
   const closeDrawer = () => { $('drawer-backdrop').classList.add('hidden'); $('settings-drawer').classList.add('hidden'); };
   const openShare = () => {
@@ -2429,7 +2521,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast(`Copied ${state.roomCode} swarm URL — paste into 1 or more AI agents!`);
   }
 
-  $('btn-open-settings').addEventListener('click', openDrawer);
+  $('btn-open-settings').addEventListener('click', () => openDrawer());
   $('btn-close-settings').addEventListener('click', closeDrawer);
   $('drawer-backdrop').addEventListener('click', closeDrawer);
   $('btn-share').addEventListener('click', openShare);
@@ -2437,8 +2529,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('share-backdrop').addEventListener('click', closeShare);
   $('btn-connect-ai')?.addEventListener('click', () => {
     if (state.aiEngine === 'api' && state.aiApiKey && !localAgentConnected) {
-      openDrawer();
-      selectEngineTab('api');
+      openDrawer('api');
       return;
     }
     openAiModal();
@@ -2462,8 +2553,13 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
   $('btn-ai-open-api')?.addEventListener('click', () => {
     closeAiModal();
-    openDrawer();
-    selectEngineTab('api');
+    openDrawer('api');
+  });
+
+  $('settings-pills')?.addEventListener('click', (ev) => {
+    const toggleBtn = ev.target.closest?.('[data-set-toggle]');
+    if (!toggleBtn) return;
+    openSettingsPill(toggleBtn.dataset.setToggle, { toggle: true });
   });
 
   document.addEventListener('keydown', (e) => {
@@ -2476,16 +2572,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       } else if ((k === 'z' && e.shiftKey) || k === 'y') {
         if (redoOne()) e.preventDefault();
       }
-    }
-  });
-
-  $('engine-tabs').addEventListener('click', (ev) => {
-    const b = ev.target.closest('.seg-btn');
-    if (b) {
-      selectEngineTab(b.dataset.engine);
-      persist();
-      renderHeaderState();
-      if (b.dataset.engine === 'local') ensureCoordRoom();
     }
   });
 
@@ -2511,23 +2597,90 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     }
   });
 
+  $('btn-save-api')?.addEventListener('click', () => {
+    state.aiProvider = $('ai-provider').value;
+    state.aiModel = $('ai-model').value.trim() || getProviderMeta(state.aiProvider).defaultModel;
+    const typedKey = $('ai-key').value.trim();
+    if (typedKey) { state.aiApiKey = typedKey; $('ai-key').value = ''; }
+    state.turboMode = $('turbo-mode').checked;
+    if (state.aiApiKey) state.aiEngine = 'api';
+    persist();
+    hydrateDrawer();
+    scheduleSyncReply();
+    const pm = getProviderMeta(state.aiProvider);
+    showToast(state.aiApiKey ? `${pm.shortName || pm.name} connected (${state.aiModel})` : 'Saved AI settings — paste an API key to activate');
+  });
+
+  $('btn-use-demo')?.addEventListener('click', () => {
+    state.aiEngine = 'demo';
+    persist();
+    hydrateDrawer();
+    showToast('Switched to built-in 3D Demo');
+  });
+
   $('btn-clear-key').addEventListener('click', () => {
     state.aiApiKey = '';
+    if (state.aiEngine === 'api') state.aiEngine = localAgentConnected ? 'local' : 'demo';
     persist();
-    $('key-saved-tag').classList.add('hidden');
-    renderHeaderState();
+    hydrateDrawer();
     showToast('Cleared saved API key');
   });
 
-  $('btn-copy-agent-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
+  $('btn-copy-agent-url')?.addEventListener('click', (ev) => {
+    state.aiEngine = 'local';
+    persist();
+    renderHeaderState();
+    copySessionUrlWithFeedback(ev.currentTarget);
+  });
 
   $('btn-copy-agent-cmd')?.addEventListener('click', async () => {
+    state.aiEngine = 'local';
+    persist();
+    renderHeaderState();
     if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
     await copyToClipboard(buildLocalAgentCmd());
     showToast('Copied terminal bridge command (keep private)');
   });
 
   $('btn-rotate-key')?.addEventListener('click', startNewSession);
+
+  $('btn-save-twitch')?.addEventListener('click', () => {
+    state.twitchChannel = $('twitch-channel').value.trim().toLowerCase().replace(/^#/, '');
+    state.botUsername = $('bot-user').value.trim().toLowerCase();
+    const typedOauth = $('bot-oauth').value.trim();
+    if (typedOauth) { state.botOauth = typedOauth; $('bot-oauth').value = ''; }
+    state.replyInChat = $('reply-chat').checked;
+    persist();
+    if (state.twitchChannel) connectTwitch();
+    else disconnectTwitch();
+    renderHeaderState();
+    scheduleSyncReply();
+    showToast(state.twitchChannel ? `Connecting to Twitch #${state.twitchChannel}...` : 'Disconnected Twitch chat');
+  });
+
+  $('btn-disconnect-twitch')?.addEventListener('click', () => {
+    state.twitchChannel = '';
+    $('twitch-channel').value = '';
+    persist();
+    disconnectTwitch();
+    scheduleSyncReply();
+    showToast('Disconnected Twitch chat');
+  });
+
+  $('btn-save-rules')?.addEventListener('click', () => {
+    state.commandPrefix = $('cmd-prefix').value.trim() || DEFAULT_CMD_PREFIX;
+    state.cooldownSeconds = Math.max(0, Math.min(600, Number($('cooldown').value) || 0));
+    state.allowedRole = $('allowed-role').value;
+    state.renderStrategy = $('render-strategy').value;
+    state.approvalMode = $('approval-mode').checked;
+    const splitCsv = (s) => String(s || '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
+    state.blockedWords = splitCsv($('blocked-words').value);
+    state.bannedUsers = splitCsv($('banned-users').value).map((u) => u.toLowerCase());
+    persist();
+    renderHeaderState();
+    scheduleSyncReply();
+    showToast('Saved chat rules');
+  });
 
   $('btn-switch-room').addEventListener('click', () => {
     const next = cleanRoomCode($('room-code-input').value);
@@ -2541,36 +2694,11 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast(`Switched to room ${next}`);
   });
 
-  $('btn-save-all').addEventListener('click', () => {
-    const prevTwitch = state.twitchChannel;
-    state.aiProvider = $('ai-provider').value;
-    state.aiModel = $('ai-model').value.trim() || getProviderMeta(state.aiProvider).defaultModel;
-    const typedKey = $('ai-key').value.trim();
-    if (typedKey) { state.aiApiKey = typedKey; $('ai-key').value = ''; }
-    state.turboMode = $('turbo-mode').checked;
-
-    state.twitchChannel = $('twitch-channel').value.trim().toLowerCase().replace(/^#/, '');
-    state.botUsername = $('bot-user').value.trim().toLowerCase();
-    const typedOauth = $('bot-oauth').value.trim();
-    if (typedOauth) { state.botOauth = typedOauth; $('bot-oauth').value = ''; }
-    state.replyInChat = $('reply-chat').checked;
-
-    state.commandPrefix = $('cmd-prefix').value.trim() || DEFAULT_CMD_PREFIX;
-    state.cooldownSeconds = Math.max(0, Math.min(600, Number($('cooldown').value) || 0));
-    state.allowedRole = $('allowed-role').value;
-    state.renderStrategy = $('render-strategy').value;
-    state.approvalMode = $('approval-mode').checked;
-    const splitCsv = (s) => String(s || '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
-    state.blockedWords = splitCsv($('blocked-words').value);
-    state.bannedUsers = splitCsv($('banned-users').value).map((u) => u.toLowerCase());
-
-    persist();
-    renderHeaderState();
-    if (state.twitchChannel !== prevTwitch || typedOauth) connectTwitch();
-    scheduleSyncReply();
-    closeDrawer();
-    showToast('Settings saved');
-  });
+  for (const [inputId, btnId] of [['ai-key', 'btn-save-api'], ['twitch-channel', 'btn-save-twitch'], ['room-code-input', 'btn-switch-room']]) {
+    $(inputId)?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); $(btnId)?.click(); }
+    });
+  }
 
   // Share Modal & Settings link copy actions
   $('btn-share-playable').addEventListener('click', async () => {

@@ -209,183 +209,245 @@
     </div>
 
     <div class="drawer-body">
-      <!-- 1. AI Engine Mode -->
-      <section class="drawer-section">
-        <h3>1. AI Builder Engine</h3>
-        <div id="engine-tabs" class="seg-tabs">
-          <button type="button" class="seg-btn active" data-engine="demo">Demo</button>
-          <button type="button" class="seg-btn" data-engine="api">API Key</button>
-          <button type="button" class="seg-btn" data-engine="local">AI Agent</button>
-        </div>
-
-        <!-- Mode A: Demo -->
-        <div id="engine-demo-box" class="engine-box">
-          <p class="help">Built-in Three.js 3D demo runs instantly with no API key. Connect an <b>AI Agent</b> or add an <b>API Key</b> for custom AI-coded 3D games.</p>
-        </div>
-
-        <!-- Mode B: Browser API Key -->
-        <div id="engine-api-box" class="engine-box hidden">
-          <div class="two-col">
-            <div class="field">
-              <label for="ai-provider">Provider</label>
-              <select id="ai-provider">
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="anthropic">Anthropic Claude</option>
-              </select>
-            </div>
-            <div class="field">
-              <div class="label-row">
-                <label for="ai-key">API key <span id="key-saved-tag" class="ok-txt hidden">Saved</span></label>
-                <a id="key-help-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="mini-link">Get key</a>
-              </div>
-              <input id="ai-key" type="password" placeholder="AIza..." />
-            </div>
-          </div>
-          <div class="field">
-            <label for="ai-model">Model</label>
-            <div class="row">
-              <input id="ai-model" list="model-options" type="text" value="gemini-flash-latest" />
-              <datalist id="model-options"></datalist>
-              <button id="btn-fetch-models" class="btn secondary sm" type="button">Fetch</button>
-            </div>
-          </div>
-          <label class="check-row">
-            <input id="turbo-mode" type="checkbox" checked />
-            Fast mode (lowest latency on Flash models)
-          </label>
-          <div class="row">
-            <button id="btn-clear-key" class="btn secondary sm" type="button">Clear saved key</button>
-          </div>
-          <p class="help">API key is stored only in this browser and sent directly to your AI provider. You can also paste an API key directly into chat.</p>
-        </div>
-
-        <!-- Mode C: Local AI / Coding Agent Session -->
-        <div id="engine-local-box" class="engine-box hidden">
-          <div class="agent-status-row">
-            <span id="local-agent-dot" class="dot warn"></span>
-            <span id="local-agent-status">Waiting for AI agent to connect...</span>
-          </div>
-          <p class="help">
-            Copy this session URL directly into <b>Antigravity, Claude Code, Codex, or Cursor</b>. It serves <a href="./ai.md" target="_blank" rel="noopener" class="mini-link">ai.md</a> automatically.
-          </p>
-          <div class="field">
-            <label>Session URL (paste into any AI agent)</label>
-            <div class="row">
-              <input id="local-cmd-preview" class="mono" type="text" readonly />
-              <button id="btn-toggle-local-url" class="btn secondary sm" type="button">Show</button>
-              <button id="btn-copy-agent-url" class="btn primary sm" type="button">Copy URL</button>
-            </div>
-          </div>
-          <div class="row wrap">
-            <button id="btn-copy-agent-cmd" class="btn secondary sm" type="button">Copy CLI command</button>
-            <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">New session URL</button>
-          </div>
-          <p class="help warn-txt">Keep the <code>#k=</code> fragment private (masked on screen by default).</p>
-        </div>
-      </section>
-
-      <!-- 2. Optional Twitch Chat Connect -->
-      <section class="drawer-section">
-        <h3>2. Twitch Chat Bridge</h3>
-        <div class="field">
-          <label for="twitch-channel">Twitch channel name</label>
-          <input id="twitch-channel" type="text" placeholder="Leave blank for tunl chat only" />
-        </div>
-        <details class="sub-details">
-          <summary>Optional: Bot replies back to Twitch chat</summary>
-          <div class="sub-body">
+      <div id="settings-pills" class="settings-pills">
+        <!-- 1. Connect AI API -->
+        <section id="set-card-api" class="set-card" data-set="api">
+          <button class="set-pill" type="button" data-set-toggle="api" aria-expanded="false" aria-controls="set-body-api">
+            <span class="set-ic ic-api" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+            </span>
+            <span class="set-copy">
+              <span class="set-title">Connect AI API</span>
+              <span id="set-sub-api" class="set-sub">Gemini, OpenAI, Claude, OpenRouter</span>
+            </span>
+            <span id="set-badge-api" class="set-badge hidden">Active</span>
+            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="set-body-api" class="set-body hidden">
             <div class="two-col">
               <div class="field">
-                <label for="bot-user">Bot username</label>
-                <input id="bot-user" type="text" placeholder="mybot" />
+                <label for="ai-provider">Provider</label>
+                <select id="ai-provider">
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai">OpenAI</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                </select>
               </div>
               <div class="field">
-                <label for="bot-oauth">OAuth token</label>
-                <input id="bot-oauth" type="password" placeholder="oauth:..." />
+                <div class="label-row">
+                  <label for="ai-key">API key <span id="key-saved-tag" class="ok-txt hidden">Saved</span></label>
+                  <a id="key-help-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="mini-link">Get key</a>
+                </div>
+                <input id="ai-key" type="password" placeholder="AIza..." />
+              </div>
+            </div>
+            <div class="field">
+              <label for="ai-model">Model</label>
+              <div class="row">
+                <input id="ai-model" list="model-options" type="text" value="gemini-flash-latest" />
+                <datalist id="model-options"></datalist>
+                <button id="btn-fetch-models" class="btn secondary sm" type="button">Fetch</button>
               </div>
             </div>
             <label class="check-row">
-              <input id="reply-chat" type="checkbox" checked />
-              Reply in Twitch chat when prompts run
+              <input id="turbo-mode" type="checkbox" checked />
+              Fast mode (lowest latency on Flash models)
             </label>
+            <div class="row wrap">
+              <button id="btn-save-api" class="btn primary sm" type="button">Save &amp; Connect</button>
+              <button id="btn-clear-key" class="btn secondary sm hidden" type="button">Clear key</button>
+              <button id="btn-use-demo" class="btn ghost sm hidden" type="button">Use 3D Demo</button>
+            </div>
+            <p class="help">Stored locally in your browser only — or paste any API key straight into chat.</p>
           </div>
-        </details>
-      </section>
+        </section>
 
-      <!-- 3. Chat & Update Rules -->
-      <section class="drawer-section">
-        <h3>3. Rules &amp; Moderation</h3>
-        <div class="two-col">
-          <div class="field">
-            <label for="cmd-prefix">Prompt command</label>
-            <input id="cmd-prefix" type="text" value="@ai" title="Use * for every chat message" />
+        <!-- 2. Connect AI Agent -->
+        <section id="set-card-agent" class="set-card" data-set="agent">
+          <button class="set-pill" type="button" data-set-toggle="agent" aria-expanded="false" aria-controls="set-body-agent">
+            <span class="set-ic ic-agent" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
+            </span>
+            <span class="set-copy">
+              <span class="set-title">Connect AI Agent</span>
+              <span id="set-sub-agent" class="set-sub">Antigravity, Claude Code, Codex, Cursor</span>
+            </span>
+            <span id="set-badge-agent" class="set-badge hidden">Live</span>
+            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="set-body-agent" class="set-body hidden">
+            <div class="agent-status-row">
+              <span id="local-agent-dot" class="dot warn"></span>
+              <span id="local-agent-status">Waiting for AI agent to connect...</span>
+            </div>
+            <div class="field">
+              <label>Session URL (paste into 1 or more AI agents)</label>
+              <div class="row">
+                <input id="local-cmd-preview" class="mono" type="text" readonly />
+                <button id="btn-toggle-local-url" class="btn secondary sm" type="button">Show</button>
+                <button id="btn-copy-agent-url" class="btn primary sm" type="button">Copy URL</button>
+              </div>
+            </div>
+            <div class="row wrap">
+              <button id="btn-copy-agent-cmd" class="btn secondary sm" type="button">Copy CLI command</button>
+              <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">New session URL</button>
+            </div>
+            <p class="help warn-txt">Keep <code>#k=</code> private (masked on screen by default).</p>
           </div>
-          <div class="field">
-            <label for="cooldown">Cooldown (sec)</label>
-            <input id="cooldown" type="number" min="0" max="600" value="12" />
-          </div>
-        </div>
-        <div class="two-col">
-          <div class="field">
-            <label for="allowed-role">Twitch role filter</label>
-            <select id="allowed-role">
-              <option value="everyone">Everyone</option>
-              <option value="subscriber">Subs / VIP / Mods</option>
-              <option value="vip">VIPs / Mods</option>
-              <option value="mod">Mods only</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="render-strategy">3D update mode</label>
-            <select id="render-strategy">
-              <option value="auto">Instant 3D patch + full swap</option>
-              <option value="iterative">Always full rewrite</option>
-              <option value="fresh">Start fresh each prompt</option>
-            </select>
-          </div>
-        </div>
-        <label class="check-row">
-          <input id="approval-mode" type="checkbox" />
-          Approve prompts manually before running
-        </label>
-        <div class="field">
-          <label for="blocked-words">Blocked words (comma-separated)</label>
-          <input id="blocked-words" type="text" placeholder="word1, word2" />
-        </div>
-        <div class="field">
-          <label for="banned-users">Blocked usernames</label>
-          <input id="banned-users" type="text" placeholder="user1, user2" />
-        </div>
-        <div class="row">
-          <button id="btn-save-all" class="btn primary full" type="button">Save settings</button>
-        </div>
-      </section>
+        </section>
 
-      <!-- 4. Stream Links & Room -->
-      <section class="drawer-section">
-        <h3>4. Links &amp; Room</h3>
-        <div class="row wrap">
-          <button id="btn-copy-share" class="btn secondary sm" type="button">Copy room link</button>
-          <button id="btn-copy-obs" class="btn secondary sm" type="button">Copy OBS (&amp;hud=0)</button>
-          <button id="btn-code-download" class="btn secondary sm" type="button">Export HTML</button>
-          <button id="btn-reset" class="btn secondary sm danger-txt" type="button">Reset stage</button>
-        </div>
-        <div class="field">
-          <label for="room-code-input">Room code</label>
-          <div class="row">
-            <input id="room-code-input" type="text" autocomplete="off" />
-            <button id="btn-switch-room" class="btn secondary sm" type="button">Switch</button>
+        <!-- 3. Connect Twitch Chat -->
+        <section id="set-card-twitch" class="set-card" data-set="twitch">
+          <button class="set-pill" type="button" data-set-toggle="twitch" aria-expanded="false" aria-controls="set-body-twitch">
+            <span class="set-ic ic-twitch" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2H3v16h5v4l4-4h5l4-4V2z"/><line x1="11" y1="7" x2="11" y2="12"/><line x1="16" y1="7" x2="16" y2="12"/></svg>
+            </span>
+            <span class="set-copy">
+              <span class="set-title">Connect Twitch Chat</span>
+              <span id="set-sub-twitch" class="set-sub">Bridge live Twitch chat into your game</span>
+            </span>
+            <span id="set-badge-twitch" class="set-badge hidden">Live</span>
+            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="set-body-twitch" class="set-body hidden">
+            <div class="field">
+              <label for="twitch-channel">Twitch channel name</label>
+              <input id="twitch-channel" type="text" placeholder="e.g. shroud" />
+            </div>
+            <details class="sub-details">
+              <summary>Optional: Bot replies back to Twitch chat</summary>
+              <div class="sub-body">
+                <div class="two-col">
+                  <div class="field">
+                    <label for="bot-user">Bot username</label>
+                    <input id="bot-user" type="text" placeholder="mybot" />
+                  </div>
+                  <div class="field">
+                    <label for="bot-oauth">OAuth token</label>
+                    <input id="bot-oauth" type="password" placeholder="oauth:..." />
+                  </div>
+                </div>
+                <label class="check-row">
+                  <input id="reply-chat" type="checkbox" checked />
+                  Reply in Twitch chat when prompts run
+                </label>
+              </div>
+            </details>
+            <div class="row wrap">
+              <button id="btn-save-twitch" class="btn primary sm" type="button">Connect Twitch</button>
+              <button id="btn-disconnect-twitch" class="btn secondary sm hidden" type="button">Disconnect</button>
+            </div>
           </div>
-        </div>
-        <div class="drawer-links">
-          <a href="./ai.md" target="_blank" rel="noopener">ai.md</a>
-          <a href="./rooms/">Rooms</a>
-          <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
-          <span class="app-ver-foot mono">v2.1.0</span>
-        </div>
-      </section>
+        </section>
+
+        <!-- 4. Chat Rules & Moderation -->
+        <section id="set-card-rules" class="set-card" data-set="rules">
+          <button class="set-pill" type="button" data-set-toggle="rules" aria-expanded="false" aria-controls="set-body-rules">
+            <span class="set-ic ic-rules" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+            </span>
+            <span class="set-copy">
+              <span class="set-title">Chat Rules &amp; Mods</span>
+              <span id="set-sub-rules" class="set-sub">12s cooldown · Everyone</span>
+            </span>
+            <span id="set-badge-rules" class="set-badge mono">@ai</span>
+            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="set-body-rules" class="set-body hidden">
+            <div class="two-col">
+              <div class="field">
+                <label for="cmd-prefix">Prompt command</label>
+                <input id="cmd-prefix" type="text" value="@ai" title="Use * for every chat message" />
+              </div>
+              <div class="field">
+                <label for="cooldown">Cooldown (sec)</label>
+                <input id="cooldown" type="number" min="0" max="600" value="12" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="field">
+                <label for="allowed-role">Twitch role filter</label>
+                <select id="allowed-role">
+                  <option value="everyone">Everyone</option>
+                  <option value="subscriber">Subs / VIP / Mods</option>
+                  <option value="vip">VIPs / Mods</option>
+                  <option value="mod">Mods only</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="render-strategy">3D update mode</label>
+                <select id="render-strategy">
+                  <option value="auto">Instant 3D patch + full swap</option>
+                  <option value="iterative">Always full rewrite</option>
+                  <option value="fresh">Start fresh each prompt</option>
+                </select>
+              </div>
+            </div>
+            <label class="check-row">
+              <input id="approval-mode" type="checkbox" />
+              Approve prompts manually before running
+            </label>
+            <div class="field">
+              <label for="blocked-words">Blocked words (comma-separated)</label>
+              <input id="blocked-words" type="text" placeholder="word1, word2" />
+            </div>
+            <div class="field">
+              <label for="banned-users">Blocked usernames</label>
+              <input id="banned-users" type="text" placeholder="user1, user2" />
+            </div>
+            <button id="btn-save-rules" class="btn primary full" type="button">Save rules</button>
+          </div>
+        </section>
+
+        <!-- 5. Room, Links & Stage -->
+        <section id="set-card-room" class="set-card" data-set="room">
+          <button class="set-pill" type="button" data-set-toggle="room" aria-expanded="false" aria-controls="set-body-room">
+            <span class="set-ic ic-room" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            </span>
+            <span class="set-copy">
+              <span class="set-title">Room &amp; Stage</span>
+              <span id="set-sub-room" class="set-sub">Links, OBS overlay, Export, Reset</span>
+            </span>
+            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="set-body-room" class="set-body hidden">
+            <div class="action-pill-grid">
+              <button id="btn-copy-share" class="action-pill" type="button">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+                <span>Room link</span>
+              </button>
+              <button id="btn-copy-obs" class="action-pill" type="button">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                <span>OBS overlay</span>
+              </button>
+              <button id="btn-code-download" class="action-pill" type="button">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>Export HTML</span>
+              </button>
+              <button id="btn-reset" class="action-pill danger-pill" type="button">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+                <span>Reset stage</span>
+              </button>
+            </div>
+            <div class="field">
+              <label for="room-code-input">Room code</label>
+              <div class="row">
+                <input id="room-code-input" type="text" autocomplete="off" />
+                <button id="btn-switch-room" class="btn secondary sm" type="button">Switch</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="drawer-links">
+        <a href="./ai.md" target="_blank" rel="noopener">ai.md</a>
+        <a href="./rooms/">Rooms</a>
+        <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+        <span class="app-ver-foot mono">v2.1.0</span>
+      </div>
     </div>
   </aside>
 
