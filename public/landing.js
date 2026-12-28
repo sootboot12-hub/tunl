@@ -345,17 +345,16 @@ function appendChatRow(msg) {
   feed.scrollTop = feed.scrollHeight;
 }
 
-// Shared Left Sidebar UI Controls (Tabs + Collapse)
+const ICON_PAUSE = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
+const ICON_PLAY = '<svg class="ic" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
+const ICON_EYE = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>';
+const ICON_EYE_OFF = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>';
+
+// Shared Floating Dock Overlay UI Controls (Tabs + Collapse + Popovers)
 function wireCommonUi() {
   const sidebar = $('chat-sidebar');
   const floatBtn = $('btn-float-chat');
-  const toggleChat = () => {
-    const hidden = sidebar.classList.toggle('hidden');
-    floatBtn.classList.toggle('hidden', !hidden);
-  };
-  $('btn-toggle-chat').addEventListener('click', toggleChat);
-  $('btn-collapse-chat').addEventListener('click', toggleChat);
-  floatBtn.addEventListener('click', toggleChat);
+  const codeToggleBtn = $('btn-toggle-code');
 
   const tabs = [
     ['tab-chat', 'panel-chat'],
@@ -363,23 +362,67 @@ function wireCommonUi() {
     ['tab-queue', 'panel-queue'],
     ['tab-history', 'panel-history'],
   ];
-  for (const [tId, pId] of tabs) {
-    $(tId)?.addEventListener('click', () => {
-      for (const [ot, op] of tabs) {
-        $(ot)?.classList.toggle('active', ot === tId);
-        $(op)?.classList.toggle('hidden', op !== pId);
-      }
-    });
+
+  function activateTab(tId) {
+    if (sidebar.classList.contains('hidden')) {
+      sidebar.classList.remove('hidden');
+      floatBtn.classList.add('hidden');
+    }
+    for (const [ot, op] of tabs) {
+      $(ot)?.classList.toggle('active', ot === tId);
+      $(op)?.classList.toggle('hidden', ot !== tId);
+    }
+    const isCode = tId === 'tab-code';
+    sidebar.classList.toggle('code-open', isCode);
+    codeToggleBtn?.classList.toggle('active', isCode);
   }
+
+  const toggleChat = () => {
+    const hidden = sidebar.classList.toggle('hidden');
+    floatBtn.classList.toggle('hidden', !hidden);
+    if (hidden) codeToggleBtn?.classList.remove('active');
+    else codeToggleBtn?.classList.toggle('active', $('tab-code')?.classList.contains('active'));
+  };
+
+  $('btn-collapse-chat')?.addEventListener('click', toggleChat);
+  floatBtn?.addEventListener('click', toggleChat);
+
+  for (const [tId] of tabs) {
+    $(tId)?.addEventListener('click', () => activateTab(tId));
+  }
+
+  codeToggleBtn?.addEventListener('click', () => {
+    const isCodeOpen = !sidebar.classList.contains('hidden') && $('tab-code')?.classList.contains('active');
+    activateTab(isCodeOpen ? 'tab-chat' : 'tab-code');
+  });
+
+  // Compact Name popover toggle
+  const namePop = $('name-popover');
+  const nameBtn = $('btn-edit-name');
+  nameBtn?.addEventListener('click', () => {
+    const hidden = namePop.classList.toggle('hidden');
+    nameBtn.classList.toggle('active', !hidden);
+    if (!hidden) $('chat-name')?.focus();
+  });
+
+  // Compact Quick Prompts toggle
+  const quickRow = $('quick-row');
+  const quickBtn = $('btn-toggle-quick');
+  quickBtn?.addEventListener('click', () => {
+    const hidden = quickRow.classList.toggle('hidden');
+    quickBtn.classList.toggle('active', !hidden);
+  });
 
   // Saved display name
   const defaultName = isViewerMode
     ? (localStorage.getItem(VIEWER_NAME_KEY) || `player${Math.floor(100 + Math.random() * 899)}`)
     : (localStorage.getItem(VIEWER_NAME_KEY) || saved.twitchChannel || 'GameDev');
   $('chat-name').value = defaultName;
+  if (nameBtn) nameBtn.title = `Name: ${defaultName}`;
   $('chat-name').addEventListener('change', () => {
     const clean = $('chat-name').value.trim().slice(0, 24) || 'GameDev';
     $('chat-name').value = clean;
+    if (nameBtn) nameBtn.title = `Name: ${clean}`;
     localStorage.setItem(VIEWER_NAME_KEY, clean);
   });
 
@@ -389,6 +432,8 @@ function wireCommonUi() {
     if (quick) {
       $('chat-input').value = quick;
       $('chat-form').requestSubmit();
+      quickRow?.classList.add('hidden');
+      quickBtn?.classList.remove('active');
     }
   });
 }
@@ -407,6 +452,8 @@ async function bootViewerMode() {
   $('host-toolbar').classList.add('hidden');
   $('viewer-toolbar').classList.remove('hidden');
   $('tab-code').classList.add('hidden');
+  $('btn-pause')?.classList.add('hidden');
+  $('btn-reset')?.classList.add('hidden');
   $('ai-quick-bar')?.classList.add('hidden');
   $('role-hint').textContent = isPlayOnlyMode ? 'Play only' : 'Viewer';
   $('room-pill').textContent = paramRoom;
@@ -416,9 +463,10 @@ async function bootViewerMode() {
     // Full-screen playable 3D game immediately — chat optional & read-only (no !prompt edits)
     $('chat-sidebar').classList.add('hidden');
     $('btn-float-chat').classList.remove('hidden');
-    $('btn-float-chat').textContent = 'Chat';
-    $('chat-banner').textContent = 'Playable only mode — play & chat freely (editing disabled)';
+    if ($('float-chat-label')) $('float-chat-label').textContent = 'Chat';
+    $('chat-banner').textContent = 'Playable only — chat freely (editing disabled)';
     $('quick-row').classList.add('hidden');
+    $('btn-toggle-quick')?.classList.add('hidden');
     $('chat-input').placeholder = 'Send a chat message...';
     $('tab-queue').classList.add('hidden');
   }
@@ -843,24 +891,30 @@ async function bootHostMode() {
   function renderHeaderState() {
     $('room-pill').textContent = state.roomCode;
     renderChatBanner();
-    $('btn-pause').textContent = paused ? 'Resume' : 'Pause';
+    const pauseBtn = $('btn-pause');
+    if (pauseBtn) {
+      pauseBtn.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
+      pauseBtn.title = paused ? 'Resume queue' : 'Pause queue';
+      pauseBtn.setAttribute('aria-label', pauseBtn.title);
+      pauseBtn.classList.toggle('active', paused);
+    }
     $('btn-clear-queue').classList.toggle('hidden', queue.length === 0);
 
     const ep = $('engine-pill');
     if (state.aiEngine === 'local') {
-      ep.textContent = localAgentConnected ? `${localAgentName} live` : 'AI Agent (waiting)';
-      ep.className = `meta-pill hide-sm ${localAgentConnected ? 'ok-pill' : ''}`;
+      ep.textContent = localAgentConnected ? `${localAgentName} live` : 'AI waiting';
+      ep.className = `meta-pill hide-md ${localAgentConnected ? 'ok-pill' : ''}`;
     } else if (state.aiEngine === 'api' && state.aiApiKey) {
       ep.textContent = `${getProviderMeta(state.aiProvider).name}`;
-      ep.className = 'meta-pill hide-sm ok-pill';
+      ep.className = 'meta-pill hide-md ok-pill';
     } else {
-      ep.textContent = 'Demo 3D';
-      ep.className = 'meta-pill hide-sm';
+      ep.textContent = 'Demo';
+      ep.className = 'meta-pill hide-md';
     }
 
     const tp = $('twitch-pill');
     if (state.twitchChannel) {
-      tp.textContent = `Twitch #${state.twitchChannel}${twitchStatus === 'connected' ? '' : ` (${twitchStatus})`}`;
+      tp.textContent = `#${state.twitchChannel}${twitchStatus === 'connected' ? '' : ` (${twitchStatus})`}`;
       tp.classList.remove('hidden');
     } else {
       tp.classList.add('hidden');
@@ -872,7 +926,7 @@ async function bootHostMode() {
       connectBtn.classList.toggle('connected', localAgentConnected);
       $('top-ai-dot').className = `dot ${localAgentConnected ? 'connected' : 'warn'}`;
       $('top-ai-label').textContent = localAgentConnected
-        ? (localAgentName === 'AI' ? 'AI Connected' : localAgentName)
+        ? (localAgentName === 'AI' ? 'AI Live' : localAgentName)
         : 'Connect AI';
     }
     $('ai-quick-bar')?.classList.toggle('hidden', localAgentConnected);
@@ -894,7 +948,12 @@ async function bootHostMode() {
     if ($('ai-session-url')) {
       $('ai-session-url').value = aiUrlRevealed ? getAgentSessionUrl() : getMaskedAgentSessionUrl();
     }
-    if ($('btn-ai-toggle-reveal')) $('btn-ai-toggle-reveal').textContent = aiUrlRevealed ? 'Hide' : 'Show';
+    const revealBtn = $('btn-ai-toggle-reveal');
+    if (revealBtn) {
+      revealBtn.innerHTML = aiUrlRevealed ? ICON_EYE_OFF : ICON_EYE;
+      revealBtn.title = aiUrlRevealed ? 'Hide secret key' : 'Show secret key';
+      revealBtn.classList.toggle('active', aiUrlRevealed);
+    }
   }
 
   function renderQueueAndHistory() {
@@ -1750,9 +1809,10 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     const ok = await copyToClipboard(getAgentSessionUrl());
     if (!ok) return showToast('Could not copy to clipboard', true);
     if (btn) {
-      const prev = btn.textContent;
-      btn.textContent = 'Copied ✓';
-      setTimeout(() => { btn.textContent = prev; }, 1800);
+      const labelEl = btn.querySelector('span') || btn;
+      const prev = labelEl.textContent;
+      labelEl.textContent = 'Copied ✓';
+      setTimeout(() => { labelEl.textContent = prev; }, 1800);
     }
     showToast(`Copied ${state.roomCode} session URL — paste into any AI agent!`);
   }

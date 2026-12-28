@@ -747,29 +747,30 @@ export function buildStarterHtml(commandPrefix = '!prompt') {
   }
   canvas { display: block; width: 100%; height: 100%; }
   .overlay {
-    position: fixed; left: 20px; bottom: 20px; z-index: 5;
-    display: flex; flex-direction: column; gap: 6px;
-    padding: 12px 15px; border-radius: 10px;
-    background: rgba(17, 17, 20, 0.78);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    backdrop-filter: blur(8px);
-    pointer-events: none; max-width: 420px;
+    position: fixed; right: 16px; bottom: 16px; z-index: 5;
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 9px 13px; border-radius: 10px;
+    background: rgba(14, 14, 18, 0.56);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    backdrop-filter: blur(10px);
+    pointer-events: none; max-width: 300px; text-align: right;
   }
-  .row { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #a1a1aa; font-weight: 600; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
-  .title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; color: #fafafa; }
+  .row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 10.5px; color: #a1a1aa; font-weight: 600; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; }
+  .title { font-size: 13px; font-weight: 700; letter-spacing: -0.01em; color: #fafafa; }
   .cmd {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px; color: #d4d4d8;
+    font-size: 11px; color: #d4d4d8;
   }
   .cmd b { color: #fafafa; }
+  @media (max-width: 720px) { .overlay { display: none; } }
 </style>
 </head>
 <body>
 <div class="overlay" id="stage-overlay">
-  <div class="row"><span class="dot"></span> 3D Three.js Stage Ready · Drag to orbit</div>
-  <div class="title" id="stage-title">Waiting for Twitch chat</div>
-  <div class="cmd">Type <b>${safePrefix}</b> make a 3d space shooter · or add a giant robot</div>
+  <div class="row"><span class="dot"></span> 3D Stage Ready · Drag to orbit</div>
+  <div class="title" id="stage-title">Waiting for prompt or AI agent</div>
+  <div class="cmd">Type <b>${safePrefix}</b> &lt;idea&gt;</div>
 </div>
 <script>
 (function () {
