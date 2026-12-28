@@ -1876,7 +1876,7 @@ async function bootHostMode() {
     const slot = $('plugin-pills-slot');
     if (!slot || !pluginHost) return;
     const list = pluginHost.list();
-    const sig = list.map((p) => `${p.manifest.id}@${p.manifest.version}`).join('|');
+    const sig = list.map((p) => `${p.manifest.id}@${p.manifest.version}:${p.updatedAt || 0}`).join('|');
     if (sig === renderedPluginSignature) {
       updatePluginPillStatuses();
       return;
@@ -1968,6 +1968,13 @@ async function bootHostMode() {
       discBtn.textContent = m.disconnectAction || 'Disconnect';
       discBtn.dataset.pluginDisconnect = m.id;
 
+      const updBtn = document.createElement('button');
+      updBtn.className = 'btn secondary sm';
+      updBtn.type = 'button';
+      updBtn.textContent = 'Update';
+      updBtn.title = 'Fetch latest version from plugin source';
+      updBtn.dataset.pluginUpdate = m.id;
+
       const rmBtn = document.createElement('button');
       rmBtn.className = 'btn ghost sm danger-txt';
       rmBtn.type = 'button';
@@ -1975,7 +1982,7 @@ async function bootHostMode() {
       rmBtn.textContent = 'Remove';
       rmBtn.dataset.pluginRemove = m.id;
 
-      actions.append(saveBtn, discBtn, rmBtn);
+      actions.append(saveBtn, discBtn, updBtn, rmBtn);
       body.appendChild(actions);
 
       const foot = document.createElement('div');
@@ -2948,6 +2955,39 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const rec = pluginHost.get(id);
       pluginHost.setEnabled(id, false);
       showToast(`Disconnected ${rec?.manifest?.name || id}`);
+      return;
+    }
+    const updBtn = ev.target.closest?.('[data-plugin-update]');
+    if (updBtn && pluginHost) {
+      const id = updBtn.dataset.pluginUpdate;
+      const rec = pluginHost.get(id);
+      if (!rec) return;
+      const prevTxt = updBtn.textContent;
+      updBtn.disabled = true;
+      updBtn.textContent = 'Updating...';
+      pluginHost.refreshPlugin(id)
+        .then((res) => {
+          if (res.needsApproval) {
+            renderPluginInstallPreview(res.pkg);
+            openSettingsPill('plugins');
+            showToast(`${rec.manifest.name} v${res.pkg.manifest.version} requests new permissions — review to update`);
+            return;
+          }
+          syncPluginPillCards();
+          openSettingsPill(`plugin:${id}`);
+          showToast(
+            res.updated
+              ? `Updated ${rec.manifest.name} (v${res.prevVersion} → v${res.nextVersion})`
+              : `${rec.manifest.name} reloaded (latest v${res.nextVersion})`,
+          );
+        })
+        .catch((err) => {
+          showToast(`Update failed: ${err.message}`, true);
+        })
+        .finally(() => {
+          updBtn.disabled = false;
+          updBtn.textContent = prevTxt;
+        });
       return;
     }
     const rmBtn = ev.target.closest?.('[data-plugin-remove]');

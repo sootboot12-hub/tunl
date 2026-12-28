@@ -213,11 +213,17 @@ export function validateManifest(raw, manifestUrl) {
   };
 }
 
-export async function fetchPluginManifest(rawInput) {
+export async function fetchPluginManifest(rawInput, { bustCache = false } = {}) {
   const manifestUrl = resolvePluginManifestUrl(rawInput);
+  let fetchUrl = manifestUrl;
+  if (bustCache) {
+    const u = new URL(manifestUrl);
+    u.searchParams.set('_cb', String(Date.now()));
+    fetchUrl = u.href;
+  }
   let res;
   try {
-    res = await fetch(manifestUrl, { cache: 'no-store' });
+    res = await fetch(fetchUrl, { cache: 'no-store' });
   } catch {
     throw new Error(`Could not fetch ${manifestUrl} (check CORS / GitHub Pages)`);
   }
@@ -352,7 +358,7 @@ export class TunlPluginHost {
     for (const rec of [...this.plugins.values()]) {
       if (!rec.manifestUrl) continue;
       try {
-        const latest = await fetchPluginManifest(rec.manifestUrl);
+        const latest = await fetchPluginManifest(rec.manifestUrl, { bustCache: true });
         if (latest.manifest.id !== rec.manifest.id) continue;
         const approved = new Set(rec.manifest.permissions || []);
         const hasNewPerm = (latest.manifest.permissions || []).some((p) => !approved.has(p));
@@ -360,12 +366,46 @@ export class TunlPluginHost {
         if (latest.manifest.version !== rec.manifest.version || latest.entryUrl !== rec.entryUrl) {
           rec.manifest = latest.manifest;
           rec.entryUrl = latest.entryUrl;
+          rec.config = { ...defaultConfigForManifest(latest.manifest), ...(rec.config || {}) };
+          rec.updatedAt = Date.now();
           this.persist();
-          if (rec.enabled) this._mount(rec);
+          if (rec.enabled) this._mount(rec, { bustCache: true });
           this.onChange();
         }
       } catch {}
     }
+  }
+
+  async refreshPlugin(id) {
+    const rec = this.plugins.get(id);
+    if (!rec) throw new Error('Plugin not found');
+    if (!rec.manifestUrl) throw new Error('Plugin has no source manifest URL');
+
+    const latest = await fetchPluginManifest(rec.manifestUrl, { bustCache: true });
+    if (latest.manifest.id !== rec.manifest.id) {
+      throw new Error(`Manifest ID mismatch (expected ${rec.manifest.id}, got ${latest.manifest.id})`);
+    }
+    const approved = new Set(rec.manifest.permissions || []);
+    const hasNewPerm = (latest.manifest.permissions || []).some((p) => !approved.has(p));
+    if (hasNewPerm) {
+      return { needsApproval: true, pkg: latest };
+    }
+
+    const prevVersion = rec.manifest.version;
+    rec.manifest = latest.manifest;
+    rec.entryUrl = latest.entryUrl;
+    rec.config = { ...defaultConfigForManifest(latest.manifest), ...(rec.config || {}) };
+    rec.updatedAt = Date.now();
+    this.persist();
+    if (rec.enabled) this._mount(rec, { bustCache: true });
+    this.onChange();
+    return {
+      needsApproval: false,
+      updated: prevVersion !== latest.manifest.version,
+      prevVersion,
+      nextVersion: latest.manifest.version,
+      rec,
+    };
   }
 
   persist() {
@@ -490,13 +530,21 @@ export class TunlPluginHost {
     }
   }
 
-  _mount(rec) {
+  _mount(rec, { bustCache = false } = {}) {
     this._unmount(rec);
     const iframe = document.createElement('iframe');
     iframe.setAttribute('sandbox', 'allow-scripts');
     iframe.setAttribute('referrerpolicy', 'no-referrer');
     iframe.title = `Plugin: ${rec.manifest.name}`;
-    iframe.src = rec.entryUrl;
+    let src = rec.entryUrl;
+    if (bustCache) {
+      try {
+        const u = new URL(rec.entryUrl);
+        u.searchParams.set('_cb', String(Date.now()));
+        src = u.href;
+      } catch {}
+    }
+    iframe.src = src;
     rec.iframe = iframe;
     rec.ready = false;
     rec.status = 'connecting';
