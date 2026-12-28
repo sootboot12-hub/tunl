@@ -24,6 +24,8 @@ import {
 import {
   PROVIDERS,
   getProviderMeta,
+  detectApiKey,
+  maskApiKey,
   fetchProviderModels,
   streamProviderText,
 } from './live/providers.js';
@@ -584,11 +586,37 @@ async function bootViewerMode() {
     showToast('Requested live snapshot...');
   });
 
+  // Prevent viewers from accidentally leaking an API key into public chat
+  function blockViewerKeyPaste() {
+    $('chat-input').value = '';
+    showToast('Blocked API key from public chat — click + New to use your own key', true);
+  }
+
+  $('chat-input').addEventListener('paste', (ev) => {
+    const pasted = ev.clipboardData?.getData('text') || '';
+    if (detectApiKey(pasted)) {
+      ev.preventDefault();
+      blockViewerKeyPaste();
+    }
+  });
+
+  $('chat-input').addEventListener('input', (ev) => {
+    const isPasteLike = ev.inputType === 'insertFromPaste' || ev.inputType === 'insertFromDrop' || (typeof ev.data === 'string' && ev.data.length >= 24);
+    if (isPasteLike && detectApiKey($('chat-input').value)) {
+      blockViewerKeyPaste();
+    }
+  });
+
   // Viewers send messages directly into Collective Chat over wss://tunl.ac/ws!
   $('chat-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const text = $('chat-input').value.trim();
-    if (!text) return;
+    const raw = $('chat-input').value.trim();
+    if (!raw) return;
+    if (detectApiKey(raw)) {
+      blockViewerKeyPaste();
+      return;
+    }
+    const text = raw.slice(0, 260);
     const displayName = $('chat-name').value.trim().slice(0, 24) || 'Viewer';
     const msgId = `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     $('chat-input').value = '';
@@ -829,9 +857,14 @@ async function bootHostMode() {
   function updateChatPlaceholder() {
     const input = $('chat-input');
     if (!input) return;
-    input.placeholder = state.commandPrefix === '*'
-      ? 'Type any idea to build live...'
-      : `Chat or ${state.commandPrefix} <idea>...`;
+    const hasAi = localAgentConnected || (state.aiEngine === 'api' && Boolean(state.aiApiKey));
+    if (state.commandPrefix === '*') {
+      input.placeholder = hasAi ? 'Type any idea to build live...' : 'Type an idea or paste API key...';
+    } else {
+      input.placeholder = hasAi
+        ? `Chat or ${state.commandPrefix} <idea>...`
+        : `Chat, ${state.commandPrefix}, or paste API key...`;
+    }
   }
 
   function renderRecentSessionsList() {
@@ -880,12 +913,16 @@ async function bootHostMode() {
 
     // Top bar Connect AI button
     const connectBtn = $('btn-connect-ai');
+    const apiActive = state.aiEngine === 'api' && Boolean(state.aiApiKey);
+    const aiReady = localAgentConnected || apiActive;
     if (connectBtn) {
-      connectBtn.classList.toggle('connected', localAgentConnected);
-      $('top-ai-dot').className = `dot ${localAgentConnected ? 'connected' : 'warn'}`;
+      connectBtn.classList.toggle('connected', aiReady);
+      $('top-ai-dot').className = `dot ${aiReady ? 'connected' : 'warn'}`;
       $('top-ai-label').textContent = localAgentConnected
         ? (localAgentName === 'AI' ? 'AI Live' : localAgentName)
-        : 'Connect AI';
+        : apiActive
+          ? (getProviderMeta(state.aiProvider).shortName || getProviderMeta(state.aiProvider).name)
+          : 'Connect AI';
     }
 
     // Connect AI Modal + Settings Local AI fields
@@ -1292,6 +1329,8 @@ async function bootHostMode() {
   function handleIncomingChat(msg) {
     const text = String(msg.message || '').trim();
     if (!text) return;
+    // Never rebroadcast leaked API keys from viewers or external chat bridges
+    if (detectApiKey(text)) return;
     const isMod = Boolean(msg.roles?.mod || msg.roles?.broadcaster || msg.source === 'host');
 
     if (isMod && /^!(undo|rollback)$/i.test(text)) {
@@ -1786,7 +1825,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-share').addEventListener('click', openShare);
   $('btn-close-share').addEventListener('click', closeShare);
   $('share-backdrop').addEventListener('click', closeShare);
-  $('btn-connect-ai')?.addEventListener('click', openAiModal);
+  $('btn-connect-ai')?.addEventListener('click', () => {
+    if (state.aiEngine === 'api' && state.aiApiKey && !localAgentConnected) {
+      openDrawer();
+      selectEngineTab('api');
+      return;
+    }
+    openAiModal();
+  });
   $('btn-close-ai')?.addEventListener('click', closeAiModal);
   $('ai-backdrop')?.addEventListener('click', closeAiModal);
   $('btn-ai-copy-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
@@ -2006,12 +2052,60 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     queue.length = 0; pendingApproval.length = 0; emitQueue();
   });
 
+  // Direct API key paste into chat (saved locally in browser — never broadcast to chat/relay!)
+  function applyPastedApiKey({ provider, apiKey }) {
+    const prevProvider = state.aiProvider;
+    const pm = getProviderMeta(provider);
+    state.aiEngine = 'api';
+    state.aiProvider = pm.id;
+    state.aiApiKey = apiKey;
+    if (prevProvider !== pm.id || !state.aiModel) {
+      state.aiModel = pm.defaultModel;
+    }
+    selectEngineTab('api');
+    persist();
+    hydrateDrawer();
+    appendChatRow({
+      id: `key-${Date.now().toString(36)}`,
+      displayName: 'tunl',
+      color: '#22c55e',
+      message: `${pm.name} key saved locally (${maskApiKey(apiKey)} · ${state.aiModel}). Never sent to chat — ready for ${state.commandPrefix}!`,
+      source: 'agent',
+      kind: 'system',
+    });
+    showToast(`${pm.shortName || pm.name} connected (${state.aiModel})`);
+  }
+
+  $('chat-input').addEventListener('paste', (ev) => {
+    const pasted = ev.clipboardData?.getData('text') || '';
+    const detected = detectApiKey(pasted);
+    if (!detected) return;
+    ev.preventDefault();
+    $('chat-input').value = '';
+    applyPastedApiKey(detected);
+  });
+
+  $('chat-input').addEventListener('input', (ev) => {
+    const isPasteLike = ev.inputType === 'insertFromPaste' || ev.inputType === 'insertFromDrop' || (typeof ev.data === 'string' && ev.data.length >= 24);
+    if (!isPasteLike) return;
+    const detected = detectApiKey($('chat-input').value);
+    if (!detected) return;
+    $('chat-input').value = '';
+    applyPastedApiKey(detected);
+  });
+
   // Host sends into Collective Chat
   $('chat-form').addEventListener('submit', (ev) => {
     ev.preventDefault();
-    const text = $('chat-input').value.trim();
-    if (!text) return;
+    const raw = $('chat-input').value.trim();
+    if (!raw) return;
     $('chat-input').value = '';
+    const detected = detectApiKey(raw);
+    if (detected) {
+      applyPastedApiKey(detected);
+      return;
+    }
+    const text = raw.slice(0, 260);
     const displayName = $('chat-name').value.trim().slice(0, 24) || 'GameDev';
     handleIncomingChat({
       id: `h-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
@@ -2069,7 +2163,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     id: 'welcome-sys',
     displayName: 'tunl',
     color: '#bf94ff',
-    message: `Session ${state.roomCode} is live. Click Connect AI to pair an agent, or type "${state.commandPrefix} add a giant 3d mecha robot".`,
+    message: `Session ${state.roomCode} is live. Paste an API key here, click Connect AI, or type "${state.commandPrefix} add a giant 3d mecha robot".`,
     source: 'agent',
     kind: 'system',
   });

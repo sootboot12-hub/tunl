@@ -5,6 +5,7 @@ export const PROVIDERS = {
   gemini: {
     id: 'gemini',
     name: 'Google Gemini',
+    shortName: 'Gemini',
     defaultModel: 'gemini-flash-latest',
     models: ['gemini-flash-latest', 'gemini-pro-latest'],
     keyPlaceholder: 'AIza...',
@@ -14,6 +15,7 @@ export const PROVIDERS = {
   openai: {
     id: 'openai',
     name: 'OpenAI',
+    shortName: 'OpenAI',
     defaultModel: 'gpt-4.1-mini',
     models: ['gpt-4.1-mini', 'gpt-4o-mini', 'gpt-4.1', 'gpt-4o'],
     keyPlaceholder: 'sk-...',
@@ -23,6 +25,7 @@ export const PROVIDERS = {
   openrouter: {
     id: 'openrouter',
     name: 'OpenRouter (Any Model)',
+    shortName: 'OpenRouter',
     defaultModel: 'google/gemini-2.5-flash',
     models: [
       'google/gemini-2.5-flash',
@@ -37,6 +40,7 @@ export const PROVIDERS = {
   anthropic: {
     id: 'anthropic',
     name: 'Anthropic Claude',
+    shortName: 'Claude',
     defaultModel: 'claude-sonnet-4-20250514',
     models: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest'],
     keyPlaceholder: 'sk-ant-...',
@@ -44,6 +48,33 @@ export const PROVIDERS = {
     keyHint: 'Direct browser access via Anthropic API',
   },
 };
+
+const API_KEY_PATTERNS = [
+  { provider: 'openrouter', re: /(?:^|[^A-Za-z0-9_-])(sk-or-(?:v1-)?[A-Za-z0-9_-]{24,})(?=$|[^A-Za-z0-9_-])/ },
+  { provider: 'anthropic', re: /(?:^|[^A-Za-z0-9_-])(sk-ant-[A-Za-z0-9_-]{24,})(?=$|[^A-Za-z0-9_-])/ },
+  { provider: 'gemini', re: /(?:^|[^A-Za-z0-9_-])(AIza[0-9A-Za-z_-]{30,})(?=$|[^A-Za-z0-9_-])/ },
+  { provider: 'openai', re: /(?:^|[^A-Za-z0-9_-])(sk-(?:(?:proj|svcacct|admin|live|none)-[A-Za-z0-9_-]{30,}|[A-Za-z0-9]{32,}))(?=$|[^A-Za-z0-9_-])/ },
+];
+
+export function detectApiKey(raw) {
+  const text = String(raw || '').trim();
+  if (!text || text.length < 30) return null;
+  for (const { provider, re } of API_KEY_PATTERNS) {
+    const m = text.match(re);
+    if (!m) continue;
+    const key = m[1];
+    // Require random-key entropy (digit or mixed case) to avoid matching lowercase slugs
+    if (!/[0-9]/.test(key) && !(/[A-Z]/.test(key) && /[a-z]/.test(key))) continue;
+    return { provider, apiKey: key };
+  }
+  return null;
+}
+
+export function maskApiKey(key) {
+  const s = String(key || '').trim();
+  if (s.length <= 10) return '••••••••';
+  return `${s.slice(0, 4)}•••${s.slice(-4)}`;
+}
 
 export function getProviderMeta(id) {
   return PROVIDERS[id] || PROVIDERS.gemini;
