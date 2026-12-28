@@ -38,13 +38,19 @@ import {
   CoordWakeupClient,
 } from './live/coord.js';
 import { TunlMpBridge } from './live/mp-bridge.js';
+import {
+  ALLOWED_PERMISSIONS,
+  fetchPluginManifest,
+  buildSafeIconElement,
+  hexToRgba,
+  TunlPluginHost,
+} from './live/plugins.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
 const SESSION_KEY = 'tunl_live_session_v1';
 const RECENT_SESSIONS_KEY = 'tunl_recent_sessions_v1';
 const VIEWER_NAME_KEY = 'tunl_live_viewer_name';
-const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
 const ROLE_ORDER = { everyone: 0, subscriber: 1, vip: 2, mod: 3 };
 const DEFAULT_CMD_PREFIX = '@ai';
 
@@ -361,12 +367,7 @@ function appendChatRow(msg) {
   const row = document.createElement('div');
   row.className = `chat-msg ${msg.kind || 'chat'}`;
 
-  if (msg.source === 'twitch') {
-    const tag = document.createElement('span');
-    tag.className = 'src-tag twitch';
-    tag.textContent = 'TWITCH';
-    row.appendChild(tag);
-  } else if (msg.source === 'host') {
+  if (msg.source === 'host') {
     const tag = document.createElement('span');
     tag.className = 'src-tag host';
     tag.textContent = 'DEV';
@@ -375,6 +376,15 @@ function appendChatRow(msg) {
     const tag = document.createElement('span');
     tag.className = 'src-tag agent';
     tag.textContent = 'AI';
+    row.appendChild(tag);
+  } else if (msg.sourceLabel || (msg.source && msg.source !== 'tunl')) {
+    const tag = document.createElement('span');
+    tag.className = `src-tag${msg.source === 'twitch' ? ' twitch' : ''}`;
+    tag.textContent = String(msg.sourceLabel || msg.source).slice(0, 10).toUpperCase();
+    if (msg.sourceColor && /^#[0-9a-fA-F]{6}$/.test(msg.sourceColor)) {
+      tag.style.background = msg.sourceColor;
+      tag.style.color = '#fff';
+    }
     row.appendChild(tag);
   }
 
@@ -453,7 +463,7 @@ function wireCommonUi() {
   // Saved display name
   const defaultName = isViewerMode
     ? (localStorage.getItem(VIEWER_NAME_KEY) || `player${Math.floor(100 + Math.random() * 899)}`)
-    : (localStorage.getItem(VIEWER_NAME_KEY) || saved.twitchChannel || 'GameDev');
+    : (localStorage.getItem(VIEWER_NAME_KEY) || 'GameDev');
   $('chat-name').value = defaultName;
   if (nameBtn) nameBtn.title = `Name: ${defaultName}`;
   $('chat-name').addEventListener('change', () => {
@@ -787,10 +797,6 @@ async function bootHostMode() {
     aiProvider: initProvider,
     aiApiKey: String(saved.aiApiKey ?? saved.geminiApiKey ?? ''),
     aiModel: String(saved.aiModel ?? saved.geminiModel ?? PROVIDERS[initProvider].defaultModel),
-    twitchChannel: String(saved.twitchChannel || '').trim().toLowerCase().replace(/^#/, ''),
-    botUsername: String(saved.botUsername || ''),
-    botOauth: String(saved.botOauth || ''),
-    replyInChat: saved.replyInChat !== false,
     renderStrategy: ['auto', 'iterative', 'fresh'].includes(saved.renderStrategy) ? saved.renderStrategy : 'auto',
     allowedRole: ['everyone', 'subscriber', 'vip', 'mod'].includes(saved.allowedRole) ? saved.allowedRole : 'everyone',
     commandPrefix: (() => {
@@ -843,10 +849,6 @@ async function bootHostMode() {
         geminiApiKey: state.aiApiKey,
         geminiModel: state.aiModel,
         demoMode: state.aiEngine === 'demo',
-        twitchChannel: state.twitchChannel,
-        botUsername: state.botUsername,
-        botOauth: state.botOauth,
-        replyInChat: state.replyInChat,
         renderStrategy: state.renderStrategy,
         allowedRole: state.allowedRole,
         commandPrefix: state.commandPrefix,
@@ -889,11 +891,9 @@ async function bootHostMode() {
   let coordWakeup = null;
   let coordProvisionPromise = null;
   let coordRefreshTimer = null;
-  let twitchWs = null;
-  let twitchHb = null;
-  let twitchReconnect = null;
-  let twitchStatus = 'disconnected';
-  let lastReplyAt = 0;
+  let pluginHost = null;
+  let pendingPluginPreview = null;
+  let renderedPluginSignature = '';
   let localAgentConnected = false;
   let localAgentName = 'AI';
   let aiUrlRevealed = false;
@@ -1108,7 +1108,6 @@ async function bootHostMode() {
       sendSigned('state_sync', {
         info: {
           roomCode: state.roomCode,
-          twitchChannel: state.twitchChannel,
           commandPrefix: state.commandPrefix,
           localAgentOnline: localAgentConnected,
         },
@@ -1344,30 +1343,6 @@ async function bootHostMode() {
       }
     }
 
-    const twitchLive = Boolean(state.twitchChannel) && twitchStatus === 'connected';
-    $('set-card-twitch')?.classList.toggle('is-connected', twitchLive);
-    if ($('set-sub-twitch')) {
-      $('set-sub-twitch').textContent = state.twitchChannel
-        ? `#${state.twitchChannel}${state.botUsername ? ` · bot @${state.botUsername}` : ''}`
-        : 'Bridge live Twitch chat into your game';
-    }
-    const twitchBadge = $('set-badge-twitch');
-    if (twitchBadge) {
-      if (twitchLive) {
-        twitchBadge.textContent = 'Live';
-        twitchBadge.className = 'set-badge ok';
-      } else if (state.twitchChannel && twitchStatus === 'connecting') {
-        twitchBadge.textContent = 'Connecting';
-        twitchBadge.className = 'set-badge warn';
-      } else if (state.twitchChannel && twitchStatus === 'error') {
-        twitchBadge.textContent = 'Error';
-        twitchBadge.className = 'set-badge err';
-      } else {
-        twitchBadge.className = 'set-badge hidden';
-      }
-    }
-    $('btn-disconnect-twitch')?.classList.toggle('hidden', !state.twitchChannel);
-
     if ($('set-sub-rules')) {
       $('set-sub-rules').textContent = `${state.cooldownSeconds}s cooldown · ${state.approvalMode ? 'Manual approval' : state.allowedRole}`;
     }
@@ -1377,6 +1352,7 @@ async function bootHostMode() {
     if ($('set-sub-room')) {
       $('set-sub-room').textContent = `${state.roomCode} · Links, OBS, Export, Reset`;
     }
+    updatePluginPillStatuses();
   }
 
   function renderQueueAndHistory() {
@@ -1839,115 +1815,323 @@ async function bootHostMode() {
     transport.connect();
   }
 
-  // ---------- Optional Twitch IRC Chat Bridge ----------
-  function parseIrc(raw) {
-    let line = String(raw || '').replace(/\r?\n$/, '');
-    if (!line) return null;
-    const tags = {};
-    let idx = 0;
-    if (line.startsWith('@')) {
-      const sp = line.indexOf(' ');
-      if (sp === -1) return null;
-      for (const p of line.slice(1, sp).split(';')) {
-        const eq = p.indexOf('=');
-        if (eq !== -1) tags[p.slice(0, eq)] = p.slice(eq + 1).replace(/\\s/g, ' ').replace(/\\:/g, ';').replace(/\\\\/g, '\\');
-      }
-      idx = sp + 1;
+  // ---------- Sandboxed Plugin Pills & Live Bridge ----------
+  function buildPluginFieldNode(pluginId, field, value) {
+    if (field.type === 'checkbox') {
+      const lbl = document.createElement('label');
+      lbl.className = 'check-row';
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.checked = Boolean(value);
+      inp.dataset.pluginKey = field.key;
+      lbl.append(inp, document.createTextNode(field.label));
+      return lbl;
     }
-    let prefix = '';
-    if (line[idx] === ':') {
-      const sp = line.indexOf(' ', idx);
-      if (sp === -1) return null;
-      prefix = line.slice(idx + 1, sp);
-      idx = sp + 1;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'field';
+    const lbl = document.createElement('label');
+    lbl.textContent = field.label;
+    if (field.type === 'password') {
+      const savedTag = document.createElement('span');
+      savedTag.className = `ok-txt${value ? '' : ' hidden'}`;
+      savedTag.dataset.pluginSavedTag = field.key;
+      savedTag.textContent = 'Saved';
+      lbl.appendChild(savedTag);
     }
-    const tr = line.indexOf(' :', idx);
-    const middle = tr !== -1 ? line.slice(idx, tr) : line.slice(idx);
-    const parts = middle.trim().split(/\s+/).filter(Boolean);
-    const command = parts[0] || '';
-    const paramsArr = parts.slice(1);
-    if (tr !== -1) paramsArr.push(line.slice(tr + 2));
-    return { tags, prefix, command, params: paramsArr };
-  }
+    wrap.appendChild(lbl);
 
-  function disconnectTwitch() {
-    clearInterval(twitchHb);
-    clearTimeout(twitchReconnect);
-    if (twitchWs) { try { twitchWs.close(); } catch {} twitchWs = null; }
-    twitchStatus = 'disconnected';
-    renderHeaderState();
-  }
-
-  function sendTwitchReply(text) {
-    if (!twitchWs || twitchWs.readyState !== 1 || !state.botUsername || !state.botOauth || !state.twitchChannel) return;
-    if (Date.now() - lastReplyAt < 1800) return;
-    lastReplyAt = Date.now();
-    const clean = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 420);
-    if (clean) twitchWs.send(`PRIVMSG #${state.twitchChannel} :${clean}`);
-  }
-
-  function connectTwitch() {
-    disconnectTwitch();
-    if (!state.twitchChannel) return;
-    twitchStatus = 'connecting';
-    renderHeaderState();
-
-    const ws = new WebSocket(TWITCH_IRC_WS);
-    twitchWs = ws;
-    ws.onopen = () => {
-      if (twitchWs !== ws) return;
-      ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
-      if (state.botUsername && state.botOauth) {
-        const tok = state.botOauth.startsWith('oauth:') ? state.botOauth : `oauth:${state.botOauth}`;
-        ws.send(`PASS ${tok}`);
-        ws.send(`NICK ${state.botUsername.toLowerCase()}`);
-      } else {
-        ws.send('PASS SCHMOOPIIE');
-        ws.send(`NICK justinfan${Math.floor(10000 + Math.random() * 89999)}`);
+    let ctrl;
+    if (field.type === 'select') {
+      ctrl = document.createElement('select');
+      for (const opt of field.options || []) {
+        const o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = opt.label;
+        ctrl.appendChild(o);
       }
-      ws.send(`JOIN #${state.twitchChannel}`);
-      clearInterval(twitchHb);
-      twitchHb = setInterval(() => { if (ws.readyState === 1) ws.send('PING :tmi.twitch.tv'); }, 240_000);
-    };
-    ws.onmessage = (ev) => {
-      for (const raw of String(ev.data || '').split(/\r?\n/)) {
-        if (!raw) continue;
-        const p = parseIrc(raw);
-        if (!p) continue;
-        if (p.command === 'PING') ws.send(`PONG :${p.params[0] || 'tmi.twitch.tv'}`);
-        else if (p.command === 'JOIN') { twitchStatus = 'connected'; renderHeaderState(); scheduleSyncReply(); }
-        else if (p.command === 'PRIVMSG') {
-          const ch = (p.params[0] || '').replace(/^#/, '').toLowerCase();
-          const login = (p.prefix.split('!')[0] || '').toLowerCase();
-          const badges = p.tags.badges || '';
-          const hasB = (k) => badges.split(',').some((b) => b.startsWith(`${k}/`));
-          const isBroadcaster = hasB('broadcaster') || login === ch;
-          const isMod = p.tags.mod === '1' || hasB('moderator') || isBroadcaster;
-          const isVip = hasB('vip') || isMod;
-          const isSub = p.tags.subscriber === '1' || hasB('subscriber') || hasB('founder') || isVip;
-          handleIncomingChat({
-            id: p.tags.id || `tw-${Date.now()}`,
-            displayName: p.tags['display-name'] || login || 'viewer',
-            username: login,
-            color: p.tags.color || '#bf94ff',
-            message: (p.params[1] || '').trim(),
-            source: 'twitch',
-            roles: { broadcaster: isBroadcaster, mod: isMod, vip: isVip, subscriber: isSub },
-          });
+      ctrl.value = String(value ?? field.default ?? '');
+    } else {
+      ctrl = document.createElement('input');
+      ctrl.type = field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text';
+      if (field.placeholder) ctrl.placeholder = field.placeholder;
+      ctrl.value = field.type === 'password' ? '' : String(value ?? '');
+    }
+    ctrl.dataset.pluginKey = field.key;
+    ctrl.dataset.pluginFieldType = field.type;
+    wrap.appendChild(ctrl);
+
+    if (field.help) {
+      const p = document.createElement('p');
+      p.className = 'help';
+      p.textContent = field.help;
+      wrap.appendChild(p);
+    }
+    return wrap;
+  }
+
+  function syncPluginPillCards() {
+    const slot = $('plugin-pills-slot');
+    if (!slot || !pluginHost) return;
+    const list = pluginHost.list();
+    const sig = list.map((p) => `${p.manifest.id}@${p.manifest.version}`).join('|');
+    if (sig === renderedPluginSignature) {
+      updatePluginPillStatuses();
+      return;
+    }
+    const openKey = document.querySelector('#settings-pills .set-card.open')?.dataset?.set || null;
+    renderedPluginSignature = sig;
+    slot.innerHTML = '';
+
+    for (const rec of list) {
+      const m = rec.manifest;
+      const setKey = `plugin:${m.id}`;
+      const card = document.createElement('section');
+      card.className = 'set-card';
+      card.dataset.set = setKey;
+      card.dataset.pluginCard = m.id;
+
+      const pill = document.createElement('button');
+      pill.className = 'set-pill';
+      pill.type = 'button';
+      pill.dataset.setToggle = setKey;
+      pill.setAttribute('aria-expanded', 'false');
+
+      const icBox = document.createElement('span');
+      icBox.className = 'set-ic';
+      icBox.setAttribute('aria-hidden', 'true');
+      icBox.style.background = hexToRgba(m.color, 0.18);
+      icBox.style.borderColor = hexToRgba(m.color, 0.42);
+      icBox.style.color = m.color;
+      icBox.appendChild(buildSafeIconElement(m.icon, 'plug'));
+
+      const copy = document.createElement('span');
+      copy.className = 'set-copy';
+      const title = document.createElement('span');
+      title.className = 'set-title';
+      title.textContent = m.name;
+      const sub = document.createElement('span');
+      sub.className = 'set-sub';
+      sub.dataset.pluginSub = m.id;
+      sub.textContent = rec.detail || m.subtitle || 'Installed plugin';
+      copy.append(title, sub);
+
+      const badge = document.createElement('span');
+      badge.className = 'set-badge hidden';
+      badge.dataset.pluginBadge = m.id;
+
+      const chev = buildSafeIconElement('<svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>');
+      chev.classList.add('set-chev');
+
+      pill.append(icBox, copy, badge, chev);
+      card.appendChild(pill);
+
+      const body = document.createElement('div');
+      body.className = 'set-body hidden';
+
+      const ungrouped = (m.settings || []).filter((f) => !f.group);
+      const grouped = new Map();
+      for (const f of m.settings || []) {
+        if (!f.group) continue;
+        if (!grouped.has(f.group)) grouped.set(f.group, []);
+        grouped.get(f.group).push(f);
+      }
+
+      for (const f of ungrouped) {
+        body.appendChild(buildPluginFieldNode(m.id, f, rec.config[f.key]));
+      }
+      for (const [groupName, fields] of grouped.entries()) {
+        const det = document.createElement('details');
+        det.className = 'sub-details';
+        const sum = document.createElement('summary');
+        sum.textContent = groupName;
+        const sb = document.createElement('div');
+        sb.className = 'sub-body';
+        for (const f of fields) sb.appendChild(buildPluginFieldNode(m.id, f, rec.config[f.key]));
+        det.append(sum, sb);
+        body.appendChild(det);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'row wrap';
+      const saveBtn = document.createElement('button');
+      saveBtn.className = 'btn primary sm';
+      saveBtn.type = 'button';
+      saveBtn.textContent = m.primaryAction || 'Save & Connect';
+      saveBtn.dataset.pluginSave = m.id;
+
+      const discBtn = document.createElement('button');
+      discBtn.className = `btn secondary sm${rec.enabled ? '' : ' hidden'}`;
+      discBtn.type = 'button';
+      discBtn.textContent = m.disconnectAction || 'Disconnect';
+      discBtn.dataset.pluginDisconnect = m.id;
+
+      const rmBtn = document.createElement('button');
+      rmBtn.className = 'btn ghost sm danger-txt';
+      rmBtn.type = 'button';
+      rmBtn.style.marginLeft = 'auto';
+      rmBtn.textContent = 'Remove';
+      rmBtn.dataset.pluginRemove = m.id;
+
+      actions.append(saveBtn, discBtn, rmBtn);
+      body.appendChild(actions);
+
+      const foot = document.createElement('div');
+      foot.className = 'plugin-foot-meta';
+      const leftMeta = document.createElement('span');
+      leftMeta.textContent = `v${m.version}${m.author ? ` · by ${m.author}` : ''}`;
+      foot.appendChild(leftMeta);
+      if (m.homepage) {
+        const link = document.createElement('a');
+        link.href = m.homepage;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = 'Source ↗';
+        foot.appendChild(link);
+      }
+      body.appendChild(foot);
+
+      body.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && ev.target?.tagName === 'INPUT' && ev.target.type !== 'checkbox') {
+          ev.preventDefault();
+          saveBtn.click();
+        }
+      });
+
+      card.appendChild(body);
+      slot.appendChild(card);
+    }
+
+    if (openKey) openSettingsPill(openKey);
+    updatePluginPillStatuses();
+  }
+
+  function updatePluginPillStatuses() {
+    if (!pluginHost) return;
+    const list = pluginHost.list();
+    let liveCount = 0;
+    for (const rec of list) {
+      const id = rec.manifest.id;
+      const card = document.querySelector(`[data-plugin-card="${id}"]`);
+      if (!card) continue;
+      const isLive = rec.enabled && rec.status === 'connected';
+      if (isLive) liveCount++;
+      card.classList.toggle('is-connected', isLive);
+
+      const sub = card.querySelector(`[data-plugin-sub="${id}"]`);
+      if (sub) sub.textContent = rec.detail || rec.manifest.subtitle || 'Installed plugin';
+
+      const badge = card.querySelector(`[data-plugin-badge="${id}"]`);
+      if (badge) {
+        if (rec.enabled && rec.status === 'connected') {
+          badge.textContent = rec.badge || 'Live';
+          badge.className = 'set-badge ok';
+        } else if (rec.enabled && rec.status === 'connecting') {
+          badge.textContent = rec.badge || 'Connecting';
+          badge.className = 'set-badge warn';
+        } else if (rec.enabled && rec.status === 'error') {
+          badge.textContent = rec.badge || 'Error';
+          badge.className = 'set-badge err';
+        } else {
+          badge.className = 'set-badge hidden';
         }
       }
-    };
-    ws.onerror = () => { if (twitchWs === ws) { twitchStatus = 'error'; renderHeaderState(); } };
-    ws.onclose = () => {
-      if (twitchWs !== ws) return;
-      clearInterval(twitchHb);
-      twitchWs = null;
-      if (state.twitchChannel) {
-        twitchStatus = 'connecting';
-        renderHeaderState();
-        twitchReconnect = setTimeout(connectTwitch, 3000);
+
+      const discBtn = card.querySelector(`[data-plugin-disconnect="${id}"]`);
+      discBtn?.classList.toggle('hidden', !rec.enabled);
+
+      for (const tag of card.querySelectorAll('[data-plugin-saved-tag]')) {
+        tag.classList.toggle('hidden', !rec.config[tag.dataset.pluginSavedTag]);
       }
+    }
+
+    const pSub = $('set-sub-plugins');
+    if (pSub) {
+      pSub.textContent = list.length > 0
+        ? `${list.length} installed${liveCount > 0 ? ` · ${liveCount} live` : ''} · Import more by URL`
+        : 'Import Twitch chat & community plugins';
+    }
+    const pBadge = $('set-badge-plugins');
+    if (pBadge) {
+      if (liveCount > 0) {
+        pBadge.textContent = `${liveCount} Live`;
+        pBadge.className = 'set-badge ok';
+      } else if (list.length > 0) {
+        pBadge.textContent = String(list.length);
+        pBadge.className = 'set-badge';
+      } else {
+        pBadge.className = 'set-badge hidden';
+      }
+    }
+  }
+
+  function applyPluginStagePatch({ pluginName, summary, css, js }) {
+    const baseObj = getCurVer();
+    const baseVersion = baseObj ? baseObj.version : 0;
+    const nextVer = versions.reduce((m, v) => Math.max(m, v.version), 0) + 1;
+    const cleanPatch = sanitizePatch({ css, js });
+    const merged = baseObj ? mergePatchIntoHtml(baseObj.html, { ...cleanPatch, version: nextVer }) : '';
+    const savedVer = {
+      version: nextVer,
+      prompt: summary,
+      author: pluginName,
+      authorColor: '#38bdf8',
+      summary,
+      kind: 'patch',
+      html: merged,
+      createdAt: Date.now(),
+      isStarter: false,
     };
+    versions.push(savedVer);
+    if (versions.length > 40) versions.splice(1, 1);
+    currentVersion = nextVer;
+    pushVersionNav(nextVer);
+    applyHotPatch({ css: cleanPatch.css, js: cleanPatch.js, version: nextVer, baseVersion, fallbackHtml: merged });
+    renderQueueAndHistory();
+    sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, css: cleanPatch.css, js: cleanPatch.js, html: merged });
+    showToast(`v${nextVer} patched by ${pluginName}`);
+  }
+
+  function renderPluginInstallPreview(pkg) {
+    pendingPluginPreview = pkg;
+    const box = $('plugin-preview');
+    if (!box) return;
+    if (!pkg) {
+      box.classList.add('hidden');
+      return;
+    }
+    const m = pkg.manifest;
+    const ic = $('plugin-prev-ic');
+    if (ic) {
+      ic.innerHTML = '';
+      ic.style.background = hexToRgba(m.color, 0.18);
+      ic.style.borderColor = hexToRgba(m.color, 0.42);
+      ic.style.color = m.color;
+      ic.appendChild(buildSafeIconElement(m.icon, 'plug'));
+    }
+    if ($('plugin-prev-name')) $('plugin-prev-name').textContent = m.name;
+    if ($('plugin-prev-meta')) $('plugin-prev-meta').textContent = `v${m.version}${m.author ? ` · by ${m.author}` : ''}`;
+    if ($('plugin-prev-sub')) $('plugin-prev-sub').textContent = m.subtitle || pkg.manifestUrl;
+    const permsEl = $('plugin-prev-perms');
+    if (permsEl) {
+      permsEl.innerHTML = '';
+      const perms = m.permissions.length ? m.permissions : [];
+      if (!perms.length) {
+        const pill = document.createElement('span');
+        pill.className = 'plugin-perm-pill';
+        pill.textContent = 'No elevated permissions';
+        permsEl.appendChild(pill);
+      } else {
+        for (const p of perms) {
+          const pill = document.createElement('span');
+          pill.className = 'plugin-perm-pill';
+          pill.textContent = ALLOWED_PERMISSIONS[p]?.label || p;
+          pill.title = ALLOWED_PERMISSIONS[p]?.desc || p;
+          permsEl.appendChild(pill);
+        }
+      }
+    }
+    box.classList.remove('hidden');
   }
 
   // ---------- Unified Collective Chat + Prompt Router ----------
@@ -1992,7 +2176,7 @@ async function bootHostMode() {
     const promptBody = msg.playOnly ? null : extractPromptBody(text, state.commandPrefix);
 
     if (promptBody !== null) {
-      if (msg.source === 'twitch') {
+      if (msg.fromPlugin || msg.source === 'twitch') {
         const lvl = msg.roles?.mod ? 3 : msg.roles?.vip ? 2 : msg.roles?.subscriber ? 1 : 0;
         if (lvl < (ROLE_ORDER[state.allowedRole] ?? 0)) {
           pushChat({ ...msg, kind: 'rejected', note: `Requires ${state.allowedRole}` });
@@ -2031,6 +2215,7 @@ async function bootHostMode() {
         author: msg.displayName,
         authorColor: msg.color || '#bf94ff',
         source: msg.source || 'tunl',
+        fromPlugin: msg.fromPlugin || '',
         createdAt: Date.now(),
       };
 
@@ -2060,9 +2245,13 @@ async function bootHostMode() {
       queue.push(item);
       emitQueue();
       pushChat({ ...msg, kind: 'prompt', note: `Queued #${queue.length}` });
-      if (state.replyInChat && msg.source === 'twitch') {
-        sendTwitchReply(`@${msg.displayName} Queued (#${queue.length})!`);
-      }
+      pluginHost?.emitEvent('build_queued', {
+        author: msg.displayName,
+        prompt: item.prompt,
+        position: queue.length,
+        source: item.source,
+        fromPlugin: item.fromPlugin,
+      });
       maybeStartNextBuild();
       return;
     }
@@ -2320,7 +2509,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         renderQueueAndHistory();
         showToast(`v${nextVer} patched live (${sec}s) — @${item.author}`);
         await sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, css: cleanPatch.css, js: cleanPatch.js, html: merged });
-        if (state.replyInChat && item.source === 'twitch') sendTwitchReply(`@${item.author} v${nextVer} patched live (${sec}s): ${savedVer.summary}`);
+        pluginHost?.emitEvent('build_live', {
+          author: item.author,
+          version: nextVer,
+          summary: savedVer.summary,
+          seconds: sec,
+          kind: 'patch',
+          source: item.source,
+          fromPlugin: item.fromPlugin || '',
+        });
       } else {
         const safeHtml = sanitizeGeneratedHtml(action.html);
         const savedVer = {
@@ -2347,7 +2544,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         renderQueueAndHistory();
         showToast(`v${nextVer} live (${sec}s) — @${item.author}`);
         await sendSigned('render_full', { meta: stripHtml(savedVer), html: safeHtml });
-        if (state.replyInChat && item.source === 'twitch') sendTwitchReply(`@${item.author} v${nextVer} live (${sec}s): ${savedVer.summary}`);
+        pluginHost?.emitEvent('build_live', {
+          author: item.author,
+          version: nextVer,
+          summary: savedVer.summary,
+          seconds: sec,
+          kind: 'full',
+          source: item.source,
+          fromPlugin: item.fromPlugin || '',
+        });
       }
     } catch (err) {
       const aborted = err?.name === 'AbortError';
@@ -2405,9 +2610,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     $('ai-model').value = state.aiModel;
     syncModels(pm.models);
     $('turbo-mode').checked = state.turboMode;
-    $('twitch-channel').value = state.twitchChannel;
-    $('bot-user').value = state.botUsername;
-    $('reply-chat').checked = state.replyInChat;
     $('cmd-prefix').value = state.commandPrefix;
     $('cooldown').value = state.cooldownSeconds;
     $('allowed-role').value = state.allowedRole;
@@ -2416,6 +2618,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     $('blocked-words').value = state.blockedWords.join(', ');
     $('banned-users').value = state.bannedUsers.join(', ');
     $('room-code-input').value = state.roomCode;
+    syncPluginPillCards();
     renderHeaderState();
   }
 
@@ -2467,6 +2670,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     renderRecentSessionsList();
     connectRelay();
     mpBridge?.switchRoom(state.roomCode);
+    pluginHost?.updateContext();
     if (!$('ai-modal')?.classList.contains('hidden')) await ensureCoordRoom();
     showToast(`New session ${state.roomCode} ready — copy the new URL for your AI swarm`);
   }
@@ -2495,6 +2699,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       renderRecentSessionsList();
       connectRelay();
       mpBridge?.switchRoom(state.roomCode);
+      pluginHost?.updateContext();
       if (state.coordCode && state.coordHostSecret) {
         connectCoordWakeup();
         refreshCoordState();
@@ -2644,27 +2849,81 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
   $('btn-rotate-key')?.addEventListener('click', startNewSession);
 
-  $('btn-save-twitch')?.addEventListener('click', () => {
-    state.twitchChannel = $('twitch-channel').value.trim().toLowerCase().replace(/^#/, '');
-    state.botUsername = $('bot-user').value.trim().toLowerCase();
-    const typedOauth = $('bot-oauth').value.trim();
-    if (typedOauth) { state.botOauth = typedOauth; $('bot-oauth').value = ''; }
-    state.replyInChat = $('reply-chat').checked;
-    persist();
-    if (state.twitchChannel) connectTwitch();
-    else disconnectTwitch();
-    renderHeaderState();
-    scheduleSyncReply();
-    showToast(state.twitchChannel ? `Connecting to Twitch #${state.twitchChannel}...` : 'Disconnected Twitch chat');
+  $('btn-plugin-fetch')?.addEventListener('click', async () => {
+    const raw = $('plugin-import-url')?.value.trim();
+    if (!raw) return showToast('Paste a GitHub repo or tunl-plugin.json URL', true);
+    const btn = $('btn-plugin-fetch');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Loading...';
+    try {
+      const pkg = await fetchPluginManifest(raw);
+      renderPluginInstallPreview(pkg);
+      showToast(`Found ${pkg.manifest.name} v${pkg.manifest.version}`);
+    } catch (err) {
+      renderPluginInstallPreview(null);
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
   });
 
-  $('btn-disconnect-twitch')?.addEventListener('click', () => {
-    state.twitchChannel = '';
-    $('twitch-channel').value = '';
-    persist();
-    disconnectTwitch();
-    scheduleSyncReply();
-    showToast('Disconnected Twitch chat');
+  $('btn-plugin-confirm')?.addEventListener('click', () => {
+    if (!pendingPluginPreview || !pluginHost) return;
+    const pkg = pendingPluginPreview;
+    const rec = pluginHost.install(pkg, { enable: false });
+    renderPluginInstallPreview(null);
+    if ($('plugin-import-url')) $('plugin-import-url').value = '';
+    syncPluginPillCards();
+    openSettingsPill(`plugin:${rec.manifest.id}`);
+    showToast(`Installed ${rec.manifest.name} — configure it above!`);
+  });
+
+  $('btn-plugin-cancel')?.addEventListener('click', () => renderPluginInstallPreview(null));
+
+  $('plugin-pills-slot')?.addEventListener('click', (ev) => {
+    const saveBtn = ev.target.closest?.('[data-plugin-save]');
+    if (saveBtn && pluginHost) {
+      const id = saveBtn.dataset.pluginSave;
+      const card = document.querySelector(`[data-plugin-card="${id}"]`);
+      const rec = pluginHost.get(id);
+      if (!card || !rec) return;
+      const patch = {};
+      for (const ctrl of card.querySelectorAll('[data-plugin-key]')) {
+        const key = ctrl.dataset.pluginKey;
+        const type = ctrl.dataset.pluginFieldType || ctrl.type;
+        if (ctrl.type === 'checkbox') {
+          patch[key] = ctrl.checked;
+        } else if (type === 'password') {
+          const val = ctrl.value.trim();
+          if (val) { patch[key] = val; ctrl.value = ''; }
+        } else if (type === 'number') {
+          patch[key] = Number(ctrl.value) || 0;
+        } else {
+          patch[key] = ctrl.value.trim();
+        }
+      }
+      pluginHost.updateConfig(id, patch, { enable: true });
+      showToast(`Saved & started ${rec.manifest.name}`);
+      return;
+    }
+    const discBtn = ev.target.closest?.('[data-plugin-disconnect]');
+    if (discBtn && pluginHost) {
+      const id = discBtn.dataset.pluginDisconnect;
+      const rec = pluginHost.get(id);
+      pluginHost.setEnabled(id, false);
+      showToast(`Disconnected ${rec?.manifest?.name || id}`);
+      return;
+    }
+    const rmBtn = ev.target.closest?.('[data-plugin-remove]');
+    if (rmBtn && pluginHost) {
+      const id = rmBtn.dataset.pluginRemove;
+      const rec = pluginHost.get(id);
+      pluginHost.uninstall(id);
+      syncPluginPillCards();
+      showToast(`Removed ${rec?.manifest?.name || id}`);
+    }
   });
 
   $('btn-save-rules')?.addEventListener('click', () => {
@@ -2678,6 +2937,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     state.bannedUsers = splitCsv($('banned-users').value).map((u) => u.toLowerCase());
     persist();
     renderHeaderState();
+    pluginHost?.updateContext();
     scheduleSyncReply();
     showToast('Saved chat rules');
   });
@@ -2691,10 +2951,11 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     hydrateDrawer();
     connectRelay();
     mpBridge?.switchRoom(next);
+    pluginHost?.updateContext();
     showToast(`Switched to room ${next}`);
   });
 
-  for (const [inputId, btnId] of [['ai-key', 'btn-save-api'], ['twitch-channel', 'btn-save-twitch'], ['room-code-input', 'btn-switch-room']]) {
+  for (const [inputId, btnId] of [['ai-key', 'btn-save-api'], ['plugin-import-url', 'btn-plugin-fetch'], ['room-code-input', 'btn-switch-room']]) {
     $(inputId)?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') { ev.preventDefault(); $(btnId)?.click(); }
     });
@@ -2899,6 +3160,19 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   // Boot live Host room immediately (zero DB calls until Connect AI is used, unless resuming a swarm tab)
+  pluginHost = new TunlPluginHost({
+    getContext: () => ({ roomCode: state.roomCode, commandPrefix: state.commandPrefix }),
+    onChat: (msg) => handleIncomingChat(msg),
+    onPatch: (patch) => applyPluginStagePatch(patch),
+    onToast: (text, isErr) => showToast(text, isErr),
+    onChange: () => {
+      syncPluginPillCards();
+      renderHeaderState();
+    },
+  });
+  pluginHost.loadSaved();
+  window.addEventListener('beforeunload', () => pluginHost?.destroyAll());
+
   initMpBridge(state.roomCode);
   hydrateDrawer();
   resetToStarter(false);
@@ -2907,7 +3181,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     connectCoordWakeup();
     refreshCoordState();
   }
-  if (state.twitchChannel) connectTwitch();
 
   appendChatRow({
     id: 'welcome-sys',

@@ -297,51 +297,10 @@
           </div>
         </section>
 
-        <!-- 3. Connect Twitch Chat -->
-        <section id="set-card-twitch" class="set-card" data-set="twitch">
-          <button class="set-pill" type="button" data-set-toggle="twitch" aria-expanded="false" aria-controls="set-body-twitch">
-            <span class="set-ic ic-twitch" aria-hidden="true">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2H3v16h5v4l4-4h5l4-4V2z"/><line x1="11" y1="7" x2="11" y2="12"/><line x1="16" y1="7" x2="16" y2="12"/></svg>
-            </span>
-            <span class="set-copy">
-              <span class="set-title">Connect Twitch Chat</span>
-              <span id="set-sub-twitch" class="set-sub">Bridge live Twitch chat into your game</span>
-            </span>
-            <span id="set-badge-twitch" class="set-badge hidden">Live</span>
-            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-          </button>
-          <div id="set-body-twitch" class="set-body hidden">
-            <div class="field">
-              <label for="twitch-channel">Twitch channel name</label>
-              <input id="twitch-channel" type="text" placeholder="e.g. shroud" />
-            </div>
-            <details class="sub-details">
-              <summary>Optional: Bot replies back to Twitch chat</summary>
-              <div class="sub-body">
-                <div class="two-col">
-                  <div class="field">
-                    <label for="bot-user">Bot username</label>
-                    <input id="bot-user" type="text" placeholder="mybot" />
-                  </div>
-                  <div class="field">
-                    <label for="bot-oauth">OAuth token</label>
-                    <input id="bot-oauth" type="password" placeholder="oauth:..." />
-                  </div>
-                </div>
-                <label class="check-row">
-                  <input id="reply-chat" type="checkbox" checked />
-                  Reply in Twitch chat when prompts run
-                </label>
-              </div>
-            </details>
-            <div class="row wrap">
-              <button id="btn-save-twitch" class="btn primary sm" type="button">Connect Twitch</button>
-              <button id="btn-disconnect-twitch" class="btn secondary sm hidden" type="button">Disconnect</button>
-            </div>
-          </div>
-        </section>
+        <!-- Installed Plugin Pills (rendered dynamically) -->
+        <div id="plugin-pills-slot" class="plugin-pills-slot"></div>
 
-        <!-- 4. Chat Rules & Moderation -->
+        <!-- 3. Chat Rules & Moderation -->
         <section id="set-card-rules" class="set-card" data-set="rules">
           <button class="set-pill" type="button" data-set-toggle="rules" aria-expanded="false" aria-controls="set-body-rules">
             <span class="set-ic ic-rules" aria-hidden="true">
@@ -367,7 +326,7 @@
             </div>
             <div class="two-col">
               <div class="field">
-                <label for="allowed-role">Twitch role filter</label>
+                <label for="allowed-role">Chat role filter</label>
                 <select id="allowed-role">
                   <option value="everyone">Everyone</option>
                   <option value="subscriber">Subs / VIP / Mods</option>
@@ -400,7 +359,7 @@
           </div>
         </section>
 
-        <!-- 5. Room, Links & Stage -->
+        <!-- 4. Room, Links & Stage -->
         <section id="set-card-room" class="set-card" data-set="room">
           <button class="set-pill" type="button" data-set-toggle="room" aria-expanded="false" aria-controls="set-body-room">
             <span class="set-ic ic-room" aria-hidden="true">
@@ -440,10 +399,57 @@
             </div>
           </div>
         </section>
+
+        <!-- 5. Plugins Importer -->
+        <section id="set-card-plugins" class="set-card" data-set="plugins">
+          <button class="set-pill" type="button" data-set-toggle="plugins" aria-expanded="false" aria-controls="set-body-plugins">
+            <span class="set-ic ic-plugins" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            </span>
+            <span class="set-copy">
+              <span class="set-title">Plugins</span>
+              <span id="set-sub-plugins" class="set-sub">Import Twitch chat &amp; community plugins</span>
+            </span>
+            <span id="set-badge-plugins" class="set-badge hidden">0</span>
+            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="set-body-plugins" class="set-body hidden">
+            <div class="field">
+              <label for="plugin-import-url">Import from GitHub repo or manifest URL</label>
+              <div class="row">
+                <input id="plugin-import-url" type="text" placeholder="owner/repo or https://.../tunl-plugin.json" />
+                <button id="btn-plugin-fetch" class="btn primary sm" type="button">Import</button>
+              </div>
+            </div>
+            <div id="plugin-preview" class="plugin-preview hidden">
+              <div class="plugin-prev-head">
+                <span id="plugin-prev-ic" class="set-ic"></span>
+                <div class="set-copy">
+                  <span id="plugin-prev-name" class="set-title"></span>
+                  <span id="plugin-prev-meta" class="set-sub"></span>
+                </div>
+              </div>
+              <p id="plugin-prev-sub" class="help"></p>
+              <div class="plugin-perms-wrap">
+                <div class="plugin-perms-title">Permissions requested</div>
+                <div id="plugin-prev-perms" class="plugin-perms-list"></div>
+              </div>
+              <div class="row wrap">
+                <button id="btn-plugin-confirm" class="btn primary sm" type="button">Install Plugin</button>
+                <button id="btn-plugin-cancel" class="btn secondary sm" type="button">Cancel</button>
+              </div>
+            </div>
+            <p class="help">
+              Plugins run in an isolated sandbox (zero access to your API keys) and appear directly as pills in Settings.
+              <a href="./plugins.md" target="_blank" rel="noopener" class="mini-link">Build a plugin ↗</a>
+            </p>
+          </div>
+        </section>
       </div>
 
       <div class="drawer-links">
         <a href="./ai.md" target="_blank" rel="noopener">ai.md</a>
+        <a href="./plugins.md" target="_blank" rel="noopener">plugins.md</a>
         <a href="./rooms/">Rooms</a>
         <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
         <span class="app-ver-foot mono">v2.1.0</span>
