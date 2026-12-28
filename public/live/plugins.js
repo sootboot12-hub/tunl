@@ -613,7 +613,7 @@ export class TunlPluginHost {
       if (!rec.manifest.permissions.includes('chat:inject')) return;
       const m = d.message;
       if (!m || typeof m.message !== 'string') return;
-      const text = m.message.trim().slice(0, 280);
+      const text = m.message.trim().slice(0, 400);
       if (!text) return;
       const roles = m.roles && typeof m.roles === 'object' ? {
         broadcaster: Boolean(m.roles.broadcaster),

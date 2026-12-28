@@ -31,15 +31,16 @@ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --do
 npx wrangler deploy --config wrangler.do.toml
 ```
 
-### Mode 3 — Cut Over All Shipped Games to Standalone Rust VPS Relay (`ws.tunl.ac`)
-After deploying [`relay/`](../relay/README.md) on a $5/mo Lightsail Mumbai / Hetzner / Fly.io instance:
+### Mode 3 — Cut Over All Shipped Games, Live 3D Rooms & AI Swarms to Standalone Rust VPS Relay (`ws.tunl.ac`)
+After deploying [`relay/`](../relay/README.md) on a ~$5/mo VPS (Hetzner / AWS Lightsail Mumbai / DigitalOcean Bangalore / Vultr Mumbai / Oracle Free ARM):
 ```bash
-CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
-TUNL_MP_WS_URL=wss://ws.tunl.ac/ws \
-UPSTREAM_WS_URL=https://ws.tunl.ac/ws \
-UPSTREAM_GATE_URL=https://ws.tunl.ac/mp \
-node deploy.mjs
+# Via Termux/Node (no wrangler required):
+CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --vps
+
+# Or via Wrangler CLI:
+npx wrangler deploy --config wrangler.vps.toml
 ```
+This configures `ws_url`, `coord_url`, and `snapshot_url` on `/mp/health` so all browsers, `/rooms/`, and `agent.mjs` clients automatically switch directly to `ws.tunl.ac` with zero GitHub Pages rebuilds.
 
 ## Test
 

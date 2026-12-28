@@ -19,10 +19,11 @@ const VENDOR_ORIGIN =
     : 'https://tunl.ac';
 
 export const THREE_VENDOR_URL = `${VENDOR_ORIGIN}/vendor/three.min.js`;
+export const RAPIER_VENDOR_URL = `${VENDOR_ORIGIN}/vendor/rapier3d.min.js`;
 
 export const SANDBOX_CSP = [
   "default-src 'none'",
-  `script-src 'unsafe-inline' ${VENDOR_ORIGIN}/vendor/ https://tunl.ac/vendor/`,
+  `script-src 'unsafe-inline' 'wasm-unsafe-eval' ${VENDOR_ORIGIN}/vendor/ https://tunl.ac/vendor/`,
   "style-src 'unsafe-inline'",
   "img-src data: blob:",
   "font-src data:",
@@ -64,7 +65,7 @@ export function cleanPromptText(raw) {
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 240);
+    .slice(0, 400);
 }
 
 export function checkPromptSafety(prompt, { username = '', blockedWords = [], bannedUsers = [] } = {}) {
@@ -115,6 +116,39 @@ const LIVE_BRIDGE_SCRIPT = `<script data-tunl-bridge="1">
   window.alert = function(){};
   window.confirm = function(){ return false; };
   window.prompt = function(){ return null; };
+
+  var rapierPromise = null;
+  window.loadRapier = function(){
+    if (window.RAPIER && window.RAPIER.World) return Promise.resolve(window.RAPIER);
+    if (rapierPromise) return rapierPromise;
+    rapierPromise = new Promise(function(resolve, reject){
+      function finish(){
+        var mod = window.__RAPIER_MOD__;
+        if (!mod || typeof mod.init !== 'function') {
+          rapierPromise = null;
+          return reject(new Error('Rapier3D module failed to load'));
+        }
+        Promise.resolve(mod.init()).then(function(){
+          window.RAPIER = mod;
+          resolve(mod);
+        }, function(err){
+          rapierPromise = null;
+          reject(err);
+        });
+      }
+      if (window.__RAPIER_MOD__) return finish();
+      var s = document.createElement('script');
+      s.src = ${JSON.stringify(RAPIER_VENDOR_URL)};
+      s.async = true;
+      s.onload = finish;
+      s.onerror = function(){
+        rapierPromise = null;
+        reject(new Error('Failed to load Rapier3D physics bundle'));
+      };
+      (document.head || document.documentElement).appendChild(s);
+    });
+    return rapierPromise;
+  };
 
   var scultaSeq = 0;
   var scultaPending = Object.create(null);

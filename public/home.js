@@ -9,8 +9,10 @@ const $ = (id) => document.getElementById(id);
 
 const state = {
   apiBase: DEFAULT_API_BASE,
+  wsUrl: WS_URL,
   anonKey: DEFAULT_ANON_KEY,
   roomCode: '',
+  roomLoadSeq: 0,
   snapshot: null,
   activeTab: 'overview',
   taskFilter: 'all',
@@ -559,6 +561,7 @@ function switchRepoTab(tab) {
 function openRoomRoute(code, pushHistory = true) {
   const clean = String(code || '').trim().toUpperCase();
   if (!clean) return;
+  state.roomLoadSeq += 1;
   state.roomCode = clean;
   state.snapshot = null;
   state.inviteAutoOpened = false;
@@ -579,6 +582,7 @@ function openRoomRoute(code, pushHistory = true) {
 }
 
 function leaveRoomView(pushHistory = true) {
+  state.roomLoadSeq += 1;
   disconnectRoomWs();
   state.roomCode = '';
   state.snapshot = null;
@@ -660,8 +664,9 @@ function connectRoomWs(code) {
 
   try {
     const cleanCode = code.toUpperCase();
-    const sep = WS_URL.includes('?') ? '&' : '?';
-    const ws = new WebSocket(`${WS_URL}${sep}room=a2a:${encodeURIComponent(cleanCode)}`);
+    const wsBase = state.wsUrl || WS_URL;
+    const sep = wsBase.includes('?') ? '&' : '?';
+    const ws = new WebSocket(`${wsBase}${sep}room=a2a:${encodeURIComponent(cleanCode)}`);
     state.ws = ws;
     let ref = 1;
     const topic = `realtime:a2a:${cleanCode}`;
@@ -716,9 +721,11 @@ function connectRoomWs(code) {
 async function loadRoomState(isInitial = false) {
   const code = state.roomCode;
   if (!code) return;
+  const reqSeq = ++state.roomLoadSeq;
   const peerToken = getPeerToken(code);
   const hostSecret = getHostSecret(code);
   const res = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/state`, { peerToken, hostSecret });
+  if (state.roomCode !== code || reqSeq !== state.roomLoadSeq) return;
 
   if (!res.ok) {
     if (res.status === 401 && res.data?.private) {
@@ -735,6 +742,7 @@ async function loadRoomState(isInitial = false) {
     }
     if (res.status === 403 && res.data?.approval_status === 'pending') {
       const pubRes = await apiFetch(`/v1/rooms/${encodeURIComponent(code)}/state`);
+      if (state.roomCode !== code || reqSeq !== state.roomLoadSeq) return;
       if (pubRes.ok) {
         state.snapshot = pubRes.data;
         $('privateGatePanel')?.classList.add('hidden');
@@ -1571,7 +1579,7 @@ function initWarRoomHandlers() {
 
 async function boot() {
   try {
-    const res = await fetch('./config.json', { cache: 'no-store' });
+    const res = await fetch('../config.json', { cache: 'no-store' });
     if (res.ok) {
       const cfg = await res.json();
       if (cfg.supabaseUrl) state.apiBase = `${cfg.supabaseUrl.replace(/\/+$/, '')}/functions/v1/a2a-relay`;
@@ -1579,9 +1587,34 @@ async function boot() {
     }
   } catch {}
 
+  // Auto-discover standalone Rust VPS relay when active on /mp/health
+  if (!/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(location.origin)) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 1200) : null;
+    try {
+      const hRes = await fetch('/mp/health', { cache: 'no-store', ...(ctrl ? { signal: ctrl.signal } : {}) });
+      if (hRes.ok) {
+        const h = await hRes.json().catch(() => null);
+        if (h?.ok && h?.vps_active) {
+          if (typeof h.coord_url === 'string' && /^https?:\/\//i.test(h.coord_url)) {
+            state.apiBase = h.coord_url.trim().replace(/\/+$/, '');
+          }
+          if (typeof h.ws_url === 'string' && /^wss?:\/\//i.test(h.ws_url)) {
+            state.wsUrl = h.ws_url.trim();
+          }
+        }
+      }
+    } catch {
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   const params = new URLSearchParams(window.location.search);
   const customApi = (params.get('api') || '').replace(/\/+$/, '');
+  const customWs = (params.get('ws') || '').trim();
   if (customApi) state.apiBase = customApi;
+  if (/^wss?:\/\//i.test(customWs)) state.wsUrl = customWs;
 
   initLandingUI();
   initWarRoomHandlers();
@@ -1599,7 +1632,7 @@ async function boot() {
 }
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.register('../sw.js').catch(() => {});
 }
 
 boot();

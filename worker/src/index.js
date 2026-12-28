@@ -169,6 +169,20 @@ async function handleWebSocket(request, url, env, config, fetchImpl) {
   );
 }
 
+function buildHealthPayload(url, config) {
+  const vpsActive = Boolean(config.customWsUrl || config.upstreamWsUrl || config.upstreamCoordUrl);
+  const coordUrl = config.upstreamCoordUrl || '';
+  const snapshotUrl = config.upstreamCoordUrl || '';
+  return {
+    ok: true,
+    service: 'tunl-relay-proxy',
+    mode: vpsActive ? 'vps' : config.relayMode,
+    vps_active: vpsActive,
+    ws_url: buildPublicWsUrl(url, config.customWsUrl),
+    ...(coordUrl ? { coord_url: coordUrl, snapshot_url: snapshotUrl } : {}),
+  };
+}
+
 async function handleMpGate(request, url, config, fetchImpl) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -177,12 +191,7 @@ async function handleMpGate(request, url, config, fetchImpl) {
   const subPath = url.pathname.slice('/mp'.length) || '/';
   if (request.method === 'GET' && (subPath === '/health' || subPath === '/health/')) {
     return new Response(
-      JSON.stringify({
-        ok: true,
-        service: 'tunl-relay-proxy',
-        mode: config.relayMode,
-        ws_url: buildPublicWsUrl(url, config.customWsUrl),
-      }),
+      JSON.stringify(buildHealthPayload(url, config)),
       {
         status: 200,
         headers: {
@@ -322,12 +331,7 @@ export function createWorkerHandler(fetchImpl) {
       // Worker health endpoint (useful on *.workers.dev before binding tunl.ac routes)
       if (url.pathname === '/health' && url.hostname.endsWith('.workers.dev')) {
         return new Response(
-          JSON.stringify({
-            ok: true,
-            service: 'tunl-relay-proxy',
-            mode: config.relayMode,
-            ws_url: buildPublicWsUrl(url, config.customWsUrl),
-          }),
+          JSON.stringify(buildHealthPayload(url, config)),
           {
             status: 200,
             headers: {

@@ -40,8 +40,12 @@ Uses [`../render.yaml`](../render.yaml) (`runtime: docker`, `rootDir: relay`, he
    cd tunl/relay
    DOMAIN=ws.tunl.ac REGION=mumbai bash deploy-vps.sh
    ```
-4. Cut over ALL shipped games with **zero client rebuilds**:
-   - In Cloudflare Worker (`worker/deploy.mjs`): set `TUNL_MP_WS_URL=wss://ws.tunl.ac/ws` and `UPSTREAM_GATE_URL=https://ws.tunl.ac/mp`.
+4. Cut over ALL shipped games, live 3D rooms & AI agents with **zero client rebuilds**:
+   ```bash
+   cd ../worker
+   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --vps
+   # Or via Wrangler: npx wrangler deploy --config wrangler.vps.toml
+   ```
 
 ## Deploy Option C — Fly.io (Mumbai `bom` + Multi-Region)
 

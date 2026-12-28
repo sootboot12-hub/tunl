@@ -3,10 +3,10 @@
 //   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs
 // Usage (Cloudflare Paid Durable Objects native relay mode):
 //   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --do
-// Usage (Point at your $5/mo standalone Rust VPS relay):
-//   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
-//   TUNL_MP_WS_URL=wss://ws.tunl.ac/ws UPSTREAM_GATE_URL=https://ws.tunl.ac/mp UPSTREAM_WS_URL=https://ws.tunl.ac/ws \
-//   node deploy.mjs
+// Usage (Point at your $5/mo standalone Rust VPS relay at ws.tunl.ac):
+//   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --vps
+// Optional custom VPS host:
+//   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... VPS_HOST=ws.tunl.ac node deploy.mjs --vps
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ENABLE_DO = process.argv.includes('--do') || process.env.RELAY_MODE === 'durable-object';
+const ENABLE_VPS = process.argv.includes('--vps');
+const VPS_HOST = (process.env.VPS_HOST || 'ws.tunl.ac').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 
 const API_BASE = 'https://api.cloudflare.com/client/v4';
 const TOKEN = (process.env.CLOUDFLARE_API_TOKEN || '').trim();
@@ -24,10 +26,10 @@ const SUPABASE_HOST = (process.env.SUPABASE_HOST || 'pqrrgnvjocofeazswerw.supaba
 const SUPABASE_ANON_KEY = (
   process.env.SUPABASE_ANON_KEY || 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i'
 ).trim();
-const TUNL_MP_WS_URL = (process.env.TUNL_MP_WS_URL || '').trim();
-const UPSTREAM_WS_URL = (process.env.UPSTREAM_WS_URL || '').trim();
-const UPSTREAM_GATE_URL = (process.env.UPSTREAM_GATE_URL || '').trim();
-const UPSTREAM_COORD_URL = (process.env.UPSTREAM_COORD_URL || '').trim();
+const TUNL_MP_WS_URL = (process.env.TUNL_MP_WS_URL || (ENABLE_VPS ? `wss://${VPS_HOST}/ws` : '')).trim();
+const UPSTREAM_WS_URL = (process.env.UPSTREAM_WS_URL || (ENABLE_VPS ? `https://${VPS_HOST}/ws` : '')).trim();
+const UPSTREAM_GATE_URL = (process.env.UPSTREAM_GATE_URL || (ENABLE_VPS ? `https://${VPS_HOST}/mp` : '')).trim();
+const UPSTREAM_COORD_URL = (process.env.UPSTREAM_COORD_URL || (ENABLE_VPS ? `https://${VPS_HOST}` : '')).trim();
 const TUNL_DO_MAX_ROOM_CCU = (process.env.TUNL_DO_MAX_ROOM_CCU || '20').trim();
 
 const ROUTE_PATTERNS = [`${ZONE_NAME}/ws*`, `${ZONE_NAME}/mp/*`, `${ZONE_NAME}/a2a/*`];
@@ -102,8 +104,9 @@ async function uploadWorker() {
     method: 'PUT',
     body: form,
   });
+  const modeLabel = ENABLE_DO ? 'durable-object' : (ENABLE_VPS || UPSTREAM_WS_URL || UPSTREAM_COORD_URL ? `vps (${VPS_HOST})` : 'proxy');
   console.log(
-    `Uploaded Worker "${SCRIPT_NAME}" (mode=${ENABLE_DO ? 'durable-object' : 'proxy'}, etag=${result?.etag || 'ok'})`,
+    `Uploaded Worker "${SCRIPT_NAME}" (mode=${modeLabel}, etag=${result?.etag || 'ok'})`,
   );
 }
 

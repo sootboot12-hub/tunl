@@ -177,7 +177,20 @@ for (const p of MP.remotePlayers) {
 }
 ```
 
+### Lazy-Loaded 3D Physics Engine (`await window.loadRapier()`)
+For GTA-style open-world driving, vehicle suspension, destruction, rigid-body collisions, or stair-climbing character controllers, **Rapier3D v0.21** (Rust/WASM, self-hosted at `/vendor/rapier3d.min.js`) is ready to lazy-load with 0 KB cost to non-physics games:
+```js
+const RAPIER = await window.loadRapier();
+const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+world.createCollider(RAPIER.ColliderDesc.cuboid(100, 0.5, 100).setTranslation(0, -0.5, 0));
+const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(0, 4, 0));
+world.createCollider(RAPIER.ColliderDesc.cuboid(1, 0.5, 2), body);
+// Built-in controllers: world.createVehicleController(body) & world.createCharacterController(0.01)
+// Inside animate(): world.step(); const t = body.translation(), r = body.rotation();
+// mesh.position.set(t.x, t.y, t.z); mesh.quaternion.set(r.x, r.y, r.z, r.w);
+```
+
 ### Strict Sandbox CSP Rules
 - `connect-src 'none'` is enforced inside the game iframe — do **NOT** use external CDN `<script>` tags, Google Fonts, external image URLs, `fetch()`, `WebSocket`, or `alert()`/`prompt()`.
-- Use global `THREE`, `window.SCULTA.mesh(...)`, procedural `THREE.CanvasTexture`, inline CSS/JS, and Web Audio API.
+- Use global `THREE`, `window.SCULTA.mesh(...)`, `await window.loadRapier()`, procedural `THREE.CanvasTexture`, inline CSS/JS, and Web Audio API.
 - Always expose `window.__STAGE__` on full games so swarm teammates and follow-up prompts can hot-patch live in 0 ms!

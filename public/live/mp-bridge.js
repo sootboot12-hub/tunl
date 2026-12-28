@@ -80,9 +80,11 @@ export class TunlMpBridge {
     this._lastSharedSentAt = 0;
     this._pendingShared = false;
 
-    // Event burst limiter
+    // Event burst limiter & cross-transport deduplication (BroadcastChannel + WebSocket)
     this._eventTokens = EVENT_BURST_CAP;
     this._eventLastRefill = Date.now();
+    this._msgSeq = 0;
+    this.seenMsgIds = new Set();
 
     this._seedSelf();
   }
@@ -205,6 +207,7 @@ export class TunlMpBridge {
     this.disconnect();
     this.roomCode = clean;
     this.peers.clear();
+    this.seenMsgIds.clear();
     this.myState = {};
     this.shared = {};
     this._lastStateJson = '';
@@ -429,15 +432,25 @@ export class TunlMpBridge {
   }
 
   _broadcastRaw(payload) {
+    const wrapped = payload && typeof payload === 'object' && !payload._mid
+      ? { ...payload, _mid: `${this.id}_${++this._msgSeq}` }
+      : payload;
     if (this.bc) {
-      try { this.bc.postMessage(payload); } catch {}
+      try { this.bc.postMessage(wrapped); } catch {}
     }
     if (!this.sub || !this.sub.isOpen()) return;
-    this.sub.send('broadcast', { type: 'broadcast', event: 'mp', payload });
+    this.sub.send('broadcast', { type: 'broadcast', event: 'mp', payload: wrapped });
   }
 
   _handleMpMessage(msg) {
     if (!msg || typeof msg !== 'object') return;
+    if (msg._mid) {
+      if (this.seenMsgIds.has(msg._mid)) return;
+      this.seenMsgIds.add(msg._mid);
+      if (this.seenMsgIds.size > 400) {
+        this.seenMsgIds.delete(this.seenMsgIds.values().next().value);
+      }
+    }
     const now = Date.now();
 
     if (msg.mp === 'hello' || msg.mp === 'ping') {

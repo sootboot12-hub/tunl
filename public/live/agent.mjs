@@ -43,17 +43,41 @@ if (typeof globalThis.WebSocket !== 'function') {
   process.exit(1);
 }
 
-const WS_URL = process.env.TUNL_WS_URL || 'wss://tunl.ac/ws';
-const COORD_API_BASE = (
+let WS_URL = process.env.TUNL_WS_URL || 'wss://tunl.ac/ws';
+let COORD_API_BASE = (
   process.env.TUNL_API_URL || 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay'
 ).replace(/\/+$/, '');
+const HAS_CUSTOM_WS = Boolean(process.env.TUNL_WS_URL);
+const HAS_CUSTOM_API = Boolean(process.env.TUNL_API_URL);
+
+async function discoverVpsRelay() {
+  if (HAS_CUSTOM_WS && HAS_CUSTOM_API) return;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 1500);
+  try {
+    const res = await fetch('https://tunl.ac/mp/health', { signal: ctrl.signal });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok || !data?.vps_active) return;
+    if (!HAS_CUSTOM_WS && typeof data.ws_url === 'string' && /^wss?:\/\//i.test(data.ws_url)) {
+      WS_URL = data.ws_url.trim();
+    }
+    if (!HAS_CUSTOM_API && typeof data.coord_url === 'string' && /^https?:\/\//i.test(data.coord_url)) {
+      COORD_API_BASE = data.coord_url.trim().replace(/\/+$/, '');
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const COORD_ANON_KEY =
   process.env.TUNL_ANON_KEY || 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
 const THREE_VENDOR_URL = 'https://tunl.ac/vendor/three.min.js';
+const RAPIER_VENDOR_URL = 'https://tunl.ac/vendor/rapier3d.min.js';
 const CHUNK_SIZE = 24_000;
 const SANDBOX_CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline' https://tunl.ac/vendor/",
+  "script-src 'unsafe-inline' 'wasm-unsafe-eval' https://tunl.ac/vendor/",
   "style-src 'unsafe-inline'",
   "img-src data: blob:",
   "font-src data:",
@@ -271,10 +295,11 @@ const seenTaskIds = new Set();
 const livePeers = new Map(); // agentId -> { agentId, agentName, role, lastSeen }
 
 async function coordRequest(reqPath, { method = 'GET', body = null, joinKey = '', peerToken = coordPeerToken } = {}) {
-  const headers = {
-    apikey: COORD_ANON_KEY,
-    Authorization: `Bearer ${COORD_ANON_KEY}`,
-  };
+  const headers = {};
+  if (COORD_API_BASE.includes('.supabase.co')) {
+    headers.apikey = COORD_ANON_KEY;
+    headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
+  }
   if (peerToken) headers['X-Peer-Token'] = peerToken;
   if (joinKey) headers['X-Join-Key'] = joinKey;
   if (body !== null) headers['Content-Type'] = 'application/json';
@@ -409,6 +434,27 @@ const LIVE_BRIDGE = `<script data-tunl-bridge="1">
   window.addEventListener('error', function(e){ reportErr(e.message || 'Script error'); });
   window.addEventListener('unhandledrejection', function(e){ reportErr((e.reason && e.reason.message) || e.reason); });
   window.alert = function(){}; window.confirm = function(){ return false; }; window.prompt = function(){ return null; };
+
+  var rapierPromise = null;
+  window.loadRapier = function(){
+    if (window.RAPIER && window.RAPIER.World) return Promise.resolve(window.RAPIER);
+    if (rapierPromise) return rapierPromise;
+    rapierPromise = new Promise(function(resolve, reject){
+      function finish(){
+        var mod = window.__RAPIER_MOD__;
+        if (!mod || typeof mod.init !== 'function') { rapierPromise = null; return reject(new Error('Rapier3D module failed to load')); }
+        Promise.resolve(mod.init()).then(function(){ window.RAPIER = mod; resolve(mod); }, function(err){ rapierPromise = null; reject(err); });
+      }
+      if (window.__RAPIER_MOD__) return finish();
+      var s = document.createElement('script');
+      s.src = ${JSON.stringify(RAPIER_VENDOR_URL)};
+      s.async = true;
+      s.onload = finish;
+      s.onerror = function(){ rapierPromise = null; reject(new Error('Failed to load Rapier3D physics bundle')); };
+      (document.head || document.documentElement).appendChild(s);
+    });
+    return rapierPromise;
+  };
 
   var scultaSeq = 0;
   var scultaPending = Object.create(null);
@@ -1016,6 +1062,9 @@ function connectWs() {
     setTimeout(connectWs, 2500);
   });
 }
+
+// Auto-discover direct VPS relay endpoints if deployed behind tunl.ac/mp/health
+await discoverVpsRelay();
 
 // Join a2a-relay coordination room first (resolves canonical unique agentName), then open WS
 if (coordCode && coordJoinKey) {

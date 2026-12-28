@@ -91,6 +91,8 @@ PRE-LOADED AAA 3D ENGINE (ALREADY AVAILABLE GLOBALLY — NO <script src> OR IMPO
   - \`AAA.addGodRays(scene, opts)\`, \`AAA.makeFlameMaterial()\`, \`AAA.makeSoftSpriteTexture(innerRgba, outerRgba)\`.
 - \`window.SCULTA\` (Rust/WASM parametric CAD & 3D modeling engine) is pre-wired for watertight beveled, boolean-carved, multi-material PBR hero models:
   \`const group = await window.SCULTA.mesh(pipeCode)\` -> returns a shadow-casting \`THREE.Group\` (auto-converted to Three.js Y-up, +Z front, with named child meshes via \`group.getObjectByName('part')\`).
+- \`window.loadRapier()\` (Lazy-loaded **Rapier3D v0.21** Rust/WASM 3D physics engine — 0 KB overhead unless called! Use for GTA-style cars, destruction, ragdolls, rigid-body arenas, or character controllers):
+  \`const RAPIER = await window.loadRapier(); const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });\` — supports \`RigidBodyDesc\`, \`ColliderDesc\` (cuboid, ball, capsule, trimesh, convexHull), \`world.createVehicleController(chassis)\` (4-wheel suspension/steering/drift), \`world.createCharacterController(0.01)\` (slopes & stairs), joints, and impulses.
 - \`window.MP\` (Built-in real-time Multiplayer SDK — zero WebSocket setup needed, works inside CSP sandbox! Use whenever the user asks for multiplayer, co-op, PvP, arena, racing with friends, or shared world):
   - Identity: \`MP.id\`, \`MP.name\`, \`MP.color\`, \`MP.isHost\` (auto-elected & auto-migrates), \`MP.players\`, \`MP.remotePlayers\`, \`MP.shared\`.
   - Sync my player (auto-throttled 20 Hz, safe in animate loop): \`MP.setState({ x, y, z, ry, anim })\`.
@@ -223,9 +225,9 @@ async function copyToClipboard(text) {
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand('copy');
+    const ok = Boolean(document.execCommand('copy'));
     ta.remove();
-    return true;
+    return ok;
   } catch {
     return false;
   }
@@ -264,7 +266,7 @@ let toastTimer = null;
 let buildTimerInt = null;
 let buildStartTs = 0;
 let mpBridge = null;
-const renderedChatIds = new Set();
+const renderedChatEls = new Map(); // id -> { row, kind, note }
 
 function initMpBridge(roomCode) {
   const clean = cleanRoomCode(roomCode);
@@ -367,15 +369,39 @@ function renderBuildOverlay(build, allowSkip = false) {
 
 function appendChatRow(msg) {
   if (!msg) return;
-  if (msg.id && renderedChatIds.has(msg.id)) return;
-  if (msg.id) {
-    renderedChatIds.add(msg.id);
-    if (renderedChatIds.size > 200) renderedChatIds.delete(renderedChatIds.values().next().value);
+  const nextKind = msg.kind || 'chat';
+  const nextNote = msg.note || '';
+  if (msg.id && renderedChatEls.has(msg.id)) {
+    const existing = renderedChatEls.get(msg.id);
+    if (existing.kind === nextKind && existing.note === nextNote) return;
+    existing.kind = nextKind;
+    existing.note = nextNote;
+    existing.row.className = `chat-msg ${nextKind}`;
+    let noteEl = existing.row.querySelector('.chat-note');
+    if (nextNote) {
+      if (!noteEl) {
+        noteEl = document.createElement('span');
+        noteEl.className = 'chat-note';
+        existing.row.appendChild(noteEl);
+      }
+      noteEl.textContent = nextNote;
+    } else if (noteEl) {
+      noteEl.remove();
+    }
+    if (nextKind === 'rejected' && isViewerMode) {
+      showToast(nextNote || 'Prompt rejected by room rules', true);
+    }
+    return;
   }
 
   const feed = $('chat-feed');
   const row = document.createElement('div');
-  row.className = `chat-msg ${msg.kind || 'chat'}`;
+  row.className = `chat-msg ${nextKind}`;
+  if (msg.id) {
+    row.dataset.msgId = msg.id;
+    renderedChatEls.set(msg.id, { row, kind: nextKind, note: nextNote });
+    if (renderedChatEls.size > 200) renderedChatEls.delete(renderedChatEls.keys().next().value);
+  }
   if (msg.fromPlugin) row.dataset.pluginId = msg.fromPlugin;
 
   if (msg.source === 'host') {
@@ -408,15 +434,19 @@ function appendChatRow(msg) {
   body.textContent = msg.message || '';
 
   row.append(user, body);
-  if (msg.note) {
+  if (nextNote) {
     const note = document.createElement('span');
     note.className = 'chat-note';
-    note.textContent = msg.note;
+    note.textContent = nextNote;
     row.appendChild(note);
   }
 
   feed.appendChild(row);
-  while (feed.children.length > 80) feed.removeChild(feed.firstChild);
+  while (feed.children.length > 80) {
+    const removed = feed.firstChild;
+    if (removed?.dataset?.msgId) renderedChatEls.delete(removed.dataset.msgId);
+    feed.removeChild(removed);
+  }
   feed.scrollTop = feed.scrollHeight;
 }
 
@@ -677,11 +707,19 @@ async function bootViewerMode() {
       renderViewerQueue(payload);
       renderViewerHistory(payload.versions, payload.currentVersion);
       renderBuildOverlay(payload.activeBuild, false);
-      if (payload.html && (payload.currentVersion > loadedVersion || loadedVersion < 0)) {
+      if (payload.html && (payload.currentVersion !== loadedVersion || loadedVersion < 0)) {
         renderFullSeamless(payload.html, payload.currentVersion);
       }
       if (Array.isArray(payload.chat)) {
         payload.chat.forEach(appendChatRow);
+      }
+      return;
+    }
+    if (type === 'room_info') {
+      if (!isPlayOnlyMode && payload?.commandPrefix) {
+        viewerCommandPrefix = payload.commandPrefix;
+        const pfx = viewerCommandPrefix;
+        $('chat-input').placeholder = pfx === '*' ? 'Type any idea to build live...' : `Chat or ${pfx} <idea>...`;
       }
       return;
     }
@@ -709,6 +747,7 @@ async function bootViewerMode() {
     }
   }
 
+  let lastSyncVia = '';
   const transport = new TunlLiveTransport({
     roomCode: paramRoom,
     onStatus(st) {
@@ -719,7 +758,8 @@ async function bootViewerMode() {
       }
       if (st === 'connected') transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
     },
-    onMessage(msg) {
+    onMessage(msg, via) {
+      if (via) lastSyncVia = via;
       if (msg?.signed) handleSigned(msg.signed);
     },
   });
@@ -759,7 +799,14 @@ async function bootViewerMode() {
       blockViewerKeyPaste();
       return;
     }
-    const text = raw.slice(0, 260);
+    if (transport.wsStatus !== 'connected' && lastSyncVia !== 'local') {
+      showToast('Disconnected from room — wait for reconnect before sending', true);
+      return;
+    }
+    if (raw.length > 400) {
+      showToast('Message trimmed to 400 characters', true);
+    }
+    const text = raw.slice(0, 400);
     const displayName = $('chat-name').value.trim().slice(0, 24) || 'Viewer';
     const msgId = `v-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     $('chat-input').value = '';
@@ -825,9 +872,22 @@ async function bootViewerMode() {
 // =========================================================================
 async function bootHostMode() {
   const initProvider = PROVIDERS[saved.aiProvider] ? saved.aiProvider : 'gemini';
+  const initKeysByProvider = {};
+  if (saved.apiKeysByProvider && typeof saved.apiKeysByProvider === 'object') {
+    for (const pid of Object.keys(PROVIDERS)) {
+      if (typeof saved.apiKeysByProvider[pid] === 'string' && saved.apiKeysByProvider[pid].trim()) {
+        initKeysByProvider[pid] = saved.apiKeysByProvider[pid].trim();
+      }
+    }
+  }
+  const legacyKey = String(saved.aiApiKey ?? saved.geminiApiKey ?? '').trim();
+  if (legacyKey && !initKeysByProvider[initProvider]) {
+    initKeysByProvider[initProvider] = legacyKey;
+  }
+  const initActiveKey = initKeysByProvider[initProvider] || '';
   const initEngine = ['demo', 'api', 'local'].includes(saved.aiEngine)
-    ? saved.aiEngine
-    : (saved.aiApiKey || saved.geminiApiKey ? (saved.demoMode ? 'demo' : 'api') : 'demo');
+    ? (saved.aiEngine === 'api' && !initActiveKey ? 'demo' : saved.aiEngine)
+    : (initActiveKey ? (saved.demoMode ? 'demo' : 'api') : 'demo');
 
   const state = {
     roomCode: invitedCoDev
@@ -840,7 +900,8 @@ async function bootHostMode() {
     coordJoinKey: (!invitedCoDev && activeTabSession?.coordJoinKey) ? String(activeTabSession.coordJoinKey) : '',
     aiEngine: initEngine, // 'demo' | 'api' | 'local'
     aiProvider: initProvider,
-    aiApiKey: String(saved.aiApiKey ?? saved.geminiApiKey ?? ''),
+    apiKeysByProvider: initKeysByProvider,
+    aiApiKey: initActiveKey,
     aiModel: String(saved.aiModel ?? saved.geminiModel ?? PROVIDERS[initProvider].defaultModel),
     renderStrategy: ['auto', 'iterative', 'fresh'].includes(saved.renderStrategy) ? saved.renderStrategy : 'auto',
     allowedRole: ['everyone', 'subscriber', 'vip', 'mod'].includes(saved.allowedRole) ? saved.allowedRole : 'everyone',
@@ -889,6 +950,7 @@ async function bootHostMode() {
       JSON.stringify({
         aiEngine: state.aiEngine,
         aiProvider: state.aiProvider,
+        apiKeysByProvider: state.apiKeysByProvider,
         aiApiKey: state.aiApiKey,
         aiModel: state.aiModel,
         demoMode: state.aiEngine === 'demo',
@@ -1032,14 +1094,16 @@ async function bootHostMode() {
   }
 
   async function refreshCoordState() {
-    if (!state.coordCode || !state.coordHostSecret) return;
+    const targetCoord = state.coordCode;
+    const targetSecret = state.coordHostSecret;
+    if (!targetCoord || !targetSecret) return;
     try {
       const snap = await fetchCoordState({
-        coordCode: state.coordCode,
-        hostSecret: state.coordHostSecret,
+        coordCode: targetCoord,
+        hostSecret: targetSecret,
         limit: 50,
       });
-      if (!snap) return;
+      if (!snap || state.coordCode !== targetCoord) return;
       coordState = snap;
       syncLegacyAgentFlags();
       if (localAgentConnected && state.aiEngine !== 'local') {
@@ -1055,15 +1119,17 @@ async function bootHostMode() {
   async function ensureCoordRoom() {
     if (state.coordCode && state.coordHostSecret && state.coordJoinKey) {
       if (!coordWakeup) connectCoordWakeup();
-      return true;
+      return 'existing';
     }
     if (coordProvisionPromise) return coordProvisionPromise;
+    const targetRoom = state.roomCode;
     coordProvisionPromise = (async () => {
       try {
         const created = await createCoordRoom({
-          name: state.roomCode,
-          goal: `Collaboratively build & hot-patch the live 3D game on tunl.ac (${state.roomCode})`,
+          name: targetRoom,
+          goal: `Collaboratively build & hot-patch the live 3D game on tunl.ac (${targetRoom})`,
         });
+        if (state.roomCode !== targetRoom) return false;
         if (created.coordCode && created.hostSecret && created.joinKey) {
           state.coordCode = created.coordCode;
           state.coordHostSecret = created.hostSecret;
@@ -1072,8 +1138,8 @@ async function bootHostMode() {
           connectCoordWakeup();
           renderHeaderState();
           renderQueueAndHistory();
-          refreshCoordState();
-          return true;
+          await refreshCoordState();
+          return 'created';
         }
       } catch {}
       return false;
@@ -2357,7 +2423,25 @@ async function bootHostMode() {
   }
 
   // ---------- AI Build Engine (Three.js Demo + Multi-Provider Streaming) ----------
-  async function runThreeDemo({ prompt, author, curObj, onProgress }) {
+  function abortableDelay(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new DOMException('Build skipped', 'AbortError'));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Build skipped', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener?.('abort', onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+    });
+  }
+
+  async function runThreeDemo({ prompt, author, curObj, signal, onProgress }) {
     const lower = prompt.toLowerCase();
     const isPatch = state.renderStrategy === 'auto' && curObj &&
       /(robot|mecha|sunset|red|green|emerald|gold|blue|faster|slower|speed|lighting|sky)/i.test(lower) &&
@@ -2365,7 +2449,7 @@ async function bootHostMode() {
 
     if (isPatch && /robot|mecha/i.test(lower)) {
       onProgress({ chars: 1850, modeHint: 'patch', summary: 'Sculpting Sculta WASM 3D Mecha Robot...', preview: 'const mech = await window.SCULTA.mesh(pipe);' });
-      await new Promise((r) => setTimeout(r, 150));
+      await abortableDelay(150, signal);
       return {
         kind: 'patch',
         summary: 'Sculpted beveled 3D Mecha Robot with Sculta WASM',
@@ -2429,7 +2513,7 @@ async function bootHostMode() {
       const keyHex = /red|sunset/.test(lower) ? '0xff8866' : /green|emerald/.test(lower) ? '0x6ee7b7' : '0x7dd3fc';
       const spd = /faster|2x|speed/.test(lower) ? 2.4 : /slower|slow/.test(lower) ? 0.45 : 1.3;
       onProgress({ chars: 260, modeHint: 'patch', summary: `3D sky & speed (${spd}x)`, preview: `window.__STAGE__.setSky(${skyHex});` });
-      await new Promise((r) => setTimeout(r, 140));
+      await abortableDelay(140, signal);
       return {
         kind: 'patch',
         summary: `Updated 3D sky, lighting & speed (${spd}x)`,
@@ -2466,13 +2550,13 @@ for(let i=foes.length-1;i>=0;i--){const f=foes[i];f.position.z+=16*dt;f.rotation
 for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene,camera);}loop();
 </script></body></html>`;
     onProgress({ chars: html.length, modeHint: 'full', summary: 'Building playable 3D Space Shooter...', preview: 'new THREE.WebGLRenderer({ antialias: true })' });
-    await new Promise((r) => setTimeout(r, 200));
+    await abortableDelay(200, signal);
     return { kind: 'full', summary: `Playable 3D Space Shooter for "${prompt.slice(0, 44)}"`, html };
   }
 
   async function runAiBuild({ prompt, author, curObj, signal, onProgress }) {
     if (state.aiEngine !== 'api' || !state.aiApiKey) {
-      return runThreeDemo({ prompt, author, curObj, onProgress });
+      return runThreeDemo({ prompt, author, curObj, signal, onProgress });
     }
     const curHtml = curObj ? stripInjectedRuntimeHtml(curObj.html) : '';
     const trimmed = curHtml.length > 26_000 ? `${curHtml.slice(0, 26_000)}\n<!-- truncated -->` : curHtml;
@@ -2713,29 +2797,55 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     renderRecentSessionsList();
     $('ai-backdrop').classList.remove('hidden');
     $('ai-modal').classList.remove('hidden');
-    ensureCoordRoom().then(() => { if (state.coordCode) refreshCoordState(); });
+    ensureCoordRoom().then((res) => { if (res === 'existing' && state.coordCode) refreshCoordState(); });
   };
   const closeAiModal = () => {
     $('ai-backdrop').classList.add('hidden');
     $('ai-modal').classList.add('hidden');
   };
 
-  async function startNewSession() {
-    state.identity = await generateHostIdentity();
-    state.roomCode = randomRoomCode();
-    state.isCoDevSession = false;
+  function clearRoomRuntimeState() {
+    if (activeAbort) {
+      try { activeAbort.abort(); } catch {}
+      activeAbort = null;
+    }
+    activeBuild = null;
+    renderBuildOverlay(null);
+    clearTimeout(coordRefreshTimer);
+    clearTimeout(syncDebounce);
+    syncDebounce = null;
+    if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
     state.coordCode = '';
     state.coordHostSecret = '';
     state.coordJoinKey = '';
-    if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
     liveAgents.clear();
     coordState = { peers: [], tasks: [], context: [], conflicts: [], messages: [], latest_seq: 0 };
     localAgentConnected = false;
     localAgentName = 'AI';
     aiUrlRevealed = false;
     localUrlRevealed = false;
+    paused = false;
+    queue.length = 0;
+    pendingApproval.length = 0;
     pendingAgentPrompts.length = 0;
+    cooldowns.clear();
+    chatLog.length = 0;
+    renderedChatEls.clear();
+    const feed = $('chat-feed');
+    if (feed) feed.innerHTML = '';
     versions.length = 0;
+    currentVersion = 0;
+    currentFullVersion = 0;
+    versionNavStack.length = 0;
+    versionNavStack.push(0);
+    versionNavIdx = 0;
+  }
+
+  async function startNewSession() {
+    clearRoomRuntimeState();
+    state.identity = await generateHostIdentity();
+    state.roomCode = randomRoomCode();
+    state.isCoDevSession = false;
     $('role-hint').textContent = 'Host';
     persist();
     resetToStarter(false);
@@ -2750,21 +2860,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
   async function resumeRecentSession(entry) {
     try {
-      state.identity = await importHostPrivateJwk(entry.privateJwk, entry.publicKeyB64);
+      const nextIdentity = await importHostPrivateJwk(entry.privateJwk, entry.publicKeyB64);
+      clearRoomRuntimeState();
+      state.identity = nextIdentity;
       state.roomCode = cleanRoomCode(entry.roomCode);
       state.isCoDevSession = false;
       state.coordCode = entry.coordCode ? cleanRoomCode(entry.coordCode) : '';
       state.coordHostSecret = entry.coordHostSecret || '';
       state.coordJoinKey = entry.coordJoinKey || '';
-      if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
-      liveAgents.clear();
-      coordState = { peers: [], tasks: [], context: [], conflicts: [], messages: [], latest_seq: 0 };
-      localAgentConnected = false;
-      localAgentName = 'AI';
-      aiUrlRevealed = false;
-      localUrlRevealed = false;
-      pendingAgentPrompts.length = 0;
-      versions.length = 0;
       $('role-hint').textContent = 'Host';
       persist();
       resetToStarter(false);
@@ -2826,8 +2929,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-ai-new-session')?.addEventListener('click', startNewSession);
   $('btn-ai-copy-cli')?.addEventListener('click', async () => {
     if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
-    await copyToClipboard(buildLocalAgentCmd());
-    showToast('Copied terminal bridge command (keep private)');
+    const ok = await copyToClipboard(buildLocalAgentCmd());
+    showToast(ok ? 'Copied terminal bridge command (keep private)' : 'Could not copy to clipboard', !ok);
   });
   $('btn-ai-open-api')?.addEventListener('click', () => {
     closeAiModal();
@@ -2854,16 +2957,21 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   $('ai-provider').addEventListener('change', () => {
-    const pm = getProviderMeta($('ai-provider').value);
+    const prov = $('ai-provider').value;
+    const pm = getProviderMeta(prov);
+    const hasSavedForProv = Boolean(state.apiKeysByProvider[prov]);
     $('key-help-link').href = pm.keyUrl;
+    $('ai-key').value = '';
     $('ai-key').placeholder = pm.keyPlaceholder;
+    $('key-saved-tag').classList.toggle('hidden', !hasSavedForProv);
+    $('btn-clear-key')?.classList.toggle('hidden', !hasSavedForProv);
     $('ai-model').value = pm.defaultModel;
     syncModels(pm.models);
   });
 
   $('btn-fetch-models').addEventListener('click', async () => {
     const prov = $('ai-provider').value;
-    const key = $('ai-key').value.trim() || state.aiApiKey;
+    const key = $('ai-key').value.trim() || state.apiKeysByProvider[prov] || '';
     try {
       showToast('Fetching models...');
       const models = await fetchProviderModels(prov, key);
@@ -2876,17 +2984,25 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   $('btn-save-api')?.addEventListener('click', () => {
-    state.aiProvider = $('ai-provider').value;
-    state.aiModel = $('ai-model').value.trim() || getProviderMeta(state.aiProvider).defaultModel;
+    const nextProv = $('ai-provider').value;
+    state.aiProvider = nextProv;
+    state.aiModel = $('ai-model').value.trim() || getProviderMeta(nextProv).defaultModel;
     const typedKey = $('ai-key').value.trim();
-    if (typedKey) { state.aiApiKey = typedKey; $('ai-key').value = ''; }
+    if (typedKey) {
+      state.apiKeysByProvider[nextProv] = typedKey;
+      $('ai-key').value = '';
+    }
+    state.aiApiKey = state.apiKeysByProvider[nextProv] || '';
     state.turboMode = $('turbo-mode').checked;
-    if (state.aiApiKey) state.aiEngine = 'api';
+    if (state.aiApiKey) {
+      state.aiEngine = 'api';
+    } else if (state.aiEngine === 'api') {
+      state.aiEngine = localAgentConnected ? 'local' : 'demo';
+    }
     persist();
     hydrateDrawer();
-    scheduleSyncReply();
     const pm = getProviderMeta(state.aiProvider);
-    showToast(state.aiApiKey ? `${pm.shortName || pm.name} connected (${state.aiModel})` : 'Saved AI settings — paste an API key to activate');
+    showToast(state.aiApiKey ? `${pm.shortName || pm.name} connected (${state.aiModel})` : `Switched to ${pm.shortName || pm.name} — enter an API key to activate`, !state.aiApiKey);
   });
 
   $('btn-use-demo')?.addEventListener('click', () => {
@@ -2897,11 +3013,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   $('btn-clear-key').addEventListener('click', () => {
-    state.aiApiKey = '';
-    if (state.aiEngine === 'api') state.aiEngine = localAgentConnected ? 'local' : 'demo';
+    const selectedProv = $('ai-provider')?.value || state.aiProvider;
+    delete state.apiKeysByProvider[selectedProv];
+    if (selectedProv === state.aiProvider) {
+      state.aiApiKey = '';
+      if (state.aiEngine === 'api') state.aiEngine = localAgentConnected ? 'local' : 'demo';
+    }
     persist();
     hydrateDrawer();
-    showToast('Cleared saved API key');
+    showToast(`Cleared saved ${getProviderMeta(selectedProv).shortName} API key`);
   });
 
   $('btn-copy-agent-url')?.addEventListener('click', (ev) => {
@@ -2916,8 +3036,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     persist();
     renderHeaderState();
     if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
-    await copyToClipboard(buildLocalAgentCmd());
-    showToast('Copied terminal bridge command (keep private)');
+    const ok = await copyToClipboard(buildLocalAgentCmd());
+    showToast(ok ? 'Copied terminal bridge command (keep private)' : 'Could not copy to clipboard', !ok);
   });
 
   $('btn-rotate-key')?.addEventListener('click', startNewSession);
@@ -2959,6 +3079,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     const feed = $('chat-feed');
     if (feed) {
       for (const el of [...feed.querySelectorAll(`[data-plugin-id="${pluginId}"]`)]) {
+        if (el.dataset?.msgId) renderedChatEls.delete(el.dataset.msgId);
         el.remove();
       }
     }
@@ -3060,6 +3181,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   function applyRulesFromInputs({ notify = false } = {}) {
+    const prevPrefix = state.commandPrefix;
     state.commandPrefix = $('cmd-prefix').value.trim() || DEFAULT_CMD_PREFIX;
     state.cooldownSeconds = Math.max(0, Math.min(600, Number($('cooldown').value) || 0));
     state.allowedRole = $('allowed-role').value;
@@ -3071,7 +3193,10 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     persist();
     renderHeaderState();
     pluginHost?.updateContext();
-    scheduleSyncReply();
+    // Only broadcast lightweight ~100B prefix update to viewers when commandPrefix actually changes
+    if (state.commandPrefix !== prevPrefix) {
+      sendSigned('room_info', { commandPrefix: state.commandPrefix });
+    }
     if (notify) {
       showToast(`Saved chat rules (${state.commandPrefix})`);
     }
@@ -3096,10 +3221,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-switch-room').addEventListener('click', () => {
     const next = cleanRoomCode($('room-code-input').value);
     if (!next) return showToast('Enter a valid room code', true);
+    if (next === state.roomCode) return showToast(`Already in room ${next}`);
+    clearRoomRuntimeState();
     state.roomCode = next;
-    localAgentConnected = false;
+    state.isCoDevSession = false;
+    $('role-hint').textContent = 'Host';
     persist();
+    resetToStarter(false);
     hydrateDrawer();
+    renderRecentSessionsList();
     connectRelay();
     mpBridge?.switchRoom(next);
     pluginHost?.updateContext();
@@ -3114,32 +3244,36 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
   // Share Modal & Settings link copy actions
   $('btn-share-playable').addEventListener('click', async () => {
-    await copyToClipboard(getShareUrl('playable'));
+    const ok = await copyToClipboard(getShareUrl('playable'));
+    if (!ok) return showToast('Could not copy to clipboard', true);
     closeShare();
     showToast('Copied Play Game link');
   });
   $('btn-share-obs').addEventListener('click', async () => {
-    await copyToClipboard(getShareUrl('obs'));
+    const ok = await copyToClipboard(getShareUrl('obs'));
+    if (!ok) return showToast('Could not copy to clipboard', true);
     closeShare();
     showToast('Copied OBS Overlay link');
   });
   $('btn-share-collective').addEventListener('click', async () => {
-    await copyToClipboard(getShareUrl('collective'));
+    const ok = await copyToClipboard(getShareUrl('collective'));
+    if (!ok) return showToast('Could not copy to clipboard', true);
     closeShare();
     showToast('Copied Build Together link');
   });
   $('btn-share-editable').addEventListener('click', async () => {
-    await copyToClipboard(getShareUrl('editable'));
+    const ok = await copyToClipboard(getShareUrl('editable'));
+    if (!ok) return showToast('Could not copy to clipboard', true);
     closeShare();
     showToast('Copied private Co-Dev link');
   });
   $('btn-copy-share').addEventListener('click', async () => {
-    await copyToClipboard(getShareUrl('collective'));
-    showToast('Copied collective room link');
+    const ok = await copyToClipboard(getShareUrl('collective'));
+    showToast(ok ? 'Copied collective room link' : 'Could not copy to clipboard', !ok);
   });
   $('btn-copy-obs').addEventListener('click', async () => {
-    await copyToClipboard(getShareUrl('obs'));
-    showToast('Copied OBS fullscreen URL (&hud=0)');
+    const ok = await copyToClipboard(getShareUrl('obs'));
+    showToast(ok ? 'Copied OBS fullscreen URL (&hud=0)' : 'Could not copy to clipboard', !ok);
   });
 
   // Export standalone HTML, Undo/Redo, Queue & Stage Reset
@@ -3183,6 +3317,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     const pm = getProviderMeta(provider);
     state.aiEngine = 'api';
     state.aiProvider = pm.id;
+    state.apiKeysByProvider[pm.id] = apiKey;
     state.aiApiKey = apiKey;
     if (prevProvider !== pm.id || !state.aiModel) {
       state.aiModel = pm.defaultModel;
@@ -3230,7 +3365,10 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       applyPastedApiKey(detected);
       return;
     }
-    const text = raw.slice(0, 260);
+    if (raw.length > 400) {
+      showToast('Message trimmed to 400 characters', true);
+    }
+    const text = raw.slice(0, 400);
     const displayName = $('chat-name').value.trim().slice(0, 24) || 'GameDev';
     handleIncomingChat({
       id: `h-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,

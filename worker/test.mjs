@@ -204,8 +204,18 @@ async function runTests() {
       RELAY_MODE: 'proxy',
       UPSTREAM_WS_URL: 'https://ws.tunl.ac/ws',
       UPSTREAM_GATE_URL: 'https://ws.tunl.ac/mp',
+      UPSTREAM_COORD_URL: 'https://ws.tunl.ac',
       TUNL_MP_WS_URL: 'wss://ws.tunl.ac/ws',
     };
+
+    const healthRes = await worker.fetch(new Request('https://tunl.ac/mp/health'), vpsEnv);
+    assert.equal(healthRes.status, 200);
+    const health = await healthRes.json();
+    assert.equal(health.mode, 'vps');
+    assert.equal(health.vps_active, true);
+    assert.equal(health.ws_url, 'wss://ws.tunl.ac/ws');
+    assert.equal(health.coord_url, 'https://ws.tunl.ac');
+    assert.equal(health.snapshot_url, 'https://ws.tunl.ac');
 
     await worker.fetch(
       new Request('https://tunl.ac/ws?room=mp:arena:R1', {
