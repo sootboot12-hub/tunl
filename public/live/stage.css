@@ -32,65 +32,63 @@ html, body {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: radial-gradient(circle at 20% 20%, #20124d 0%, #090b16 58%, #05060c 100%);
+  background: #fafafa;
+  color: #09090b;
   overflow-y: auto;
 }
 
 .landing-card {
-  width: min(560px, 100%);
-  background: rgba(15, 20, 36, 0.88);
-  border: 1px solid rgba(168, 85, 247, 0.35);
-  border-radius: 20px;
-  padding: 28px;
-  backdrop-filter: blur(12px);
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  width: min(460px, 100%);
+  background: #ffffff;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  padding: 24px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .landing-badge {
   align-self: flex-start;
-  font-size: 11px;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  padding: 5px 11px;
-  border-radius: 999px;
-  background: rgba(56, 189, 248, 0.16);
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  color: #7dd3fc;
+  font-size: 12px;
+  font-weight: 600;
+  color: #71717a;
 }
 
 .landing-card h1 {
-  font-size: 28px;
-  font-weight: 900;
-  line-height: 1.15;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: #09090b;
 }
 
 .landing-card p {
   font-size: 14px;
-  color: #cbd5e1;
+  color: #52525b;
   line-height: 1.5;
 }
 
 .landing-card code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  background: rgba(255, 255, 255, 0.08);
+  background: #f4f4f5;
+  border: 1px solid #e4e4e7;
   padding: 1px 5px;
   border-radius: 5px;
-  color: #c4b5fd;
+  color: #18181b;
 }
 
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 0;
-  border-radius: 10px;
-  padding: 11px 18px;
+  height: 40px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 0 16px;
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 600;
   text-decoration: none;
   cursor: pointer;
   color: #fff;
@@ -98,13 +96,13 @@ html, body {
 
 .btn.primary {
   width: 100%;
-  background: linear-gradient(135deg, var(--accent), #4f46e5);
+  background: #09090b;
 }
 
 .btn.secondary {
-  background: rgba(148, 163, 184, 0.18);
-  border: 1px solid var(--border);
-  color: #e2e8f0;
+  background: #ffffff;
+  border-color: #d4d4d8;
+  color: #09090b;
 }
 
 .divider {
@@ -112,13 +110,13 @@ html, body {
   align-items: center;
   gap: 10px;
   font-size: 12px;
-  color: var(--muted);
+  color: #71717a;
 }
 .divider::before, .divider::after {
   content: '';
   flex: 1;
   height: 1px;
-  background: var(--border);
+  background: #e4e4e7;
 }
 
 .join-form {
@@ -129,11 +127,12 @@ html, body {
 
 .join-form input {
   width: 100%;
-  background: #090c17;
-  color: #fff;
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  border-radius: 10px;
-  padding: 10px 12px;
+  height: 38px;
+  background: #ffffff;
+  color: #09090b;
+  border: 1px solid #d4d4d8;
+  border-radius: 8px;
+  padding: 0 11px;
   font-size: 14px;
 }
 

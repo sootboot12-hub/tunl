@@ -10,18 +10,18 @@
   <!-- Landing view when opened at /live/ without ?room= -->
   <div id="landing" class="landing hidden">
     <div class="landing-card">
-      <div class="landing-badge">tunl.ac/live · Zero-Server Instant Renderer</div>
-      <h1>Twitch Chat Builds This Screen Live</h1>
-      <p>100% browser-native on <b>tunl.ac</b>. Stream directly from your tablet or OBS — updates arrive in milliseconds via double-buffered <code>srcdoc</code> swaps and live CSS/JS hot-patches over <code>wss://tunl.ac/ws</code>.</p>
-      <div class="landing-actions">
-        <a href="./host.html" class="btn primary">Launch Streamer Host Studio</a>
-      </div>
-      <div class="divider"><span>or join an active stage</span></div>
+      <div class="landing-badge">tunl.ac / live</div>
+      <h1>Join a live stage</h1>
+      <p>Paste a room code or stage URL from the streamer, or create your own Twitch live page.</p>
       <form id="join-form" class="join-form">
-        <input id="join-room" type="text" placeholder="Room code (e.g. LIVE-8K2P9Q)" autocomplete="off">
-        <input id="join-pk" type="text" placeholder="Host public key (pk from stream URL)" autocomplete="off">
-        <button type="submit" class="btn secondary">Watch Live Stage</button>
+        <input id="join-room" type="text" placeholder="Room code or stage URL" autocomplete="off">
+        <input id="join-pk" type="text" placeholder="Host key (optional if pasting full URL)" autocomplete="off">
+        <button type="submit" class="btn primary">Open live stage</button>
       </form>
+      <div class="divider"><span>or</span></div>
+      <div class="landing-actions">
+        <a href="../" class="btn secondary" style="width:100%">Create your own Twitch page</a>
+      </div>
     </div>
   </div>
 

@@ -4,271 +4,203 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="theme-color" content="#070812" />
-  <meta name="description" content="Launch your own Twitch chat-driven live AI page in seconds. Connect your Twitch channel and AI API key — instant zero-reload renders over wss://tunl.ac/ws." />
+  <meta name="theme-color" content="#ffffff" />
+  <meta name="description" content="Connect your Twitch chat to a live AI webpage. Viewers type !prompt in chat to update your stream screen in real time." />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <title>tunl.ac — Launch Your Live Twitch AI Page</title>
+  <title>tunl.ac — Twitch Chat to Live Webpage</title>
   <link rel="stylesheet" href="./landing.css?v=1" />
 </head>
 <body>
-  <canvas id="bg-canvas" class="bg-canvas" aria-hidden="true"></canvas>
-
-  <header class="topbar">
-    <div class="topbar-inner">
-      <a class="brand" href="./">
-        <span class="brand-dot"></span>
-        <span>tunl.ac</span>
-        <span class="brand-tag">LIVE</span>
-      </a>
+  <header class="header">
+    <div class="header-inner">
+      <a class="brand" href="./">tunl.ac</a>
       <nav class="nav">
-        <a href="#how-it-works" class="hide-sm">How it works</a>
-        <a href="./live/">Join a stage</a>
-        <a href="./rooms/" class="hide-sm">Agent Rooms</a>
-        <a href="./live/host.html" class="nav-cta">Open Studio</a>
+        <a href="./live/">Join stage</a>
+        <a href="./live/host.html">Studio</a>
+        <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
       </nav>
     </div>
   </header>
 
-  <main class="shell">
-    <section class="hero">
-      <!-- Left Pitch Column -->
-      <div class="hero-copy">
-        <div class="eyebrow">
-          <span class="live-dot"></span>
-          100% Browser-Native · Zero Servers · Free Forever
+  <main class="container">
+    <div class="intro">
+      <h1>Twitch chat to live webpage</h1>
+      <p>
+        Let viewers update a live canvas on your stream using chat prompts.
+        Runs directly in your browser with your own AI API key.
+      </p>
+    </div>
+
+    <!-- Shown automatically if a session already exists in this browser -->
+    <div id="resume-bar" class="resume-bar hidden">
+      <div class="resume-info">
+        <span class="dot-live"></span>
+        <span>Active room <strong id="resume-room-code"></strong></span>
+        <span id="resume-channel" class="muted"></span>
+      </div>
+      <div class="resume-actions">
+        <a href="./live/host.html" class="btn secondary sm">Open Studio</a>
+        <a id="resume-stage-link" href="./live/" target="_blank" rel="noopener" class="btn secondary sm">Open Stage</a>
+        <button id="btn-copy-resume" class="btn ghost sm" type="button">Copy link</button>
+      </div>
+    </div>
+
+    <section class="card">
+      <form id="launch-form" class="form" autocomplete="off">
+        <!-- 1. Twitch Channel -->
+        <div class="field">
+          <label for="twitch-channel">Twitch channel</label>
+          <div class="input-group">
+            <span class="prefix">twitch.tv/</span>
+            <input id="twitch-channel" type="text" placeholder="yourchannel" />
+          </div>
+          <p class="help">Reads public chat automatically. No Twitch login required.</p>
         </div>
-        <h1>Let Twitch Chat Build Your Stream Live.</h1>
-        <p class="lead">
-          Launch your own interactive Twitch AI page in seconds. Connect your channel and any AI API key — every viewer <code>!prompt</code> streams live over <code>wss://tunl.ac/ws</code> and hot-patches the screen with zero reload.
+
+        <!-- 2. AI Provider & Key -->
+        <div class="two-col">
+          <div class="field">
+            <label for="ai-provider">AI provider</label>
+            <select id="ai-provider">
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="anthropic">Anthropic Claude</option>
+            </select>
+          </div>
+          <div class="field">
+            <div class="label-row">
+              <label for="ai-key">API key <span id="key-saved-tag" class="saved hidden">Saved</span></label>
+              <a id="key-help-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="subtle-link">Get key</a>
+            </div>
+            <div class="input-action">
+              <input id="ai-key" type="password" placeholder="AIza..." />
+              <button id="btn-toggle-key" type="button" class="text-btn">Show</button>
+            </div>
+          </div>
+        </div>
+        <p class="help tight">
+          Your key is stored only in this browser and sent directly to your chosen AI provider — never to tunl.ac.
         </p>
 
-        <div class="highlights">
-          <div class="hl">
-            <div class="hl-icon">⚡</div>
-            <div>
-              <strong>Instant Zero-Reload Renders</strong>
-              <p>Tweaks hot-patch live inside the running canvas (~150 ms) without resetting scores; full rebuilds swap seamlessly with double-buffered <code>srcdoc</code> iframes.</p>
-            </div>
+        <!-- 3. Basic Chat Settings -->
+        <div class="two-col">
+          <div class="field">
+            <label for="cmd-prefix">Chat command</label>
+            <input id="cmd-prefix" type="text" value="!prompt" placeholder="!prompt" />
           </div>
-          <div class="hl">
-            <div class="hl-icon">🔒</div>
-            <div>
-              <strong>Your API Key Never Leaves Your Browser</strong>
-              <p>Calls Gemini, OpenAI, OpenRouter, or Claude directly via browser CORS. Every room is ECDSA-signed so viewers can watch &amp; play without hijacking your stage.</p>
-            </div>
-          </div>
-          <div class="hl">
-            <div class="hl-icon">📺</div>
-            <div>
-              <strong>Ready for OBS, Tablet, or Mobile Stream</strong>
-              <p>Paste your clean <code>&amp;hud=0</code> URL straight into OBS Browser Source, or screen-stream full landscape right from Chrome on a tablet.</p>
-            </div>
+          <div class="field">
+            <label for="cooldown">Cooldown (seconds)</label>
+            <input id="cooldown" type="number" min="0" max="600" value="15" />
           </div>
         </div>
 
-        <!-- Existing Session Resume Card (shown automatically if user already has a room) -->
-        <div id="resume-bar" class="resume-bar hidden">
-          <div class="resume-top">
-            <span class="resume-badge">Saved Room Ready</span>
-            <strong id="resume-room-code">LIVE-XXXXXX</strong>
-            <span id="resume-channel" class="muted"></span>
-          </div>
-          <div class="resume-actions">
-            <a href="./live/host.html" class="btn primary small">Open Host Studio</a>
-            <a id="resume-stage-link" href="./live/" target="_blank" rel="noopener" class="btn secondary small">Open Live Stage</a>
-            <button id="btn-copy-resume" class="btn secondary small" type="button">Copy Stage URL</button>
-          </div>
-        </div>
-      </div>
+        <label class="checkbox-row">
+          <input id="approval-mode" type="checkbox" />
+          <span>Approve prompts manually before they run on stream</span>
+        </label>
 
-      <!-- Right Simple Launch Form -->
-      <div class="launcher-card">
-        <div class="card-head">
-          <h2>Launch Your Twitch Live Page</h2>
-          <span class="pill-safe">Key stays local</span>
-        </div>
-
-        <form id="launch-form" class="form" autocomplete="off">
-          <!-- 1. Twitch Channel -->
-          <div class="field">
-            <label for="twitch-channel">
-              Twitch Channel Name
-              <span class="label-hint">No Twitch login required to read chat</span>
-            </label>
-            <div class="input-prefix">
-              <span>twitch.tv/</span>
-              <input id="twitch-channel" type="text" placeholder="yourchannelname" />
-            </div>
-          </div>
-
-          <!-- 2. AI Provider Picker -->
-          <div class="field">
-            <label>AI Provider</label>
-            <div id="provider-tabs" class="provider-tabs" role="radiogroup" aria-label="AI Provider">
-              <button type="button" class="prov-btn active" data-provider="gemini">Gemini</button>
-              <button type="button" class="prov-btn" data-provider="openai">OpenAI</button>
-              <button type="button" class="prov-btn" data-provider="openrouter">OpenRouter</button>
-              <button type="button" class="prov-btn" data-provider="anthropic">Claude</button>
-            </div>
-          </div>
-
-          <!-- 3. AI API Key -->
-          <div class="field">
-            <label for="ai-key">
-              <span id="key-label">Google Gemini API Key</span>
-              <span id="key-saved-tag" class="saved-tag hidden">Saved in browser</span>
-              <a id="key-help-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="label-link">Get key ↗</a>
-            </label>
-            <div class="row">
-              <input id="ai-key" type="password" placeholder="AIza... (leave blank for free Demo Mode)" />
-              <button id="btn-toggle-key" type="button" class="btn icon-btn" title="Show or hide key">Show</button>
-            </div>
-            <div id="key-hint" class="field-sub">Free tier available at Google AI Studio · Stored only in localStorage.</div>
-          </div>
-
-          <!-- 4. Model -->
-          <div class="field">
-            <label for="ai-model">Model</label>
-            <div class="row">
-              <input id="ai-model" list="model-options" type="text" value="gemini-flash-latest" />
-              <datalist id="model-options"></datalist>
-              <button id="btn-fetch-models" type="button" class="btn secondary">Fetch Models</button>
-            </div>
-          </div>
-
-          <!-- 5. Simple Chat Settings -->
-          <div class="three-col">
+        <!-- Collapsed Optional Settings -->
+        <details class="advanced">
+          <summary>Advanced settings</summary>
+          <div class="advanced-body">
             <div class="field">
-              <label for="cmd-prefix">Chat Trigger</label>
-              <input id="cmd-prefix" type="text" value="!prompt" title="Use * to accept every chat message" />
-            </div>
-            <div class="field">
-              <label for="cooldown">Cooldown (s)</label>
-              <input id="cooldown" type="number" min="0" max="600" value="15" />
-            </div>
-            <div class="field">
-              <label for="allowed-role">Who Can Prompt</label>
-              <select id="allowed-role">
-                <option value="everyone">Everyone</option>
-                <option value="subscriber">Subs / VIP / Mods</option>
-                <option value="vip">VIPs / Mods</option>
-                <option value="mod">Mods Only</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- 6. Key Switches -->
-          <div class="toggles">
-            <label class="toggle-row">
-              <input id="instant-patch" type="checkbox" checked />
-              <span>
-                <strong>Instant Hot-Patch Mode</strong>
-                <small>Apply visual/speed/color tweaks in ~150 ms with zero reload</small>
-              </span>
-            </label>
-            <label class="toggle-row">
-              <input id="approval-mode" type="checkbox" />
-              <span>
-                <strong>Streamer Approval Mode</strong>
-                <small>Hold viewer prompts until you tap Approve (safest for active chats)</small>
-              </span>
-            </label>
-          </div>
-
-          <!-- 7. Optional Advanced Settings -->
-          <details class="more-box">
-            <summary>More Chat, Bot Reply &amp; Moderation Settings (Optional)</summary>
-            <div class="more-inner">
-              <div class="two-col">
-                <div class="field">
-                  <label for="room-code">Custom Room Code</label>
-                  <input id="room-code" type="text" placeholder="Auto-generated (e.g. LIVE-8K2P9Q)" />
-                </div>
-                <div class="field">
-                  <label for="build-style">Build Style</label>
-                  <select id="build-style">
-                    <option value="auto">Auto (Instant Patch + Full Swap)</option>
-                    <option value="iterative">Always Iterative Full Swap</option>
-                    <option value="fresh">Always Fresh Build</option>
-                  </select>
-                </div>
+              <label for="ai-model">Model</label>
+              <div class="row">
+                <input id="ai-model" list="model-options" type="text" value="gemini-flash-latest" />
+                <datalist id="model-options"></datalist>
+                <button id="btn-fetch-models" type="button" class="btn secondary sm">Fetch</button>
               </div>
+            </div>
 
-              <label class="check-inline">
-                <input id="turbo-mode" type="checkbox" checked />
-                Turbo Low-Latency Mode (disable heavy thinking budget on Flash models)
-              </label>
-
-              <div class="two-col">
-                <div class="field">
-                  <label for="bot-user">Bot Twitch Username (for chat replies)</label>
-                  <input id="bot-user" type="text" placeholder="Optional" />
-                </div>
-                <div class="field">
-                  <label for="bot-oauth">Bot OAuth Token (<code>oauth:...</code>)</label>
-                  <input id="bot-oauth" type="password" placeholder="Optional — read-only if blank" />
-                </div>
-              </div>
-
+            <div class="two-col">
               <div class="field">
-                <label for="blocked-words">Blocked Words (comma-separated)</label>
-                <input id="blocked-words" type="text" placeholder="Optional custom word filter" />
+                <label for="allowed-role">Who can prompt</label>
+                <select id="allowed-role">
+                  <option value="everyone">Everyone</option>
+                  <option value="subscriber">Subscribers &amp; up</option>
+                  <option value="vip">VIPs &amp; Mods</option>
+                  <option value="mod">Mods only</option>
+                </select>
               </div>
-
               <div class="field">
-                <label for="banned-users">Banned Twitch Usernames (comma-separated)</label>
-                <input id="banned-users" type="text" placeholder="Optional" />
+                <label for="build-style">Update mode</label>
+                <select id="build-style">
+                  <option value="auto">Instant patch + full swap</option>
+                  <option value="iterative">Always full rewrite</option>
+                  <option value="fresh">Start fresh each prompt</option>
+                </select>
               </div>
             </div>
-          </details>
 
-          <div class="cta-stack">
-            <button id="btn-launch" type="submit" class="btn primary big">
-              Launch My Twitch Live Page →
-            </button>
-            <button id="btn-demo" type="button" class="btn secondary big">
-              Try Live Demo (No API Key Needed)
-            </button>
+            <div class="two-col">
+              <div class="field">
+                <label for="room-code">Custom room code</label>
+                <input id="room-code" type="text" placeholder="Auto-generated" />
+              </div>
+              <div class="field">
+                <label for="blocked-words">Blocked words</label>
+                <input id="blocked-words" type="text" placeholder="word1, word2" />
+              </div>
+            </div>
+
+            <div class="two-col">
+              <div class="field">
+                <label for="bot-user">Bot username (optional replies)</label>
+                <input id="bot-user" type="text" placeholder="Leave blank for read-only" />
+              </div>
+              <div class="field">
+                <label for="bot-oauth">Bot OAuth token</label>
+                <input id="bot-oauth" type="password" placeholder="oauth:..." />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="banned-users">Blocked usernames</label>
+              <input id="banned-users" type="text" placeholder="user1, user2" />
+            </div>
+
+            <label class="checkbox-row">
+              <input id="turbo-mode" type="checkbox" checked />
+              <span>Fast mode (minimize reasoning delay on Flash models)</span>
+            </label>
           </div>
+        </details>
 
-          <div id="form-status" class="form-status" aria-live="polite"></div>
-        </form>
-      </div>
+        <div class="submit-row">
+          <button id="btn-launch" type="submit" class="btn primary full">Launch live page</button>
+          <button id="btn-demo" type="button" class="link-btn">Try demo without an API key</button>
+        </div>
+
+        <div id="form-status" class="status" aria-live="polite"></div>
+      </form>
     </section>
 
-    <!-- How It Works Strip -->
-    <section id="how-it-works" class="steps-section">
-      <h2>Go Live in 3 Simple Steps</h2>
-      <div class="steps-grid">
-        <article class="step-card">
-          <div class="step-num">01</div>
-          <h3>Enter Channel &amp; AI Key</h3>
-          <p>Pick Gemini, OpenAI, OpenRouter, or Claude and drop in your Twitch channel name. Nothing is uploaded — your key stays inside your browser.</p>
-        </article>
-        <article class="step-card">
-          <div class="step-num">02</div>
-          <h3>Open Your Signed Stage URL</h3>
-          <p>Host Studio creates an ECDSA-signed <code>tunl.ac/live/?room=...</code> link. Put it in OBS Browser Source (with <code>&amp;hud=0</code>) or fullscreen on a tablet.</p>
-        </article>
-        <article class="step-card">
-          <div class="step-num">03</div>
-          <h3>Chat Builds Live On Screen</h3>
-          <p>Viewers type <code>!prompt make a 3d space shooter</code>. Mods can type <code>!undo</code>, <code>!reset</code>, <code>!pause</code>, or <code>!skip</code> right in Twitch chat.</p>
-        </article>
+    <section class="notes">
+      <div class="note">
+        <strong>1. Launch</strong>
+        <span>Get a private stage URL you can open in OBS Browser Source or Chrome on a tablet.</span>
+      </div>
+      <div class="note">
+        <strong>2. Chat prompts</strong>
+        <span>Viewers type <code>!prompt ...</code> in Twitch chat. Small tweaks patch live without reloading.</span>
+      </div>
+      <div class="note">
+        <strong>3. Safe sandbox</strong>
+        <span>Generated pages run inside a network-blocked iframe. Mods can type <code>!undo</code> or <code>!reset</code>.</span>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <span>tunl.ac · Instant Live AI Stage for Twitch</span>
+    <span>tunl.ac</span>
     <div class="footer-links">
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">Open source</a>
       <a href="./live/host.html">Host Studio</a>
-      <a href="./live/">Join Stage</a>
-      <a href="./rooms/">Agent Coordination Rooms</a>
-      <a href="./SKILL.md">SKILL.md</a>
+      <a href="./rooms/">Agent Rooms</a>
     </div>
   </footer>
 
