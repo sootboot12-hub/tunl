@@ -5,7 +5,7 @@
 // - Speaks the exact tunlMP Phoenix JSON wire protocol: phx_join, phx_leave, presence (track/state/diff),
 //   broadcast (self: false|true), and phoenix heartbeat.
 
-const DEFAULT_MAX_MSG_BYTES = 16_384;
+const DEFAULT_MAX_MSG_BYTES = 65_536;
 const DEFAULT_MAX_ROOM_CCU = 20;
 
 function safeJsonParse(raw) {

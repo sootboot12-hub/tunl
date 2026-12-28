@@ -4,10 +4,13 @@
 // - Host Mode (default at /) vs Viewer Mode (?room=LIVE-XXXX&pk=...)
 
 import {
+  TUNL_WS_URL,
+  buildRoomWsUrl,
   cleanRoomCode,
   randomRoomCode,
   checkPromptSafety,
   extractModelAction,
+  stripInjectedRuntimeHtml,
   sanitizeGeneratedHtml,
   sanitizePatch,
   mergePatchIntoHtml,
@@ -262,12 +265,15 @@ const renderedChatIds = new Set();
 function initMpBridge(roomCode) {
   const clean = cleanRoomCode(roomCode);
   if (!clean) return;
+  const sharedWsUrl = buildRoomWsUrl(TUNL_WS_URL, `live:${clean}`);
   if (mpBridge) {
+    mpBridge.wsUrl = sharedWsUrl;
     mpBridge.switchRoom(clean);
     return;
   }
   mpBridge = new TunlMpBridge({
     roomCode: clean,
+    wsUrl: sharedWsUrl,
     name: $('chat-name')?.value?.trim() || 'Player',
     onDispatch(msg) {
       for (const f of frames) {
@@ -291,9 +297,9 @@ function showToast(text, isError = false) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 4200);
 }
 
-function renderFullSeamless(rawHtml, version) {
+function renderFullSeamless(rawHtml, version, { alreadySanitized = false } = {}) {
   const tok = ++swapTok;
-  const safeHtml = sanitizeGeneratedHtml(rawHtml);
+  const safeHtml = alreadySanitized ? String(rawHtml || '') : sanitizeGeneratedHtml(rawHtml);
   const backIdx = 1 - activeIdx;
   const front = frames[activeIdx];
   const back = frames[backIdx];
@@ -657,7 +663,7 @@ async function bootViewerMode() {
     const { type, payload } = env;
     if (type === 'state_sync') {
       hasSynced = true;
-      clearInterval(syncRetry);
+      clearTimeout(syncRetry);
       clearTimeout(starterFallbackTimer);
       if (!isPlayOnlyMode && payload.info?.commandPrefix) {
         viewerCommandPrefix = payload.info.commandPrefix;
@@ -685,7 +691,10 @@ async function bootViewerMode() {
     }
     if (type === 'render_patch') {
       renderBuildOverlay(null);
-      applyHotPatch({ css: payload.css, js: payload.js, version: payload.meta.version, baseVersion: payload.baseVersion, fallbackHtml: payload.html });
+      const applied = applyHotPatch({ css: payload.css, js: payload.js, version: payload.meta.version, baseVersion: payload.baseVersion, fallbackHtml: payload.html });
+      if (!applied) {
+        transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
+      }
       showToast(`v${payload.meta.version} patched — @${payload.meta.author}`);
       return;
     }
@@ -769,11 +778,19 @@ async function bootViewerMode() {
   });
 
   transport.connect();
+  let syncAttempts = 0;
+  const SYNC_RETRY_DELAYS = [2500, 4500, 8000, 12000, 15000];
+  function scheduleViewerSyncRetry() {
+    if (hasSynced || syncAttempts >= SYNC_RETRY_DELAYS.length) return;
+    const wait = SYNC_RETRY_DELAYS[syncAttempts++];
+    syncRetry = setTimeout(() => {
+      if (hasSynced) return;
+      transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
+      scheduleViewerSyncRetry();
+    }, wait);
+  }
   transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
-  syncRetry = setInterval(() => {
-    if (!hasSynced) transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
-    else clearInterval(syncRetry);
-  }, 2500);
+  scheduleViewerSyncRetry();
 }
 
 // =========================================================================
@@ -847,8 +864,6 @@ async function bootHostMode() {
         aiProvider: state.aiProvider,
         aiApiKey: state.aiApiKey,
         aiModel: state.aiModel,
-        geminiApiKey: state.aiApiKey,
-        geminiModel: state.aiModel,
         demoMode: state.aiEngine === 'demo',
         renderStrategy: state.renderStrategy,
         allowedRole: state.allowedRole,
@@ -980,6 +995,7 @@ async function bootHostMode() {
     if (!state.coordCode || !state.coordHostSecret) return;
     coordWakeup = new CoordWakeupClient({
       coordCode: state.coordCode,
+      wsUrl: buildRoomWsUrl(TUNL_WS_URL, `live:${state.roomCode}`),
       onEvent() {
         clearTimeout(coordRefreshTimer);
         coordRefreshTimer = setTimeout(() => refreshCoordState(), 140);
@@ -1102,9 +1118,15 @@ async function bootHostMode() {
   }
 
   let syncDebounce = null;
+  let lastSyncSentAt = 0;
   function scheduleSyncReply() {
-    clearTimeout(syncDebounce);
+    if (syncDebounce) return;
+    // Coalesce viewer join bursts: 1 broadcast serves everyone joining within the 1.2s window
+    const sinceLast = Date.now() - lastSyncSentAt;
+    const wait = sinceLast < 1200 ? 1200 - sinceLast : 180;
     syncDebounce = setTimeout(() => {
+      syncDebounce = null;
+      lastSyncSentAt = Date.now();
       const cur = getCurVer();
       sendSigned('state_sync', {
         info: {
@@ -1122,7 +1144,7 @@ async function bootHostMode() {
         pendingCount: pendingApproval.length,
         chat: chatLog.slice(-30),
       });
-    }, 160);
+    }, wait);
   }
 
   function updateChatPlaceholder() {
@@ -1776,7 +1798,6 @@ async function bootHostMode() {
             baseFullVersion: currentFullVersion,
             css: payload.css,
             js: payload.js,
-            html: merged,
           });
         }
         return;
@@ -2097,7 +2118,7 @@ async function bootHostMode() {
     pushVersionNav(nextVer);
     applyHotPatch({ css: cleanPatch.css, js: cleanPatch.js, version: nextVer, baseVersion, fallbackHtml: merged });
     renderQueueAndHistory();
-    sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, css: cleanPatch.css, js: cleanPatch.js, html: merged });
+    sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, baseFullVersion: currentFullVersion, css: cleanPatch.css, js: cleanPatch.js });
     showToast(`v${nextVer} patched by ${pluginName}`);
   }
 
@@ -2426,7 +2447,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     if (state.aiEngine !== 'api' || !state.aiApiKey) {
       return runThreeDemo({ prompt, author, curObj, onProgress });
     }
-    const curHtml = curObj ? curObj.html : '';
+    const curHtml = curObj ? stripInjectedRuntimeHtml(curObj.html) : '';
     const trimmed = curHtml.length > 26_000 ? `${curHtml.slice(0, 26_000)}\n<!-- truncated -->` : curHtml;
     const strat = state.renderStrategy === 'auto'
       ? 'AUTO (Prefer MODE: PATCH for adding 3D objects or tweaking lighting/speed/colors; MODE: FULL for brand-new playable games)'
@@ -2477,6 +2498,10 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     renderBuildOverlay(activeBuild, true);
     sendSigned('build_start', activeBuild);
 
+    let lastProgressBroadcastAt = 0;
+    let lastProgressSummary = '';
+    let lastProgressMode = 'full';
+
     try {
       const action = await runAiBuild({
         prompt: item.prompt,
@@ -2490,7 +2515,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           if (prog.summary) activeBuild.summary = prog.summary;
           if (prog.preview) activeBuild.preview = prog.preview;
           renderBuildOverlay(activeBuild, true);
-          sendSigned('build_progress', activeBuild);
+          // Throttle ECDSA-signed WS progress broadcasts to ~1 Hz (or meaningful label change)
+          const now = Date.now();
+          const labelChanged = activeBuild.summary !== lastProgressSummary || activeBuild.modeHint !== lastProgressMode;
+          if (labelChanged || now - lastProgressBroadcastAt >= 850) {
+            lastProgressBroadcastAt = now;
+            lastProgressSummary = activeBuild.summary;
+            lastProgressMode = activeBuild.modeHint;
+            sendSigned('build_progress', activeBuild);
+          }
         },
       });
 
@@ -2514,7 +2547,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = nextVer;
-        currentFullVersion = nextVer;
         pushVersionNav(nextVer);
 
         activeBuild = null;
@@ -2523,7 +2555,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         applyHotPatch({ css: cleanPatch.css, js: cleanPatch.js, version: nextVer, baseVersion, fallbackHtml: merged });
         renderQueueAndHistory();
         showToast(`v${nextVer} patched live (${sec}s) — @${item.author}`);
-        await sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, css: cleanPatch.css, js: cleanPatch.js, html: merged });
+        await sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, baseFullVersion: currentFullVersion, css: cleanPatch.css, js: cleanPatch.js });
         pluginHost?.emitEvent('build_live', {
           author: item.author,
           version: nextVer,
@@ -2555,7 +2587,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         activeBuild = null;
         activeAbort = null;
         renderBuildOverlay(null);
-        renderFullSeamless(safeHtml, nextVer);
+        renderFullSeamless(safeHtml, nextVer, { alreadySanitized: true });
         renderQueueAndHistory();
         showToast(`v${nextVer} live (${sec}s) — @${item.author}`);
         await sendSigned('render_full', { meta: stripHtml(savedVer), html: safeHtml });

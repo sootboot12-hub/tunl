@@ -19,7 +19,7 @@ Handles **10,000+ concurrent players** and **100,000+ msgs/sec** in **<50 MB RAM
 | `TUNL_PUBLIC_WS_URL` | Auto from `Host` header | Public `wss://...` URL returned by `/mp/v1/connect` |
 | `TUNL_DEFAULT_MAX_CCU` | `20` | Default per-game concurrent cap (`0` = unlimited) |
 | `TUNL_GAME_LIMITS` | `{}` | Optional JSON map of per-game caps, e.g. `{"my-pro-game":500}` |
-| `TUNL_MAX_MSG_BYTES` | `16384` | Max WebSocket frame size (bytes) |
+| `TUNL_MAX_MSG_BYTES` | `65536` | Max WebSocket frame size (bytes) |
 | `TUNL_RATE_PER_SEC` | `60` | Sustained incoming messages/sec per socket |
 | `TUNL_RATE_BURST` | `120` | Burst allowance per socket |
 | `TUNL_IDLE_TIMEOUT_SECS` | `75` | Disconnect idle sockets after N seconds without frames |

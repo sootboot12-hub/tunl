@@ -9,6 +9,7 @@
 //   - Instant custom game events (`emit` / `onEvent`) with burst rate limiting
 
 import { TUNL_WS_URL, cleanRoomCode } from './shared.js';
+import { acquirePhoenixMux, buildRoomWsUrl } from './ws-mux.js';
 
 const PALETTE = ['#22d3ee', '#a78bfa', '#34d399', '#f59e0b', '#f472b6', '#60a5fa', '#fb7185', '#facc15'];
 const STATE_INTERVAL_MS = 50;   // 20 Hz max outgoing state updates
@@ -57,12 +58,9 @@ export class TunlMpBridge {
 
     this.active = false;
     this.connected = false;
-    this.ws = null;
+    this.sub = null;
     this.bc = null;
-    this.ref = 1;
-    this.hbTimer = null;
     this.keepaliveTimer = null;
-    this.reconnectTimer = null;
     this.closed = false;
 
     this.peers = new Map(); // id -> { id, name, color, joinedAt, state, lastSeen, fromPresence }
@@ -228,18 +226,16 @@ export class TunlMpBridge {
     this.closed = true;
     this.active = false;
     this.connected = false;
-    clearInterval(this.hbTimer);
     clearInterval(this.keepaliveTimer);
-    clearTimeout(this.reconnectTimer);
     clearTimeout(this._stateTimer);
     clearTimeout(this._sharedTimer);
     if (this.bc) {
       try { this.bc.close(); } catch {}
       this.bc = null;
     }
-    if (this.ws) {
-      try { this.ws.close(); } catch {}
-      this.ws = null;
+    if (this.sub) {
+      try { this.sub.unsubscribe(); } catch {}
+      this.sub = null;
     }
   }
 
@@ -254,12 +250,18 @@ export class TunlMpBridge {
     }
     this._openWs();
     clearInterval(this.keepaliveTimer);
+    // Keep local same-browser BroadcastChannel peers fresh without wasting global WS traffic
+    // (global WS peers are already tracked via Phoenix Presence + 25s heartbeats)
     this.keepaliveTimer = setInterval(() => {
       if (!this.active) return;
-      this._broadcastRaw({
-        mp: 'ping',
-        peer: { id: this.id, name: this.name, color: this.color, joinedAt: this.joinedAt },
-      });
+      if (this.bc) {
+        try {
+          this.bc.postMessage({
+            mp: 'ping',
+            peer: { id: this.id, name: this.name, color: this.color, joinedAt: this.joinedAt },
+          });
+        } catch {}
+      }
       const now = Date.now();
       let changed = false;
       for (const [pid, p] of this.peers.entries()) {
@@ -275,109 +277,73 @@ export class TunlMpBridge {
 
   _openWs() {
     if (this.closed || !this.active) return;
-    let ws;
-    try {
-      const sep = this.wsUrl.includes('?') ? '&' : '?';
-      ws = new WebSocket(`${this.wsUrl}${sep}room=mp:${encodeURIComponent(this.roomCode.toLowerCase())}:main`);
-    } catch {
-      this._scheduleReconnect();
-      return;
+    if (this.sub) {
+      try { this.sub.unsubscribe(); } catch {}
+      this.sub = null;
     }
-    this.ws = ws;
-
-    ws.addEventListener('open', () => {
-      if (this.ws !== ws) return;
-      ws.send(JSON.stringify({
-        topic: this.topic,
-        event: 'phx_join',
-        payload: {
-          config: {
-            broadcast: { self: false },
-            presence: { key: this.id },
-          },
+    const targetWsUrl = buildRoomWsUrl(this.wsUrl, `mp:${this.roomCode.toLowerCase()}:main`);
+    const mux = acquirePhoenixMux(targetWsUrl);
+    this.sub = mux.subscribe(this.topic, {
+      joinPayload: {
+        config: {
+          broadcast: { self: false },
+          presence: { key: this.id },
         },
-        ref: String(this.ref++),
-      }));
-      clearInterval(this.hbTimer);
-      this.hbTimer = setInterval(() => {
-        if (ws.readyState === 1) {
-          ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(this.ref++) }));
+      },
+      onStatus: (st) => {
+        if (this.closed || !this.active) return;
+        if (st === 'reconnecting' || st === 'error' || st === 'disconnected') {
+          this.connected = false;
         }
-      }, 25_000);
-    });
+      },
+      onFrame: (frame) => {
+        if (this.closed || !this.active || frame.topic !== this.topic) return;
 
-    ws.addEventListener('message', (ev) => {
-      let frame;
-      try { frame = JSON.parse(String(ev.data || '{}')); } catch { return; }
-      if (frame.topic !== this.topic) return;
-
-      if (frame.event === 'phx_reply' && frame.payload?.status === 'ok') {
-        if (!this.connected) {
-          this.connected = true;
-          this._trackPresence();
-          this._broadcastRaw({
-            mp: 'hello',
-            peer: { id: this.id, name: this.name, color: this.color, joinedAt: this.joinedAt },
-            state: this.myState,
-            wantSync: true,
-          });
-          this.onDispatch(this.getInitPayload());
+        if (frame.event === 'phx_reply' && frame.payload?.status === 'ok') {
+          if (!this.connected) {
+            this.connected = true;
+            this._trackPresence();
+            this._broadcastRaw({
+              mp: 'hello',
+              peer: { id: this.id, name: this.name, color: this.color, joinedAt: this.joinedAt },
+              state: this.myState,
+              wantSync: true,
+            });
+            this.onDispatch(this.getInitPayload());
+          }
+          return;
         }
-        return;
-      }
 
-      if (frame.event === 'presence_state') {
-        this._applyPresenceState(frame.payload || {});
-        return;
-      }
+        if (frame.event === 'presence_state') {
+          this._applyPresenceState(frame.payload || {});
+          return;
+        }
 
-      if (frame.event === 'presence_diff') {
-        this._applyPresenceDiff(frame.payload || {});
-        return;
-      }
+        if (frame.event === 'presence_diff') {
+          this._applyPresenceDiff(frame.payload || {});
+          return;
+        }
 
-      if (frame.event === 'broadcast') {
-        const inner = frame.payload?.payload;
-        if (inner) this._handleMpMessage(inner);
-      }
+        if (frame.event === 'broadcast') {
+          const inner = frame.payload?.payload;
+          if (inner) this._handleMpMessage(inner);
+        }
+      },
     });
-
-    ws.addEventListener('close', () => {
-      if (this.ws !== ws) return;
-      clearInterval(this.hbTimer);
-      this.ws = null;
-      this.connected = false;
-      if (!this.closed && this.active) {
-        this._scheduleReconnect();
-      }
-    });
-
-    ws.addEventListener('error', () => {});
-  }
-
-  _scheduleReconnect() {
-    clearTimeout(this.reconnectTimer);
-    if (this.closed || !this.active) return;
-    this.reconnectTimer = setTimeout(() => this._openWs(), 2000);
   }
 
   _trackPresence() {
-    if (!this.ws || this.ws.readyState !== 1) return;
-    this.ws.send(JSON.stringify({
-      topic: this.topic,
-      event: 'presence',
+    if (!this.sub || !this.sub.isOpen()) return;
+    this.sub.send('presence', {
+      type: 'presence',
+      event: 'track',
       payload: {
-        type: 'presence',
-        event: 'track',
-        payload: {
-          id: this.id,
-          name: this.name,
-          color: this.color,
-          joinedAt: this.joinedAt,
-        },
+        id: this.id,
+        name: this.name,
+        color: this.color,
+        joinedAt: this.joinedAt,
       },
-      ref: String(this.ref++),
-    }));
+    });
   }
 
   _applyPresenceState(snapshot) {
@@ -466,13 +432,8 @@ export class TunlMpBridge {
     if (this.bc) {
       try { this.bc.postMessage(payload); } catch {}
     }
-    if (!this.ws || this.ws.readyState !== 1) return;
-    this.ws.send(JSON.stringify({
-      topic: this.topic,
-      event: 'broadcast',
-      payload: { type: 'broadcast', event: 'mp', payload },
-      ref: String(this.ref++),
-    }));
+    if (!this.sub || !this.sub.isOpen()) return;
+    this.sub.send('broadcast', { type: 'broadcast', event: 'mp', payload });
   }
 
   _handleMpMessage(msg) {

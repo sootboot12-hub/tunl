@@ -27,9 +27,10 @@ const SUPABASE_ANON_KEY = (
 const TUNL_MP_WS_URL = (process.env.TUNL_MP_WS_URL || '').trim();
 const UPSTREAM_WS_URL = (process.env.UPSTREAM_WS_URL || '').trim();
 const UPSTREAM_GATE_URL = (process.env.UPSTREAM_GATE_URL || '').trim();
+const UPSTREAM_COORD_URL = (process.env.UPSTREAM_COORD_URL || '').trim();
 const TUNL_DO_MAX_ROOM_CCU = (process.env.TUNL_DO_MAX_ROOM_CCU || '20').trim();
 
-const ROUTE_PATTERNS = [`${ZONE_NAME}/ws*`, `${ZONE_NAME}/mp/*`];
+const ROUTE_PATTERNS = [`${ZONE_NAME}/ws*`, `${ZONE_NAME}/mp/*`, `${ZONE_NAME}/a2a/*`];
 
 if (!TOKEN || !ACCOUNT_ID) {
   console.error('Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID');
@@ -60,6 +61,7 @@ async function uploadWorker() {
   if (TUNL_MP_WS_URL) bindings.push({ type: 'plain_text', name: 'TUNL_MP_WS_URL', text: TUNL_MP_WS_URL });
   if (UPSTREAM_WS_URL) bindings.push({ type: 'plain_text', name: 'UPSTREAM_WS_URL', text: UPSTREAM_WS_URL });
   if (UPSTREAM_GATE_URL) bindings.push({ type: 'plain_text', name: 'UPSTREAM_GATE_URL', text: UPSTREAM_GATE_URL });
+  if (UPSTREAM_COORD_URL) bindings.push({ type: 'plain_text', name: 'UPSTREAM_COORD_URL', text: UPSTREAM_COORD_URL });
 
   const metadata = {
     main_module: 'index.js',

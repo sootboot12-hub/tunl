@@ -330,6 +330,32 @@ async function runTests() {
     assert.equal(wsB.sent[wsB.sent.length - 1].event, 'broadcast');
     assert.equal(wsB.sent[wsB.sent.length - 1].payload.payload.x, 10);
 
+    // 28 KB live chunk frame (>16 KB old limit, <64 KB new limit) must pass through
+    const bigChunk = 'x'.repeat(28_000);
+    roomAfterHibernate.webSocketMessage(
+      wsA,
+      JSON.stringify({
+        topic,
+        event: 'broadcast',
+        payload: { type: 'broadcast', event: 'live', payload: { __chunk: true, id: 'c1', i: 0, n: 2, d: bigChunk } },
+        ref: '4',
+      }),
+    );
+    assert.equal(wsB.sent[wsB.sent.length - 1].payload.payload.d.length, 28_000);
+
+    // Oversized >64 KB frame must still be dropped
+    const beforeOversize = wsB.sent.length;
+    roomAfterHibernate.webSocketMessage(
+      wsA,
+      JSON.stringify({
+        topic,
+        event: 'broadcast',
+        payload: { type: 'broadcast', event: 'live', payload: { d: 'y'.repeat(70_000) } },
+        ref: '5',
+      }),
+    );
+    assert.equal(wsB.sent.length, beforeOversize, 'frames > 64 KB must be dropped');
+
     // Heartbeat
     roomAfterHibernate.webSocketMessage(
       wsA,

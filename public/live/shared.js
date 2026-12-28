@@ -3,11 +3,14 @@
 // - ECDSA P-256 Web Crypto signing/verification (prevents room hijacking on public wss://tunl.ac/ws)
 // - Dual realtime transport: BroadcastChannel (<1ms local) + wss://tunl.ac/ws (global fan-out with auto-chunking)
 
+import { acquirePhoenixMux, buildRoomWsUrl } from './ws-mux.js';
+
 const _paramWs = typeof location !== 'undefined'
   ? (new URLSearchParams(location.search).get('ws') || '').trim()
   : '';
 export const TUNL_WS_URL = /^wss?:\/\//i.test(_paramWs) ? _paramWs : 'wss://tunl.ac/ws';
 export const CHUNK_SIZE = 24_000;
+export { buildRoomWsUrl };
 
 const VENDOR_ORIGIN =
   typeof location !== 'undefined' && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(location.origin)
@@ -368,6 +371,14 @@ export function sanitizePatch({ css = '', js = '' } = {}) {
   return { css: cleanCss.trim(), js: cleanJs.trim() };
 }
 
+export function stripInjectedRuntimeHtml(rawHtml) {
+  return String(rawHtml ?? '')
+    .replace(/<meta[^>]+http-equiv\s*=\s*["']?\s*content-security-policy\s*["']?[^>]*>\s*/gi, '')
+    .replace(/<script\s+data-tunl-bridge="1">[\s\S]*?<\/script>\s*/gi, '')
+    .replace(/<script\s+data-tunl-three="1"[^>]*><\/script>\s*/gi, '')
+    .trim();
+}
+
 export function sanitizeGeneratedHtml(rawHtml) {
   let html = stripDangerousTags(String(rawHtml ?? '').trim());
   if (!html) throw new Error('Model returned empty HTML');
@@ -676,16 +687,14 @@ export async function verifyHostPacket(publicKey, packet) {
 // ---------- Dual Realtime Transport (BroadcastChannel + wss://tunl.ac/ws) ----------
 
 export class TunlLiveTransport {
-  constructor({ roomCode, onMessage, onStatus }) {
+  constructor({ roomCode, wsUrl = TUNL_WS_URL, onMessage, onStatus }) {
     this.roomCode = cleanRoomCode(roomCode);
+    this.wsUrl = buildRoomWsUrl(wsUrl, this.roomCode ? `live:${this.roomCode}` : '');
     this.onMessage = onMessage || (() => {});
     this.onStatus = onStatus || (() => {});
     this.topic = `realtime:live:${this.roomCode}`;
-    this.ws = null;
+    this.sub = null;
     this.bc = null;
-    this.ref = 1;
-    this.hbTimer = null;
-    this.reconnectTimer = null;
     this.closed = false;
     this.wsStatus = 'connecting';
     this.chunkBuffers = new Map();
@@ -707,15 +716,13 @@ export class TunlLiveTransport {
 
   disconnect() {
     this.closed = true;
-    clearInterval(this.hbTimer);
-    clearTimeout(this.reconnectTimer);
     if (this.bc) {
       try { this.bc.close(); } catch {}
       this.bc = null;
     }
-    if (this.ws) {
-      try { this.ws.close(); } catch {}
-      this.ws = null;
+    if (this.sub) {
+      try { this.sub.unsubscribe(); } catch {}
+      this.sub = null;
     }
     this._setStatus('disconnected');
   }
@@ -727,67 +734,25 @@ export class TunlLiveTransport {
 
   _openWs() {
     if (this.closed || !this.roomCode) return;
-    this._setStatus('connecting');
-    let ws;
-    try {
-      ws = new WebSocket(TUNL_WS_URL);
-    } catch {
-      this._setStatus('error');
-      this._scheduleReconnect();
-      return;
+    if (this.sub) {
+      try { this.sub.unsubscribe(); } catch {}
+      this.sub = null;
     }
-    this.ws = ws;
-
-    ws.addEventListener('open', () => {
-      if (this.ws !== ws) return;
-      ws.send(JSON.stringify({
-        topic: this.topic,
-        event: 'phx_join',
-        payload: { config: { broadcast: { self: false } } },
-        ref: String(this.ref++),
-      }));
-      clearInterval(this.hbTimer);
-      this.hbTimer = setInterval(() => {
-        if (ws.readyState === 1) {
-          ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(this.ref++) }));
+    this._setStatus('connecting');
+    const mux = acquirePhoenixMux(this.wsUrl);
+    this.sub = mux.subscribe(this.topic, {
+      joinPayload: { config: { broadcast: { self: false } } },
+      onStatus: (st) => {
+        if (!this.closed) this._setStatus(st);
+      },
+      onFrame: (frame) => {
+        if (this.closed) return;
+        if (frame.event === 'broadcast' && frame.topic === this.topic) {
+          const inner = frame.payload?.payload;
+          if (inner) this._handleIncoming(inner, 'ws');
         }
-      }, 25_000);
+      },
     });
-
-    ws.addEventListener('message', (ev) => {
-      let frame;
-      try {
-        frame = JSON.parse(String(ev.data || '{}'));
-      } catch {
-        return;
-      }
-      if (frame.event === 'phx_reply' && frame.topic === this.topic && frame.payload?.status === 'ok') {
-        this._setStatus('connected');
-      } else if (frame.event === 'broadcast' && frame.topic === this.topic) {
-        const inner = frame.payload?.payload;
-        if (inner) this._handleIncoming(inner, 'ws');
-      }
-    });
-
-    ws.addEventListener('error', () => {
-      if (this.ws === ws) this._setStatus('error');
-    });
-
-    ws.addEventListener('close', () => {
-      if (this.ws !== ws) return;
-      clearInterval(this.hbTimer);
-      this.ws = null;
-      if (!this.closed) {
-        this._setStatus('reconnecting');
-        this._scheduleReconnect();
-      }
-    });
-  }
-
-  _scheduleReconnect() {
-    clearTimeout(this.reconnectTimer);
-    if (this.closed) return;
-    this.reconnectTimer = setTimeout(() => this._openWs(), 2500);
   }
 
   send(msg) {
@@ -800,7 +765,7 @@ export class TunlLiveTransport {
     }
 
     // 2. Global delivery over wss://tunl.ac/ws (auto-chunked if > CHUNK_SIZE)
-    if (!this.ws || this.ws.readyState !== 1) return;
+    if (!this.sub || !this.sub.isOpen()) return;
     const raw = JSON.stringify(wrapped);
     if (raw.length <= CHUNK_SIZE) {
       this._sendWsPayload(wrapped);
@@ -820,13 +785,8 @@ export class TunlLiveTransport {
   }
 
   _sendWsPayload(payload) {
-    if (!this.ws || this.ws.readyState !== 1) return;
-    this.ws.send(JSON.stringify({
-      topic: this.topic,
-      event: 'broadcast',
-      payload: { type: 'broadcast', event: 'live', payload },
-      ref: String(this.ref++),
-    }));
+    if (!this.sub || !this.sub.isOpen()) return;
+    this.sub.send('broadcast', { type: 'broadcast', event: 'live', payload });
   }
 
   _handleIncoming(data, via) {

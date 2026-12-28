@@ -56,6 +56,7 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
   '.sql': 'text/plain; charset=utf-8',
 };
 
@@ -133,6 +134,10 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'GET' && pathname === '/tunl.mjs') {
     return serveFile(res, path.join(SKILLS_DIR, 'tunl-coordinate', 'scripts', 'tunl.mjs'));
+  }
+
+  if (req.method === 'GET' && pathname === '/live/AGENT.md') {
+    return serveFile(res, path.join(PUBLIC_DIR, 'ai.md'));
   }
 
   if (req.method === 'GET' && pathname.startsWith('/skills/')) {

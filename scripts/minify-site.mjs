@@ -1,0 +1,42 @@
+// In-place syntax/whitespace minifier for static site assets (preserves ES module imports & ?v= tags)
+import fs from 'node:fs';
+import path from 'node:path';
+import * as esbuild from 'esbuild-wasm';
+
+const siteDir = process.argv[2] || '_site';
+const targets = [
+  'landing.js',
+  'landing.css',
+  'home.js',
+  'sw.js',
+  'live/ws-mux.js',
+  'live/shared.js',
+  'live/providers.js',
+  'live/coord.js',
+  'live/mp-bridge.js',
+  'live/plugins.js',
+];
+
+let totalBefore = 0;
+let totalAfter = 0;
+
+for (const rel of targets) {
+  const full = path.join(siteDir, rel);
+  if (!fs.existsSync(full)) continue;
+  const src = fs.readFileSync(full, 'utf8');
+  const loader = rel.endsWith('.css') ? 'css' : 'js';
+  const result = await esbuild.transform(src, {
+    loader,
+    minify: true,
+    target: 'es2020',
+  });
+  fs.writeFileSync(full, result.code, 'utf8');
+  totalBefore += src.length;
+  totalAfter += result.code.length;
+}
+
+const savedPct = totalBefore > 0 ? (((totalBefore - totalAfter) / totalBefore) * 100).toFixed(1) : '0.0';
+console.log(
+  `Minified ${targets.length} assets: ${(totalBefore / 1024).toFixed(1)} KB -> ${(totalAfter / 1024).toFixed(1)} KB (-${savedPct}%)`,
+);
+process.exit(0);

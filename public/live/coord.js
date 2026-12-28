@@ -2,6 +2,8 @@
 // Connects live 3D game sessions lazily to the existing `a2a-relay` coordination backend
 // (atomic task claims, agent roster, exclusive locks, pinned scene contracts, @mentions).
 
+import { acquirePhoenixMux, buildRoomWsUrl } from './ws-mux.js';
+
 const DEFAULT_COORD_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
 export const COORD_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
 const DEFAULT_COORD_WS_URL = 'wss://tunl.ac/ws';
@@ -164,82 +166,42 @@ export function parsePromptTarget(promptText, knownNames = []) {
   };
 }
 
-// Lightweight realtime wake-up listener for `realtime:a2a:<COORD_CODE>`
+// Lightweight realtime wake-up listener for `realtime:a2a:<COORD_CODE>` (multiplexed!)
 export class CoordWakeupClient {
-  constructor({ coordCode, onEvent }) {
+  constructor({ coordCode, wsUrl = COORD_WS_URL, onEvent }) {
     this.coordCode = String(coordCode || '').trim().toUpperCase();
+    this.wsUrl = buildRoomWsUrl(wsUrl, this.coordCode ? `a2a:${this.coordCode}` : '');
     this.topic = `realtime:a2a:${this.coordCode}`;
     this.onEvent = onEvent || (() => {});
-    this.ws = null;
-    this.ref = 1;
-    this.hbTimer = null;
-    this.reconnectTimer = null;
+    this.sub = null;
     this.closed = false;
   }
 
   connect() {
     if (!this.coordCode) return;
     this.closed = false;
-    this._open();
+    if (this.sub) {
+      try { this.sub.unsubscribe(); } catch {}
+      this.sub = null;
+    }
+    const mux = acquirePhoenixMux(this.wsUrl);
+    this.sub = mux.subscribe(this.topic, {
+      joinPayload: { config: { broadcast: { self: false } } },
+      onFrame: (frame) => {
+        if (this.closed) return;
+        if (frame.event === 'broadcast' && frame.topic === this.topic) {
+          const inner = frame.payload?.payload || frame.payload || {};
+          this.onEvent(inner);
+        }
+      },
+    });
   }
 
   disconnect() {
     this.closed = true;
-    clearInterval(this.hbTimer);
-    clearTimeout(this.reconnectTimer);
-    if (this.ws) {
-      try { this.ws.close(); } catch {}
-      this.ws = null;
+    if (this.sub) {
+      try { this.sub.unsubscribe(); } catch {}
+      this.sub = null;
     }
-  }
-
-  _open() {
-    if (this.closed || !this.coordCode) return;
-    let ws;
-    try {
-      ws = new WebSocket(COORD_WS_URL);
-    } catch {
-      this._scheduleReconnect();
-      return;
-    }
-    this.ws = ws;
-
-    ws.addEventListener('open', () => {
-      if (this.ws !== ws) return;
-      ws.send(JSON.stringify({
-        topic: this.topic,
-        event: 'phx_join',
-        payload: { config: { broadcast: { self: false } } },
-        ref: String(this.ref++),
-      }));
-      clearInterval(this.hbTimer);
-      this.hbTimer = setInterval(() => {
-        if (ws.readyState === 1) {
-          ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(this.ref++) }));
-        }
-      }, 25_000);
-    });
-
-    ws.addEventListener('message', (ev) => {
-      let frame;
-      try { frame = JSON.parse(String(ev.data || '{}')); } catch { return; }
-      if (frame.event === 'broadcast' && frame.topic === this.topic) {
-        const inner = frame.payload?.payload || frame.payload || {};
-        this.onEvent(inner);
-      }
-    });
-
-    ws.addEventListener('close', () => {
-      if (this.ws !== ws) return;
-      clearInterval(this.hbTimer);
-      this.ws = null;
-      if (!this.closed) this._scheduleReconnect();
-    });
-  }
-
-  _scheduleReconnect() {
-    clearTimeout(this.reconnectTimer);
-    if (this.closed) return;
-    this.reconnectTimer = setTimeout(() => this._open(), 3000);
   }
 }

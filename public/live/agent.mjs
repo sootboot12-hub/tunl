@@ -963,10 +963,14 @@ async function handleIncoming(msg) {
     } else if (env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
       recordVersion(env.payload.meta, env.payload.html);
     } else if (env.type === 'render_patch' && env.payload?.meta) {
-      const merged = currentHtml
-        ? mergePatch(currentHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version })
-        : (env.payload.html || '');
-      recordVersion(env.payload.meta, merged);
+      if (currentHtml) {
+        const merged = mergePatch(currentHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version });
+        recordVersion(env.payload.meta, merged);
+      } else if (env.payload.html) {
+        recordVersion(env.payload.meta, env.payload.html);
+      } else {
+        wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
+      }
     } else if (env.type === 'chat' && env.payload) {
       chatLog.push(env.payload);
       if (chatLog.length > 50) chatLog.shift();
@@ -977,7 +981,9 @@ async function handleIncoming(msg) {
 function connectWs() {
   if (closing) return;
   wsStatus = 'connecting';
-  ws = new WebSocket(WS_URL);
+  const sep = WS_URL.includes('?') ? '&' : '?';
+  const shardedWsUrl = /[?&]room=/.test(WS_URL) ? WS_URL : `${WS_URL}${sep}room=live:${encodeURIComponent(roomCode)}`;
+  ws = new WebSocket(shardedWsUrl);
   ws.addEventListener('open', () => {
     ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
     if (coordTopic) {
@@ -1018,12 +1024,12 @@ if (coordCode && coordJoinKey) {
 }
 connectWs();
 
-// Periodic light heartbeat refresh if in a swarm room (keeps peer `online` status fresh)
+// Periodic light heartbeat refresh if in a swarm room (keeps peer `online` status fresh within 5m window)
 const coordHeartbeat = setInterval(() => {
-  if (coordOnline && coordCode && coordPeerToken && Date.now() - coordLastSyncAt > 90_000) {
+  if (coordOnline && coordCode && coordPeerToken && Date.now() - coordLastSyncAt > 210_000) {
     syncCoordState();
   }
-}, 45_000);
+}, 60_000);
 coordHeartbeat.unref?.();
 
 const stageUrl = `https://tunl.ac/?room=${encodeURIComponent(roomCode)}&pk=${encodeURIComponent(publicKeyB64)}`;
@@ -1179,7 +1185,7 @@ const server = http.createServer(async (req, res) => {
         createdAt: Date.now(),
       };
       recordVersion(meta, merged);
-      await sendSigned('render_patch', { meta, baseVersion, baseFullVersion, css, js, html: merged });
+      await sendSigned('render_patch', { meta, baseVersion, baseFullVersion, css, js });
       if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, nextVer);
       return send(200, { ok: true, version: nextVer, baseVersion, stageUrl });
     }

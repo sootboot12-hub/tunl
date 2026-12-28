@@ -640,6 +640,7 @@ function disconnectRoomWs() {
   state.wsHb = null;
   state.wsReconnect = null;
   state.fallbackTimer = null;
+  state.wsLive = false;
   if (state.ws) {
     try {
       state.ws.onclose = null;
@@ -652,15 +653,18 @@ function disconnectRoomWs() {
 function connectRoomWs(code) {
   disconnectRoomWs();
   setWsStatus('warn', 'Connecting');
+  // Only poll as a degraded fallback when WebSocket is NOT live (eliminates 20 idle DB queries/min!)
   state.fallbackTimer = setInterval(() => {
-    if (state.roomCode === code) loadRoomState(false);
+    if (state.roomCode === code && !state.wsLive) loadRoomState(false);
   }, 15_000);
 
   try {
-    const ws = new WebSocket(WS_URL);
+    const cleanCode = code.toUpperCase();
+    const sep = WS_URL.includes('?') ? '&' : '?';
+    const ws = new WebSocket(`${WS_URL}${sep}room=a2a:${encodeURIComponent(cleanCode)}`);
     state.ws = ws;
     let ref = 1;
-    const topic = `realtime:a2a:${code.toUpperCase()}`;
+    const topic = `realtime:a2a:${cleanCode}`;
 
     ws.onopen = () => {
       if (state.roomCode !== code) return ws.close();
@@ -681,6 +685,7 @@ function connectRoomWs(code) {
       try {
         const frame = JSON.parse(String(ev.data || '{}'));
         if (frame.event === 'phx_reply' && frame.topic === topic && frame.payload?.status === 'ok') {
+          state.wsLive = true;
           setWsStatus('live', 'Live');
         } else if (frame.event === 'broadcast') {
           loadRoomState(false);
@@ -688,8 +693,12 @@ function connectRoomWs(code) {
       } catch {}
     };
 
-    ws.onerror = () => setWsStatus('warn', 'Reconnecting');
+    ws.onerror = () => {
+      state.wsLive = false;
+      setWsStatus('warn', 'Reconnecting');
+    };
     ws.onclose = () => {
+      state.wsLive = false;
       if (state.wsHb) clearInterval(state.wsHb);
       if (state.roomCode === code) {
         setWsStatus('warn', 'Reconnecting');
@@ -699,6 +708,7 @@ function connectRoomWs(code) {
       }
     };
   } catch {
+    state.wsLive = false;
     setWsStatus('warn', 'Polling');
   }
 }
