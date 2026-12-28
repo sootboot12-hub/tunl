@@ -444,6 +444,90 @@ function wireCommonUi() {
       quickBtn?.classList.remove('active');
     }
   });
+
+  // Mobile keyboard-aware HUD positioning (iOS Safari + Android Chrome)
+  const vv = window.visualViewport;
+  let baselineHeight = window.innerHeight;
+  function syncMobileViewport() {
+    if (!vv) return;
+    if (window.innerHeight > baselineHeight) baselineHeight = window.innerHeight;
+    const isInputFocused = Boolean(document.activeElement?.matches?.('input, textarea, select'));
+    // On iOS Safari window.innerHeight stays fixed while vv.height shrinks; on Android resizes-content both shrink
+    const iOsKbLift = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    document.documentElement.style.setProperty('--kb-offset', `${isInputFocused ? iOsKbLift : 0}px`);
+    const shrunk = isInputFocused && (iOsKbLift > 110 || vv.height < baselineHeight * 0.76);
+    document.body.classList.toggle('kb-open', shrunk);
+  }
+  if (vv) {
+    vv.addEventListener('resize', syncMobileViewport);
+    vv.addEventListener('scroll', syncMobileViewport);
+    window.addEventListener('orientationchange', () => {
+      setTimeout(() => { baselineHeight = window.innerHeight; syncMobileViewport(); }, 250);
+    });
+    document.addEventListener('focusin', () => setTimeout(syncMobileViewport, 60));
+    document.addEventListener('focusout', () => setTimeout(syncMobileViewport, 120));
+  }
+
+  // Mobile bottom-sheet swipe-down-to-dismiss on grab handle / header
+  const mobileMq = window.matchMedia('(max-width: 768px)');
+  function wireSheetSwipe(sheetId, closeBtnId) {
+    const sheet = $(sheetId);
+    if (!sheet) return;
+    const handle = sheet.querySelector('.sheet-handle');
+    const head = sheet.querySelector('.drawer-head, .modal-head');
+    let startY = 0;
+    let deltaY = 0;
+    let dragging = false;
+
+    const onStart = (ev) => {
+      if (!mobileMq.matches || ev.touches.length !== 1) return;
+      if (ev.target.closest('button, a, input')) return;
+      startY = ev.touches[0].clientY;
+      deltaY = 0;
+      dragging = true;
+      sheet.style.transition = 'none';
+    };
+    const onMove = (ev) => {
+      if (!dragging) return;
+      const dy = Math.max(0, ev.touches[0].clientY - startY);
+      deltaY = dy;
+      if (dy > 4) {
+        ev.preventDefault();
+        sheet.style.transform = `translateY(${dy}px)`;
+      }
+    };
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      if (deltaY > 72) {
+        sheet.style.transition = 'transform 160ms ease-out';
+        sheet.style.transform = 'translateY(100%)';
+        setTimeout(() => {
+          sheet.style.transition = '';
+          sheet.style.transform = '';
+          $(closeBtnId)?.click();
+        }, 150);
+      } else {
+        sheet.style.transition = 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+        sheet.style.transform = 'translateY(0)';
+        setTimeout(() => {
+          sheet.style.transition = '';
+          sheet.style.transform = '';
+        }, 190);
+      }
+    };
+
+    for (const zone of [handle, head].filter(Boolean)) {
+      zone.addEventListener('touchstart', onStart, { passive: true });
+      zone.addEventListener('touchmove', onMove, { passive: false });
+      zone.addEventListener('touchend', onEnd, { passive: true });
+      zone.addEventListener('touchcancel', onEnd, { passive: true });
+    }
+  }
+
+  wireSheetSwipe('settings-drawer', 'btn-close-settings');
+  wireSheetSwipe('ai-modal', 'btn-close-ai');
+  wireSheetSwipe('share-modal', 'btn-close-share');
 }
 
 function encodeBase64UrlText(str) {

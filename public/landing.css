@@ -18,18 +18,28 @@
   --amber: #f59e0b;
 }
 
-* { box-sizing: border-box; margin: 0; padding: 0; }
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
 
 html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
   font-size: 13px;
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+}
+
+button, a, input, select, textarea {
+  touch-action: manipulation;
 }
 
 .hidden { display: none !important; }
@@ -196,6 +206,9 @@ code {
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 .icon-btn:hover { background: var(--surface-hover); color: var(--text); }
+.icon-btn:active, .dock-tab:active, .btn:active, .send-btn:active, .chip:active, .agent-chip:active {
+  transform: scale(0.94);
+}
 .icon-btn.active {
   background: rgba(145, 71, 255, 0.25);
   border-color: rgba(145, 71, 255, 0.5);
@@ -207,13 +220,14 @@ code {
 .hud-dock {
   position: fixed;
   left: max(12px, env(safe-area-inset-left, 12px));
-  bottom: max(12px, env(safe-area-inset-bottom, 12px));
+  bottom: calc(max(12px, env(safe-area-inset-bottom, 12px)) + var(--kb-offset, 0px));
   width: min(336px, calc(100vw - 24px));
-  max-height: calc(100dvh - 76px);
+  max-height: calc(100dvh - 76px - var(--kb-offset, 0px));
   display: flex;
   flex-direction: column;
   gap: 7px;
   pointer-events: none;
+  transition: bottom 140ms ease-out;
 }
 
 .hud-dock.code-open {
@@ -623,7 +637,34 @@ code {
   inset: 0;
   background: rgba(0, 0, 0, 0.55);
   backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   z-index: 40;
+  animation: fadeIn 180ms ease-out;
+}
+
+.sheet-handle {
+  display: none;
+  justify-content: center;
+  align-items: center;
+  padding: 9px 0 4px;
+  flex-shrink: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.sheet-handle span {
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes sheetUp {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
 }
 
 .drawer {
@@ -1096,9 +1137,306 @@ body.obs-mode .hud-layer { display: none !important; }
   overflow: hidden;
 }
 
-@media (max-width: 640px) {
-  .chat-feed { max-height: min(28vh, 210px); }
+@media (pointer: coarse) {
+  .hide-touch { display: none !important; }
 }
-@media (max-width: 460px) {
-  .two-col { grid-template-columns: 1fr; }
+
+/* Mobile-First Native Layout (Phones & Small Tablets) */
+@media (max-width: 768px) {
+  .hud-pill {
+    height: 40px;
+    border-radius: 999px;
+    padding: 0 7px;
+  }
+  .hud-top-left {
+    top: max(10px, env(safe-area-inset-top, 10px));
+    left: max(10px, env(safe-area-inset-left, 10px));
+    padding: 0 11px 0 9px;
+  }
+  .hud-top-right {
+    top: max(10px, env(safe-area-inset-top, 10px));
+    right: max(10px, env(safe-area-inset-right, 10px));
+    padding: 0 5px;
+  }
+  .hud-top-right .icon-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+  }
+  .hud-top-right .btn.sm {
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 12px;
+  }
+
+  /* Full-width edge-to-edge bottom HUD dock */
+  .hud-dock,
+  .hud-dock.code-open {
+    left: max(10px, env(safe-area-inset-left, 10px));
+    right: max(10px, env(safe-area-inset-right, 10px));
+    width: auto;
+    bottom: calc(max(10px, env(safe-area-inset-bottom, 10px)) + var(--kb-offset, 0px));
+    max-height: calc(100dvh - 68px - var(--kb-offset, 0px));
+    gap: 8px;
+  }
+
+  .chat-feed {
+    max-height: min(23dvh, 180px);
+    padding: 12px 2px 2px;
+    gap: 5px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chat-msg {
+    font-size: 12.5px;
+    padding: 5px 10px;
+    border-radius: 12px;
+  }
+
+  /* Pill composer with 16px input to prevent iOS/Android auto-zoom */
+  .chat-composer {
+    padding: 4px 5px 4px 6px;
+    border-radius: 22px;
+    min-height: 44px;
+    gap: 4px;
+  }
+  .chat-composer input {
+    height: 34px;
+    font-size: 16px;
+    padding: 0 6px;
+  }
+  .chat-composer .icon-btn.sm,
+  .send-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+  }
+
+  .name-popover {
+    border-radius: 14px;
+    padding: 8px 10px;
+  }
+  .name-popover input {
+    height: 34px;
+    font-size: 16px;
+  }
+
+  .chip {
+    padding: 7px 12px;
+    font-size: 12px;
+  }
+
+  /* Full-width native bottom navigation bar */
+  .dock-bar {
+    align-self: stretch;
+    width: 100%;
+    justify-content: space-between;
+    height: 48px;
+    padding: 4px 6px;
+    border-radius: 16px;
+  }
+  .dock-tabs,
+  .dock-actions {
+    gap: 4px;
+  }
+  .dock-actions {
+    padding-left: 8px;
+  }
+  .dock-tab {
+    width: 40px;
+    height: 38px;
+    border-radius: 11px;
+  }
+  .dock-bar .icon-btn.sm {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+  }
+  .dock-bar .ic {
+    width: 17px;
+    height: 17px;
+  }
+
+  .float-chat-btn {
+    left: max(10px, env(safe-area-inset-left, 10px));
+    bottom: max(12px, env(safe-area-inset-bottom, 12px));
+    height: 42px;
+    padding: 0 15px;
+    border-radius: 999px;
+    font-size: 13px;
+  }
+
+  /* Floating cards (Code, Swarm/Queue, Versions) */
+  .glass-card {
+    border-radius: 16px;
+    max-height: min(48dvh, 400px);
+    -webkit-overflow-scrolling: touch;
+  }
+  .code-card {
+    height: min(52dvh, 440px);
+    max-height: calc(100dvh - 135px);
+  }
+  .code-editor {
+    font-size: 13px;
+    padding: 10px 12px;
+  }
+  .item-row {
+    padding: 9px 11px;
+    border-radius: 11px;
+  }
+  .agent-chip {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  /* Toast positioned neatly under top pills */
+  .toast {
+    top: max(58px, calc(env(safe-area-inset-top, 10px) + 48px));
+    font-size: 12.5px;
+    padding: 8px 14px;
+    max-width: calc(100vw - 24px);
+  }
+
+  /* Live build card compact on phones */
+  .build-overlay {
+    padding: max(58px, calc(env(safe-area-inset-top, 10px) + 48px)) 10px 12px;
+  }
+  .build-card {
+    border-radius: 14px;
+    padding: 10px 12px;
+  }
+
+  /* Native Mobile Bottom Sheets for Settings Drawer, Connect AI, and Share */
+  .sheet-handle {
+    display: flex;
+  }
+  .drawer,
+  .modal {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    transform: none;
+    width: 100%;
+    max-width: 100%;
+    max-height: 86dvh;
+    border-radius: 20px 20px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    animation: sheetUp 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+  .drawer-head,
+  .modal-head {
+    height: 44px;
+    flex: 0 0 44px;
+    padding: 0 12px 0 18px;
+    touch-action: none;
+  }
+  .drawer-head .icon-btn,
+  .modal-head .icon-btn {
+    width: 36px;
+    height: 36px;
+    border-radius: 999px;
+  }
+  .drawer-body,
+  .modal-body {
+    padding: 14px 16px 20px;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  .drawer input[type="text"],
+  .drawer input[type="password"],
+  .drawer input[type="number"],
+  .drawer select,
+  .ai-url-input {
+    height: 42px;
+    font-size: 16px;
+    border-radius: 10px;
+  }
+  .seg-btn {
+    height: 38px;
+    font-size: 13px;
+    border-radius: 10px;
+  }
+  .btn {
+    height: 38px;
+    padding: 0 13px;
+    border-radius: 10px;
+    font-size: 13px;
+  }
+  .btn.sm {
+    height: 36px;
+    padding: 0 12px;
+    font-size: 12.5px;
+  }
+  .btn.xs {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+  .btn.full {
+    height: 44px;
+    font-size: 14px;
+  }
+  .check-row {
+    min-height: 34px;
+    font-size: 13px;
+  }
+  .check-row input {
+    width: 18px;
+    height: 18px;
+  }
+  .two-col {
+    grid-template-columns: 1fr;
+  }
+
+  /* When soft keyboard is open, hide dock bar & tighten chat so 3D game stays visible */
+  body.kb-open .dock-bar {
+    display: none;
+  }
+  body.kb-open .chat-feed {
+    max-height: 16dvh;
+  }
+}
+
+/* Ultra-narrow phones (<= 360px) */
+@media (max-width: 360px) {
+  .hud-top-left { padding: 0 8px 0 7px; gap: 5px; }
+  .brand-name { font-size: 13px; }
+  .hud-top-right .btn.sm { padding: 0 9px; font-size: 11.5px; }
+  .hud-top-right .icon-btn { width: 32px; height: 32px; }
+  .dock-tab { width: 36px; }
+  .dock-bar .icon-btn.sm { width: 34px; }
+}
+
+/* Landscape mobile gaming (keep right side open for touch controls!) */
+@media (max-height: 500px) and (pointer: coarse) {
+  .hud-pill { height: 34px; }
+  .hud-dock,
+  .hud-dock.code-open {
+    right: auto;
+    width: min(340px, 50vw);
+    gap: 5px;
+  }
+  .chat-feed { max-height: 22dvh; }
+  .dock-bar { height: 40px; }
+  .dock-tab,
+  .dock-bar .icon-btn.sm { height: 32px; width: 34px; }
+  .chat-composer { min-height: 38px; }
+  .drawer,
+  .modal { max-height: 92dvh; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .backdrop,
+  .drawer,
+  .modal,
+  .hud-dock,
+  .game-frame {
+    animation: none !important;
+    transition: none !important;
+  }
 }

@@ -2,9 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
   <meta name="referrer" content="no-referrer" />
   <meta name="theme-color" content="#09090b" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="description" content="tunl.ac — Live interactive 3D games built together with chat and AI agents." />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
@@ -127,7 +130,7 @@
         <!-- TAB 2: Floating Glass Code IDE -->
         <div id="panel-code" class="dock-panel glass-card code-card hidden">
           <div class="code-toolbar">
-            <span class="code-meta">Three.js · <kbd>Ctrl+Enter</kbd></span>
+            <span class="code-meta">Three.js <span class="hide-touch">· <kbd>Ctrl+Enter</kbd></span></span>
             <div class="row">
               <button id="btn-code-download" class="icon-btn sm" type="button" title="Export standalone HTML" aria-label="Export">
                 <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -226,9 +229,10 @@
     <div id="toast" class="toast hidden"></div>
   </div>
 
-  <!-- Slide-Over Settings Drawer -->
+  <!-- Slide-Over Settings Drawer / Mobile Bottom Sheet -->
   <div id="drawer-backdrop" class="backdrop hidden"></div>
-  <aside id="settings-drawer" class="drawer hidden" aria-label="Room settings">
+  <aside id="settings-drawer" class="drawer sheet hidden" aria-label="Room settings">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="drawer-head">
       <h2>Settings</h2>
       <button id="btn-close-settings" class="icon-btn" type="button" title="Close" aria-label="Close">
@@ -415,9 +419,10 @@
     </div>
   </aside>
 
-  <!-- Connect AI Agent Modal (1-URL per session) -->
+  <!-- Connect AI Agent Modal / Mobile Bottom Sheet -->
   <div id="ai-backdrop" class="backdrop hidden"></div>
-  <div id="ai-modal" class="modal hidden" role="dialog" aria-label="Connect AI agent">
+  <div id="ai-modal" class="modal sheet hidden" role="dialog" aria-label="Connect AI agent">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="modal-head">
       <div class="modal-title-row">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#bf94ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
@@ -487,9 +492,10 @@
     </div>
   </div>
 
-  <!-- Share Modal: Playable Only vs Editable (Co-Dev & AI Agent) -->
+  <!-- Share Modal / Mobile Bottom Sheet -->
   <div id="share-backdrop" class="backdrop hidden"></div>
-  <div id="share-modal" class="modal hidden" role="dialog" aria-label="Share room">
+  <div id="share-modal" class="modal sheet hidden" role="dialog" aria-label="Share room">
+    <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="modal-head">
       <div class="modal-title-row">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
