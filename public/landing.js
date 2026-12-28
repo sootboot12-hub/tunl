@@ -787,6 +787,16 @@ async function bootHostMode() {
         return;
       }
 
+      if (type === 'state_sync' && payload?.html && payload?.meta !== null && payload?.currentVersion > currentVersion) {
+        const meta = payload.currentMeta || { version: payload.currentVersion, prompt: 'Live 3D Scene', author: localAgentName, summary: 'Synced from Local AI', kind: 'full' };
+        const savedVer = { ...meta, html: payload.html, isStarter: false };
+        versions.push(savedVer);
+        currentVersion = savedVer.version;
+        renderFullSeamless(savedVer.html, savedVer.version);
+        renderQueueAndHistory();
+        return;
+      }
+
       if (type === 'render_full' && payload?.html && payload?.meta) {
         activeBuild = null;
         renderBuildOverlay(null);
@@ -829,7 +839,13 @@ async function bootHostMode() {
       roomCode: state.roomCode,
       onStatus(st) {
         $('relay-dot').className = `dot ${st}`;
-        if (st === 'connected') scheduleSyncReply();
+        if (st === 'connected') {
+          if (state.aiEngine === 'local' && currentVersion === 0) {
+            transport.send({ type: 'sync_req', room: state.roomCode });
+          } else {
+            scheduleSyncReply();
+          }
+        }
       },
       onMessage(msg) {
         handleIncomingFromRelay(msg);
@@ -1546,6 +1562,13 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     kind: 'system',
   });
 }
+
+// Surface sandbox runtime errors clearly instead of failing silently
+window.addEventListener('message', (ev) => {
+  if (ev.data?.type === 'tunl_sandbox_error' && ev.data.message) {
+    showToast(`3D Scene Error: ${ev.data.message}`, true);
+  }
+});
 
 wireCommonUi();
 if (isViewerMode) {

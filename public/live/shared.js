@@ -15,7 +15,7 @@ export const THREE_VENDOR_URL = `${VENDOR_ORIGIN}/vendor/three.min.js`;
 
 export const SANDBOX_CSP = [
   "default-src 'none'",
-  `script-src 'unsafe-inline' ${VENDOR_ORIGIN}/vendor/ https://tunl.ac/vendor/`,
+  `script-src 'unsafe-inline' ${VENDOR_ORIGIN}/vendor/ https://tunl.ac/vendor/ https://tunl.ac/vendor/three.min.js`,
   "style-src 'unsafe-inline'",
   "img-src data: blob:",
   "font-src data:",
