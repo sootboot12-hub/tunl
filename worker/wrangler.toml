@@ -7,6 +7,7 @@ compatibility_date = "2025-01-01"
 routes = [
   { pattern = "tunl.ac/ws*", zone_name = "tunl.ac" },
   { pattern = "tunl.ac/mp/*", zone_name = "tunl.ac" },
+  { pattern = "tunl.ac/a2a/*", zone_name = "tunl.ac" },
 ]
 
 [vars]

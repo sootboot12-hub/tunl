@@ -3,7 +3,10 @@
 // - ECDSA P-256 Web Crypto signing/verification (prevents room hijacking on public wss://tunl.ac/ws)
 // - Dual realtime transport: BroadcastChannel (<1ms local) + wss://tunl.ac/ws (global fan-out with auto-chunking)
 
-export const TUNL_WS_URL = 'wss://tunl.ac/ws';
+const _paramWs = typeof location !== 'undefined'
+  ? (new URLSearchParams(location.search).get('ws') || '').trim()
+  : '';
+export const TUNL_WS_URL = /^wss?:\/\//i.test(_paramWs) ? _paramWs : 'wss://tunl.ac/ws';
 export const CHUNK_SIZE = 24_000;
 
 const VENDOR_ORIGIN =

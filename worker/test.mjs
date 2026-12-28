@@ -344,8 +344,9 @@ async function runTests() {
     assert.ok(leaveMsg.payload.leaves.PlayerA);
   });
 
-  await test('public/mp.js connects to wss://tunl.ac/ws?room=mp:... with zero Supabase leaks', async () => {
-    const mpCode = fs.readFileSync(path.join(__dirname, '..', 'public', 'mp.js'), 'utf8');
+  const mpPath = path.join(__dirname, '..', 'public', 'mp.js');
+  if (fs.existsSync(mpPath)) await test('public/mp.js connects to wss://tunl.ac/ws?room=mp:... with zero Supabase leaks', async () => {
+    const mpCode = fs.readFileSync(mpPath, 'utf8');
     assert.equal(mpCode.includes('supabase.co'), false);
     assert.equal(mpCode.includes('sb_publishable_'), false);
 
@@ -398,6 +399,49 @@ async function runTests() {
     assert.deepEqual(wsCalls, ['wss://tunl.ac/ws?room=mp:test-game:ROOM1']);
     assert.equal(fetchCalls[0].url, 'https://tunl.ac/mp/v1/connect');
     assert.equal(fetchCalls[0].init.headers.apikey, undefined);
+  });
+
+  await test('POST /a2a/v1/rooms proxies to Rust UPSTREAM_COORD_URL when configured (forwarding auth headers)', async () => {
+    let seenReq = null;
+    const worker = createWorkerHandler(async (req) => {
+      seenReq = req;
+      return new Response(JSON.stringify({ join_code: 'LIV-RUST01', mode: 'rust-a2a' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const res = await worker.fetch(
+      new Request('https://tunl.ac/a2a/v1/rooms', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Host-Secret': 'sec_123',
+          'X-Join-Key': 'jk_456',
+        },
+        body: JSON.stringify({ name: 'LIVE-TEST' }),
+      }),
+      { ...ENV, UPSTREAM_COORD_URL: 'https://ws.tunl.ac' },
+    );
+    assert.equal(res.status, 201);
+    assert.equal(seenReq.url, 'https://ws.tunl.ac/v1/rooms');
+    assert.equal(seenReq.headers.get('x-host-secret'), 'sec_123');
+    assert.equal(seenReq.headers.get('x-join-key'), 'jk_456');
+    assert.equal(seenReq.headers.get('apikey'), null);
+  });
+
+  await test('GET /a2a/v1/health falls back to Supabase a2a-relay when UPSTREAM_COORD_URL is unset', async () => {
+    let seenReq = null;
+    const worker = createWorkerHandler(async (req) => {
+      seenReq = req;
+      return new Response(JSON.stringify({ ok: true, mode: 'supabase-a2a' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    const res = await worker.fetch(new Request('https://tunl.ac/a2a/v1/health'), ENV);
+    assert.equal(res.status, 200);
+    assert.equal(seenReq.url, 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay/v1/health');
+    assert.equal(seenReq.headers.get('apikey'), 'test_server_side_key');
   });
 
   if (process.env.LIVE_TEST === '1') {

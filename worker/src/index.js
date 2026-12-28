@@ -19,8 +19,8 @@ const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-host-secret, x-peer-token, x-join-key',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -47,6 +47,7 @@ function getConfig(env) {
   const customWsUrl = String(env?.TUNL_MP_WS_URL || '').trim();
   const upstreamWsUrl = String(env?.UPSTREAM_WS_URL || '').trim();
   const upstreamGateUrl = String(env?.UPSTREAM_GATE_URL || '').trim().replace(/\/+$/, '');
+  const upstreamCoordUrl = String(env?.UPSTREAM_COORD_URL || '').trim().replace(/\/+$/, '');
   return {
     relayMode,
     supabaseHost,
@@ -54,6 +55,7 @@ function getConfig(env) {
     customWsUrl,
     upstreamWsUrl,
     upstreamGateUrl,
+    upstreamCoordUrl,
   };
 }
 
@@ -257,6 +259,43 @@ async function handleMpGate(request, url, config, fetchImpl) {
   });
 }
 
+async function handleCoordProxy(request, url, config, fetchImpl) {
+  if (request.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  const subPath = url.pathname.slice('/a2a'.length) || '/';
+  const useCustomCoord = Boolean(config.upstreamCoordUrl);
+  const upstream = useCustomCoord
+    ? new URL(`${config.upstreamCoordUrl}${subPath}${url.search}`)
+    : new URL(`https://${config.supabaseHost}/functions/v1/a2a-relay${subPath}${url.search}`);
+
+  const upstreamHeaders = buildUpstreamHeaders(request.headers, {
+    isWebSocket: false,
+    apiKey: useCustomCoord ? '' : config.supabaseAnonKey,
+  });
+  if (!useCustomCoord && config.supabaseAnonKey) {
+    upstreamHeaders.set('authorization', `Bearer ${config.supabaseAnonKey}`);
+  }
+
+  const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
+  const body = hasBody ? await request.arrayBuffer() : undefined;
+  const upstreamResp = await fetchImpl(
+    new Request(upstream.toString(), {
+      method: request.method,
+      headers: upstreamHeaders,
+      body,
+      redirect: 'follow',
+    }),
+  );
+
+  const responseHeaders = stripUpstreamResponseHeaders(upstreamResp.headers);
+  return new Response(upstreamResp.body, {
+    status: upstreamResp.status,
+    headers: responseHeaders,
+  });
+}
+
 export function createWorkerHandler(fetchImpl) {
   const doFetch = fetchImpl || ((...args) => fetch(...args));
 
@@ -273,6 +312,11 @@ export function createWorkerHandler(fetchImpl) {
       // Control plane proxy: https://tunl.ac/mp/*
       if (url.pathname === '/mp' || url.pathname.startsWith('/mp/')) {
         return handleMpGate(request, url, config, doFetch);
+      }
+
+      // Multi-AI Swarm Coordination API proxy: https://tunl.ac/a2a/* (Rust tunl-relay or Supabase a2a-relay)
+      if (url.pathname === '/a2a' || url.pathname.startsWith('/a2a/')) {
+        return handleCoordProxy(request, url, config, doFetch);
       }
 
       // Worker health endpoint (useful on *.workers.dev before binding tunl.ac routes)

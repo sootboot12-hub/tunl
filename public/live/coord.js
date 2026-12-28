@@ -2,9 +2,26 @@
 // Connects live 3D game sessions lazily to the existing `a2a-relay` coordination backend
 // (atomic task claims, agent roster, exclusive locks, pinned scene contracts, @mentions).
 
-export const COORD_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
+const DEFAULT_COORD_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
 export const COORD_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
-export const COORD_WS_URL = 'wss://tunl.ac/ws';
+const DEFAULT_COORD_WS_URL = 'wss://tunl.ac/ws';
+
+function resolveCoordEndpoints() {
+  let api = DEFAULT_COORD_API_BASE;
+  let ws = DEFAULT_COORD_WS_URL;
+  if (typeof location !== 'undefined') {
+    const qp = new URLSearchParams(location.search);
+    const paramApi = (qp.get('api') || qp.get('coord_api') || '').trim();
+    const paramWs = (qp.get('ws') || '').trim();
+    if (/^https?:\/\//i.test(paramApi)) api = paramApi.replace(/\/+$/, '');
+    if (/^wss?:\/\//i.test(paramWs)) ws = paramWs;
+  }
+  return { api, ws };
+}
+
+const _resolved = resolveCoordEndpoints();
+export const COORD_API_BASE = _resolved.api;
+export const COORD_WS_URL = _resolved.ws;
 
 async function coordFetch(path, { method = 'GET', hostSecret = '', peerToken = '', joinKey = '', body = null } = {}) {
   const headers = {

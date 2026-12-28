@@ -2,10 +2,13 @@
 // Drop-in wire-compatible replacement for Supabase Realtime + mp-gate.
 // Handles 10,000+ concurrent players in <50 MB RAM on a single $5/mo VPS.
 
+mod coord;
+
 use std::{
     collections::{HashMap, HashSet},
     env,
     net::SocketAddr,
+    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -45,6 +48,8 @@ struct Config {
     rate_per_sec: f64,
     rate_burst: f64,
     idle_timeout: Duration,
+    public_web_url: String,
+    coord_store_path: Option<PathBuf>,
 }
 
 impl Config {
@@ -72,7 +77,7 @@ impl Config {
         let max_msg_bytes = env::var("TUNL_MAX_MSG_BYTES")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(16_384);
+            .unwrap_or(65_536);
         let rate_per_sec = env::var("TUNL_RATE_PER_SEC")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -85,6 +90,16 @@ impl Config {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(75);
+        let public_web_url = env::var("TUNL_PUBLIC_WEB_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "https://tunl.ac".to_string());
+        let coord_store_path = env::var("TUNL_COORD_STORE_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
 
         Self {
             host,
@@ -97,6 +112,8 @@ impl Config {
             rate_per_sec,
             rate_burst,
             idle_timeout: Duration::from_secs(idle_timeout_secs),
+            public_web_url,
+            coord_store_path,
         }
     }
 
@@ -169,10 +186,11 @@ impl GameState {
     }
 }
 
-struct AppState {
+pub(crate) struct AppState {
     config: Config,
     rooms: DashMap<String, RoomState>,
     games: DashMap<String, GameState>,
+    pub(crate) coord: coord::CoordStore,
     next_conn_id: AtomicU64,
     started_at: Instant,
     total_messages: AtomicU64,
@@ -180,13 +198,34 @@ struct AppState {
 
 impl AppState {
     fn new(config: Config) -> Self {
+        let coord = coord::CoordStore::new(config.public_web_url.clone(), config.coord_store_path.clone());
         Self {
             config,
             rooms: DashMap::new(),
             games: DashMap::new(),
+            coord,
             next_conn_id: AtomicU64::new(1),
             started_at: Instant::now(),
             total_messages: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn broadcast_topic_event(&self, topic: &str, event: &str, payload: Value) {
+        self.total_messages.fetch_add(1, Ordering::Relaxed);
+        let out_msg = make_text_msg(&json!({
+            "topic": topic,
+            "event": "broadcast",
+            "payload": {
+                "type": "broadcast",
+                "event": event,
+                "payload": payload,
+            },
+            "ref": Value::Null,
+        }));
+        if let Some(room) = self.rooms.get(topic) {
+            for peer in room.peers.values() {
+                let _ = peer.tx.try_send(out_msg.clone());
+            }
         }
     }
 
@@ -261,7 +300,20 @@ fn clean_room(raw: &str) -> String {
     }
 }
 
+fn is_mp_topic(topic: &str) -> bool {
+    !topic.starts_with("realtime:a2a:")
+        && !topic.starts_with("a2a:")
+        && !topic.starts_with("realtime:live:")
+        && !topic.starts_with("live:")
+}
+
 fn parse_topic(topic: &str) -> (String, String) {
+    if let Some(rest) = topic.strip_prefix("realtime:live:").or_else(|| topic.strip_prefix("live:")) {
+        return (format!("live-{}", clean_room(rest).to_ascii_lowercase()), clean_room(rest));
+    }
+    if let Some(rest) = topic.strip_prefix("realtime:a2a:").or_else(|| topic.strip_prefix("a2a:")) {
+        return (format!("a2a-{}", clean_room(rest).to_ascii_lowercase()), clean_room(rest));
+    }
     let stripped = topic
         .strip_prefix("realtime:mp:")
         .or_else(|| topic.strip_prefix("mp:"))
@@ -354,6 +406,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<Value> {
         "region": state.config.region,
         "active_players": active_players,
         "active_rooms": state.rooms.len(),
+        "coord_rooms": state.coord.rooms.len(),
         "games_count": state.games.len(),
         "total_messages": state.total_messages.load(Ordering::Relaxed),
         "uptime_s": state.started_at.elapsed().as_secs(),
@@ -713,10 +766,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     let lease_key = clean_slug(&presence_key, &fallback_key, 36);
                     let phx_ref = format!("r_{conn_id}_{}", now_ms() % 1_000_000);
 
-                    // Enforce per-game CCU cap
-                    let ts = now_ms();
-                    let (max_ccu, plan) = state.config.limit_for_game(&game_id);
-                    {
+                    // Enforce per-game CCU cap for multiplayer (`mp:`) topics; live/a2a rooms scale independently
+                    if is_mp_topic(&topic) {
+                        let ts = now_ms();
+                        let (max_ccu, plan) = state.config.limit_for_game(&game_id);
                         let mut game = state
                             .games
                             .entry(game_id.clone())
@@ -887,7 +940,7 @@ async fn main() {
 
     let state = Arc::new(AppState::new(config.clone()));
 
-    // Background session reaper (every 30s)
+    // Background session & coordination room reaper (every 30s)
     let reaper_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
@@ -897,6 +950,7 @@ async fn main() {
             for mut entry in reaper_state.games.iter_mut() {
                 entry.value_mut().prune_expired(ts);
             }
+            reaper_state.coord.prune_expired();
         }
     });
 
@@ -914,15 +968,17 @@ async fn main() {
         .route("/mp/v1/stats", get(stats_handler))
         .route("/mp/v1/connect", post(connect_handler))
         .route("/mp/v1/heartbeat", post(heartbeat_handler))
+        .nest("/v1", coord::coord_routes())
+        .nest("/a2a/v1", coord::coord_routes())
         .layer(cors)
-        .with_state(state);
+        .with_state(state.clone());
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind TCP listener");
 
     println!(
-        "tunl-relay listening on http://{} (ws: /ws, control plane: /mp/v1/*, region: {}, default max CCU: {})",
+        "tunl-relay listening on http://{} (ws: /ws, mp: /mp/v1/*, swarm coord: /v1/* & /a2a/v1/*, region: {}, default max CCU: {})",
         addr, config.region, config.default_max_ccu
     );
 
@@ -930,6 +986,8 @@ async fn main() {
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("server error");
+
+    state.coord.save_snapshot();
 }
 
 async fn shutdown_signal() {
