@@ -55,13 +55,14 @@
       <aside id="chat-sidebar" class="chat-sidebar">
         <div class="chat-header">
           <div class="chat-tabs">
-            <button id="tab-chat" class="chat-tab active" type="button">Collective Chat</button>
+            <button id="tab-chat" class="chat-tab active" type="button">Chat</button>
+            <button id="tab-code" class="chat-tab" type="button">Code</button>
             <button id="tab-queue" class="chat-tab" type="button">
               Queue <span id="queue-count-badge" class="badge hidden">0</span>
             </button>
             <button id="tab-history" class="chat-tab" type="button">History</button>
           </div>
-          <button id="btn-collapse-chat" class="collapse-btn" type="button" title="Hide chat">✕</button>
+          <button id="btn-collapse-chat" class="collapse-btn" type="button" title="Hide sidebar">✕</button>
         </div>
 
         <!-- TAB 1: Collective Chat -->
@@ -93,7 +94,19 @@
           </form>
         </div>
 
-        <!-- TAB 2: Queue & Approvals -->
+        <!-- TAB 2: Live 3D Game Code IDE -->
+        <div id="panel-code" class="side-panel hidden">
+          <div class="code-toolbar">
+            <span class="code-meta">Three.js + HTML5 · <kbd>Ctrl+Enter</kbd></span>
+            <div class="row">
+              <button id="btn-code-download" class="btn secondary sm" type="button" title="Download standalone HTML">Export</button>
+              <button id="btn-code-run" class="btn primary sm" type="button">Run live</button>
+            </div>
+          </div>
+          <textarea id="code-editor" class="code-editor" spellcheck="false" placeholder="Live 3D game source code..."></textarea>
+        </div>
+
+        <!-- TAB 3: Queue & Approvals -->
         <div id="panel-queue" class="side-panel hidden">
           <div id="active-build-box" class="active-card hidden"></div>
           <div id="pending-wrap" class="queue-group hidden">
@@ -228,20 +241,21 @@
             <span id="local-agent-status">Waiting for local AI session to connect...</span>
           </div>
           <p class="help">
-            Connect <b>Antigravity, Claude Code, Codex, Cursor, or any local script</b> directly to this room. Incoming collective &amp; Twitch chat prompts route straight to your local AI — no cloud API key required.
+            Paste the snippet below into <b>Antigravity, Claude Code, Codex, or Cursor</b>. It includes both the live room secret URL and <a href="./live/AGENT.md" target="_blank" rel="noopener" class="mini-link">AGENT.md</a> instructions so the agent knows exactly what to do.
           </p>
           <div class="field">
-            <label>1. Run in your terminal (or let your AI run it)</label>
+            <label>Paste into any AI agent (instructions + secret room URL)</label>
             <div class="row">
               <input id="local-cmd-preview" type="password" readonly />
-              <button id="btn-copy-agent-cmd" class="btn primary sm" type="button">Copy command</button>
+              <button id="btn-copy-agent-prompt" class="btn primary sm" type="button">Copy for AI</button>
             </div>
           </div>
           <div class="row wrap">
-            <button id="btn-copy-agent-prompt" class="btn secondary sm" type="button">Copy 1-line AI prompt</button>
-            <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">Rotate secret key</button>
+            <button id="btn-copy-agent-url" class="btn secondary sm" type="button">Copy secret URL</button>
+            <button id="btn-copy-agent-cmd" class="btn secondary sm" type="button">Copy CLI command</button>
+            <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">Rotate key</button>
           </div>
-          <p class="help warn-txt">Keep this command/token private (never show on stream). Rotate anytime to revoke access.</p>
+          <p class="help warn-txt">Keep the <code>#key=</code> URL private (never show on stream). Rotate anytime to revoke agent &amp; editor links.</p>
         </div>
       </section>
 
@@ -340,12 +354,66 @@
           </div>
         </div>
         <div class="drawer-links">
+          <a href="./live/AGENT.md" target="_blank" rel="noopener">AGENT.md</a>
           <a href="./rooms/">Agent Coordination Rooms</a>
           <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
         </div>
       </section>
     </div>
   </aside>
+
+  <!-- Share Modal: Playable Only vs Editable (Co-Dev & AI Agent) -->
+  <div id="share-backdrop" class="backdrop hidden"></div>
+  <div id="share-modal" class="modal hidden" role="dialog" aria-label="Share room">
+    <div class="modal-head">
+      <h2>Share live game</h2>
+      <button id="btn-close-share" class="btn ghost sm" type="button">Close</button>
+    </div>
+    <div class="modal-body">
+      <div class="share-option">
+        <div class="share-opt-top">
+          <strong>1. Playable only</strong>
+          <span class="meta-pill ok-pill">Public safe</span>
+        </div>
+        <p class="help">Full-screen playable 3D game. Players can play &amp; chat, but cannot edit code or run <code>!prompt</code>.</p>
+        <div class="row wrap">
+          <button id="btn-share-playable" class="btn primary sm" type="button">Copy playable link</button>
+          <button id="btn-share-obs" class="btn secondary sm" type="button">Copy OBS fullscreen</button>
+        </div>
+      </div>
+
+      <div class="share-option">
+        <div class="share-opt-top">
+          <strong>2. Editable</strong>
+          <span class="meta-pill twitch-pill">Co-Dev &amp; AI</span>
+        </div>
+        <p class="help">Let others edit together — via collective <code>!prompt</code> chat, full IDE co-dev access, or by pasting directly into an AI agent (with <code>AGENT.md</code> instructions).</p>
+        <div class="share-sub-stack">
+          <div class="share-sub-row">
+            <div>
+              <b>Collective chat prompts</b>
+              <span>Anyone can chat &amp; send <code>!prompt</code></span>
+            </div>
+            <button id="btn-share-collective" class="btn secondary sm" type="button">Copy link</button>
+          </div>
+          <div class="share-sub-row">
+            <div>
+              <b>Full IDE editor link (secret <code>#key=</code>)</b>
+              <span>Co-devs get live Code tab, Run &amp; Undo</span>
+            </div>
+            <button id="btn-share-editable" class="btn secondary sm" type="button">Copy secret URL</button>
+          </div>
+          <div class="share-sub-row highlight">
+            <div>
+              <b>Paste into any AI agent</b>
+              <span>Includes <code>AGENT.md</code> guide + secret URL</span>
+            </div>
+            <button id="btn-share-agent" class="btn primary sm" type="button">Copy for AI</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="./landing.js?v=1"></script>
 </body>

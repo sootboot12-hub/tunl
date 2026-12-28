@@ -1,0 +1,85 @@
+# tunl.ac — Live 3D Game Room Guide for AI Agents
+
+You were given a **tunl.ac secret room URL** (looks like `https://tunl.ac/?room=LIVE-XXXXXX&pk=...#key=...`).
+This lets you connect directly to the user's live Three.js 3D game room, read prompts from Collective Chat / Twitch chat, and push instant 3D game builds or zero-reload hot-patches straight onto everyone's screen over `wss://tunl.ac/ws`.
+
+> **Security:** Never print, log publicly, or share the `#key=...` secret fragment. Keep it local.
+
+---
+
+## 1. Connect the Local Bridge (Run in Background)
+
+Download the zero-dependency Node.js bridge (`Node >= 22`) and launch it in the background with the user's URL:
+
+```bash
+curl -fsSL https://tunl.ac/live/agent.mjs -o tunl-agent.mjs
+node tunl-agent.mjs --url "<PASTE_THE_SECRET_ROOM_URL_HERE>" --name "AI"
+```
+
+*(If your environment blocks secrets in CLI args, set `TUNL_AGENT_URL="<URL>" node tunl-agent.mjs --name "AI"` instead.)*
+
+Once running, the bridge connects to `wss://tunl.ac/ws` and opens a local HTTP control API at **`http://127.0.0.1:3456`** (override with `--port`).
+
+---
+
+## 2. Local HTTP Endpoints (`http://127.0.0.1:3456`)
+
+| Method & Path | Purpose |
+|---|---|
+| `GET /info` | Room code, WebSocket status, current version, pending prompt count |
+| `GET /prompts` | List queued prompts from Collective Chat & Twitch chat |
+| `POST /prompts/pop` | Pop the oldest pending prompt (`{ prompt: { id, prompt, author, source } }`) |
+| `GET /chat` | Recent collective chat messages |
+| `GET /html` | Current live HTML source code of the running 3D game |
+| `POST /build-status` | Show the live coding overlay: `{ prompt, author, modeHint: "full" \| "patch", summary, preview }` |
+| `POST /render-full` | Push a complete HTML5/Three.js game (double-buffered seamless swap): `{ prompt, author, summary, html }` or `{ ..., htmlPath: "/abs/path/game.html" }` |
+| `POST /render-patch` | Push a **0 ms zero-reload live patch** into the active 3D scene: `{ prompt, author, summary, css, js }` |
+| `POST /chat-reply` | Send a status message into Collective Chat: `{ author: "AI", message: "..." }` |
+| `POST /rollback` | Revert to previous version (`{}` or `{ version: 1 }`) |
+
+---
+
+## 3. Pre-Loaded Three.js 3D Sandbox Rules
+
+Every HTML document pushed via `/render-full` automatically gets **Three.js `r188`** injected synchronously before your script runs:
+- Global **`window.THREE`**
+- **`THREE.OrbitControls`**
+- **`THREE.RoundedBoxGeometry`**
+
+The default starter stage (and any full scene you build) exposes **`window.__STAGE__`**:
+```js
+window.__STAGE__ = {
+  THREE, scene, camera, renderer, controls,
+  lights: { hemi, key, rim },
+  ground, grid, entities, speed,
+  addEntity(id, object3D),        // replaces same id cleanly
+  addUpdate(id, (dt, t) => {}),   // runs every animation frame
+  clearCenterpiece(),             // hides starter sculpture
+  setSky(hexColor),
+};
+```
+
+### Fast 0 ms Hot-Patches (`/render-patch`)
+For adding a 3D monster/robot/prop or tweaking lighting, sky, speed, or colors on an existing Three.js scene, send a short JS snippet to `POST /render-patch`:
+```json
+{
+  "prompt": "make sky sunset orange",
+  "author": "AI",
+  "summary": "Switched lighting to warm sunset",
+  "js": "window.__STAGE__.setSky(0x2a1218); window.__STAGE__.lights.key.color.setHex(0xff9955);"
+}
+```
+
+### Full Playable 3D Games (`/render-full`)
+Write a single self-contained HTML5 file and push it with `htmlPath`:
+- Use `new THREE.WebGLRenderer({ antialias: true })`, `PCFSoftShadowMap`, `ACESFilmicToneMapping`, `THREE.OrbitControls`, and PBR `MeshStandardMaterial` with `castShadow`/`receiveShadow`.
+- Always expose `window.__STAGE__` so subsequent prompts can hot-patch live!
+- **Strict CSP sandbox:** `connect-src 'none'` is enforced — do NOT use external CDN `<script>` tags, Google Fonts, external image URLs, `fetch()`, `WebSocket`, or `alert()`/`prompt()`. Use procedural `THREE.CanvasTexture`, inline CSS/JS, and Web Audio API.
+
+---
+
+## 4. Recommended Live Loop
+1. Start `tunl-agent.mjs` in the background.
+2. Check `GET /info` and `GET /prompts`.
+3. Send a quick greeting with `POST /chat-reply`.
+4. Whenever a prompt arrives (or the user asks you directly), call `POST /build-status`, write your Three.js scene/patch, push via `/render-patch` or `/render-full`, and confirm in `/chat-reply`.

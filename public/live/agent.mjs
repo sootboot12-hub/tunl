@@ -4,11 +4,16 @@
 //
 // Usage:
 //   curl -fsSL https://tunl.ac/live/agent.mjs -o tunl-agent.mjs
-//   node tunl-agent.mjs --token "<HOST_TOKEN_FROM_TUNL_SETTINGS>"
+//   node tunl-agent.mjs --url "https://tunl.ac/?room=LIVE-XXXX&pk=...#key=..."
+//   (or: node tunl-agent.mjs --token "<HOST_TOKEN>")
+//
+// Full AI agent instructions: https://tunl.ac/live/AGENT.md
 //
 // Local HTTP control endpoints (127.0.0.1:3456):
 //   GET  /info          -> room status, URLs, current version
+//   GET  /html          -> current live HTML source code
 //   GET  /prompts       -> pending collective chat & Twitch prompts waiting for your AI
+//   POST /prompts/pop   -> pop oldest pending prompt
 //   GET  /chat          -> recent collective chat log
 //   POST /build-status  -> { prompt, author, modeHint, summary, preview }
 //   POST /render-full   -> { prompt, author, summary, html | htmlPath }
@@ -56,7 +61,26 @@ function parseArgs(argv) {
 
 const args = parseArgs(process.argv.slice(2));
 const port = Number(args.port || process.env.TUNL_AGENT_PORT || 3456);
-const rawToken = String(args.token || process.env.TUNL_AGENT_TOKEN || '').trim();
+
+function extractTokenFromInput(urlOrToken) {
+  const s = String(urlOrToken || '').trim();
+  if (!s) return '';
+  if (s.includes('://') || s.includes('#key=') || s.includes('key=')) {
+    try {
+      const u = new URL(s.startsWith('http') ? s : `https://tunl.ac/${s.replace(/^\/+/, '')}`);
+      const hashParams = new URLSearchParams(u.hash.replace(/^#/, ''));
+      return hashParams.get('key') || u.searchParams.get('key') || u.searchParams.get('token') || '';
+    } catch {
+      const m = s.match(/[#&?]key=([A-Za-z0-9_-]+)/);
+      if (m) return m[1];
+    }
+  }
+  return s;
+}
+
+const rawToken = extractTokenFromInput(
+  args.url || args.token || process.env.TUNL_AGENT_URL || process.env.TUNL_AGENT_TOKEN || '',
+);
 
 function decodeBase64Url(str) {
   const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
@@ -336,6 +360,10 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && req.url === '/info') {
       return send(200, { ok: true, roomCode, stageUrl, wsStatus, currentVersion, pendingPromptsCount: pendingPrompts.length });
+    }
+    if (req.method === 'GET' && req.url === '/html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(currentHtml || '');
     }
     if (req.method === 'GET' && req.url === '/prompts') {
       return send(200, { ok: true, prompts: pendingPrompts });

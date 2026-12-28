@@ -64,9 +64,13 @@ STRICT RULES:
 
 // Preserve legacy Agent Coordination room links (e.g. tunl.ac/?room=ABCD without &pk=)
 const params = new URLSearchParams(location.search);
+const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
 const paramRoom = cleanRoomCode(params.get('room'));
 const paramPk = (params.get('pk') || '').trim();
-if (paramRoom && !paramPk && !paramRoom.startsWith('LIVE-')) {
+const paramMode = (params.get('mode') || '').trim().toLowerCase();
+const hashKeyToken = (hashParams.get('key') || params.get('key') || '').trim();
+
+if (paramRoom && !paramPk && !hashKeyToken && !paramRoom.startsWith('LIVE-')) {
   location.replace(`./rooms/${location.search}${location.hash}`);
 }
 
@@ -74,13 +78,40 @@ if (params.get('hud') === '0') {
   document.body.classList.add('obs-mode');
 }
 
+function decodeBase64UrlText(str) {
+  const padded = String(str || '').replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(str || '').length + 3) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+// Parse optional #key= secret co-dev token (strip fragment from URL immediately so it never leaks on stream!)
+let invitedCoDev = null;
+if (hashKeyToken) {
+  try {
+    const parsed = JSON.parse(decodeBase64UrlText(hashKeyToken));
+    if (parsed?.roomCode && parsed?.privateJwk && parsed?.publicKeyB64) {
+      invitedCoDev = {
+        roomCode: cleanRoomCode(parsed.roomCode),
+        privateJwk: parsed.privateJwk,
+        publicKeyB64: parsed.publicKeyB64,
+      };
+      try {
+        history.replaceState(null, '', `${location.pathname}${location.search}`);
+      } catch {}
+    }
+  } catch {}
+}
+
 function loadSaved() {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch { return {}; }
 }
 
 const saved = loadSaved();
-// Determine if we are Host (opening / with no ?room=, OR opening our own saved room!) or Viewer
-const isViewerMode = Boolean(paramRoom && (paramRoom !== cleanRoomCode(saved.roomCode) || (paramPk && paramPk !== saved.publicKeyB64)));
+const isPlayOnlyMode = paramMode === 'play' && !invitedCoDev;
+// Host/Co-Dev mode if: no ?room=, OR invited via #key=, OR opening our own saved room
+const isViewerMode = !invitedCoDev && Boolean(paramRoom && (paramRoom !== cleanRoomCode(saved.roomCode) || (paramPk && paramPk !== saved.publicKeyB64)));
 
 // Shared Double-Buffered Zero-Flash 3D Renderer
 const frames = [$('frame-a'), $('frame-b')];
@@ -100,9 +131,25 @@ function showToast(text, isError = false) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 4200);
 }
 
+function stripInternalScaffoldForEditor(html) {
+  return String(html || '')
+    .replace(/<meta[^>]+http-equiv\s*=\s*["']?\s*Content-Security-Policy\s*["']?[^>]*>\s*/gi, '')
+    .replace(/<script\s+data-tunl-three="1"[^>]*><\/script>\s*/gi, '')
+    .replace(/<script\s+data-tunl-bridge="1">[\s\S]*?<\/script>\s*/gi, '')
+    .trim();
+}
+
+function syncCodeEditor(html) {
+  const ed = $('code-editor');
+  if (!ed) return;
+  if (document.activeElement === ed) return;
+  ed.value = stripInternalScaffoldForEditor(html);
+}
+
 function renderFullSeamless(rawHtml, version) {
   const tok = ++swapTok;
   const safeHtml = sanitizeGeneratedHtml(rawHtml);
+  syncCodeEditor(safeHtml);
   const backIdx = 1 - activeIdx;
   const front = frames[activeIdx];
   const back = frames[backIdx];
@@ -230,14 +277,15 @@ function wireCommonUi() {
 
   const tabs = [
     ['tab-chat', 'panel-chat'],
+    ['tab-code', 'panel-code'],
     ['tab-queue', 'panel-queue'],
     ['tab-history', 'panel-history'],
   ];
   for (const [tId, pId] of tabs) {
-    $(tId).addEventListener('click', () => {
+    $(tId)?.addEventListener('click', () => {
       for (const [ot, op] of tabs) {
-        $(ot).classList.toggle('active', ot === tId);
-        $(op).classList.toggle('hidden', op !== pId);
+        $(ot)?.classList.toggle('active', ot === tId);
+        $(op)?.classList.toggle('hidden', op !== pId);
       }
     });
   }
@@ -276,9 +324,21 @@ function encodeBase64UrlText(str) {
 async function bootViewerMode() {
   $('host-toolbar').classList.add('hidden');
   $('viewer-toolbar').classList.remove('hidden');
-  $('role-hint').textContent = 'Viewer';
+  $('tab-code').classList.add('hidden');
+  $('role-hint').textContent = isPlayOnlyMode ? 'Play only' : 'Viewer';
   $('room-pill').textContent = paramRoom;
   $('engine-pill').classList.add('hidden');
+
+  if (isPlayOnlyMode) {
+    // Full-screen playable 3D game immediately — chat optional & read-only (no !prompt edits)
+    $('chat-sidebar').classList.add('hidden');
+    $('btn-float-chat').classList.remove('hidden');
+    $('btn-float-chat').textContent = 'Chat';
+    $('chat-banner').textContent = 'Playable only mode — play & chat freely (editing disabled)';
+    $('quick-row').classList.add('hidden');
+    $('chat-input').placeholder = 'Send a chat message...';
+    $('tab-queue').classList.add('hidden');
+  }
 
   let hostPub = null;
   if (paramPk) {
@@ -421,6 +481,7 @@ async function bootViewerMode() {
       displayName,
       color: '#38bdf8',
       message: text,
+      playOnly: isPlayOnlyMode,
     });
   });
 
@@ -442,8 +503,9 @@ async function bootHostMode() {
     : (saved.aiApiKey || saved.geminiApiKey ? (saved.demoMode ? 'demo' : 'api') : 'demo');
 
   const state = {
-    roomCode: cleanRoomCode(saved.roomCode) || randomRoomCode(),
+    roomCode: invitedCoDev ? invitedCoDev.roomCode : (cleanRoomCode(saved.roomCode) || randomRoomCode()),
     identity: null,
+    isCoDevSession: Boolean(invitedCoDev),
     aiEngine: initEngine, // 'demo' | 'api' | 'local'
     aiProvider: initProvider,
     aiApiKey: String(saved.aiApiKey ?? saved.geminiApiKey ?? ''),
@@ -463,6 +525,7 @@ async function bootHostMode() {
   };
 
   function persist() {
+    if (state.isCoDevSession) return; // Don't overwrite co-dev's own personal room in localStorage
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -492,7 +555,10 @@ async function bootHostMode() {
     );
   }
 
-  if (saved.privateJwk && saved.publicKeyB64) {
+  if (invitedCoDev) {
+    state.identity = await importHostPrivateJwk(invitedCoDev.privateJwk, invitedCoDev.publicKeyB64);
+    $('role-hint').textContent = 'Co-Dev';
+  } else if (saved.privateJwk && saved.publicKeyB64) {
     try { state.identity = await importHostPrivateJwk(saved.privateJwk, saved.publicKeyB64); }
     catch { state.identity = await generateHostIdentity(); }
   } else {
@@ -520,10 +586,13 @@ async function bootHostMode() {
   const versions = [];
   let currentVersion = 0;
 
-  function getShareUrl(obs = false) {
+  function getShareUrl(mode = 'collective') {
     const base = new URL('./', location.href).href;
-    const url = `${base}?room=${encodeURIComponent(state.roomCode)}&pk=${encodeURIComponent(state.identity.publicKeyB64)}`;
-    return obs ? `${url}&hud=0` : url;
+    const common = `${base}?room=${encodeURIComponent(state.roomCode)}&pk=${encodeURIComponent(state.identity.publicKeyB64)}`;
+    if (mode === 'playable') return `${common}&mode=play`;
+    if (mode === 'obs') return `${common}&hud=0`;
+    if (mode === 'editable') return `${common}#key=${encodeURIComponent(buildLocalAgentToken())}`;
+    return common;
   }
 
   function buildLocalAgentToken() {
@@ -535,13 +604,13 @@ async function bootHostMode() {
   }
 
   function buildLocalAgentCmd() {
-    const tok = buildLocalAgentToken();
-    return `curl -fsSL https://tunl.ac/live/agent.mjs -o tunl-agent.mjs && node tunl-agent.mjs --token "${tok}"`;
+    const secretUrl = getShareUrl('editable');
+    return `curl -fsSL https://tunl.ac/live/agent.mjs -o tunl-agent.mjs && node tunl-agent.mjs --url "${secretUrl}"`;
   }
 
   function buildLocalAgentPrompt() {
-    const cmd = buildLocalAgentCmd();
-    return `Connect to my live tunl.ac 3D game room by running this background command:\n${cmd}\nThen check http://127.0.0.1:3456/prompts for viewer prompts and push Three.js 3D updates via POST http://127.0.0.1:3456/render-full or /render-patch.`;
+    const secretUrl = getShareUrl('editable');
+    return `Read https://tunl.ac/live/AGENT.md and connect to my live 3D game room (${state.roomCode}):\n${secretUrl}`;
   }
 
   function getCurVer() {
@@ -628,7 +697,7 @@ async function bootHostMode() {
     $('local-agent-status').textContent = localAgentConnected
       ? `${localAgentName} connected to ${state.roomCode}`
       : 'Waiting for local AI session to connect...';
-    $('local-cmd-preview').value = buildLocalAgentCmd();
+    $('local-cmd-preview').value = buildLocalAgentPrompt();
   }
 
   function renderQueueAndHistory() {
@@ -753,6 +822,7 @@ async function bootHostMode() {
         color: msg.color || '#38bdf8',
         message: msg.message.trim(),
         source: 'tunl',
+        playOnly: Boolean(msg.playOnly),
         roles: { broadcaster: false, mod: false, vip: false, subscriber: false },
       });
       return;
@@ -840,7 +910,7 @@ async function bootHostMode() {
       onStatus(st) {
         $('relay-dot').className = `dot ${st}`;
         if (st === 'connected') {
-          if (state.aiEngine === 'local' && currentVersion === 0) {
+          if ((state.aiEngine === 'local' || state.isCoDevSession) && currentVersion === 0) {
             transport.send({ type: 'sync_req', room: state.roomCode });
           } else {
             scheduleSyncReply();
@@ -998,10 +1068,12 @@ async function bootHostMode() {
     }
 
     let promptBody = null;
-    if (state.commandPrefix === '*') {
-      if (!text.startsWith('!')) promptBody = text;
-    } else if (text.toLowerCase().startsWith(state.commandPrefix.toLowerCase() + ' ')) {
-      promptBody = text.slice(state.commandPrefix.length).trim();
+    if (!msg.playOnly) {
+      if (state.commandPrefix === '*') {
+        if (!text.startsWith('!')) promptBody = text;
+      } else if (text.toLowerCase().startsWith(state.commandPrefix.toLowerCase() + ' ')) {
+        promptBody = text.slice(state.commandPrefix.length).trim();
+      }
     }
 
     if (promptBody !== null) {
@@ -1360,11 +1432,18 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
   const openDrawer = () => { hydrateDrawer(); $('drawer-backdrop').classList.remove('hidden'); $('settings-drawer').classList.remove('hidden'); };
   const closeDrawer = () => { $('drawer-backdrop').classList.add('hidden'); $('settings-drawer').classList.add('hidden'); };
+  const openShare = () => { $('share-backdrop').classList.remove('hidden'); $('share-modal').classList.remove('hidden'); };
+  const closeShare = () => { $('share-backdrop').classList.add('hidden'); $('share-modal').classList.add('hidden'); };
 
   $('btn-open-settings').addEventListener('click', openDrawer);
   $('btn-close-settings').addEventListener('click', closeDrawer);
   $('drawer-backdrop').addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+  $('btn-share').addEventListener('click', openShare);
+  $('btn-close-share').addEventListener('click', closeShare);
+  $('share-backdrop').addEventListener('click', closeShare);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { closeDrawer(); closeShare(); }
+  });
 
   $('engine-tabs').addEventListener('click', (ev) => {
     const b = ev.target.closest('.seg-btn');
@@ -1401,14 +1480,19 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast('Cleared saved API key');
   });
 
+  $('btn-copy-agent-url').addEventListener('click', () => {
+    navigator.clipboard?.writeText(getShareUrl('editable'));
+    showToast('Copied secret editable/AI room URL (#key=)');
+  });
+
   $('btn-copy-agent-cmd').addEventListener('click', () => {
     navigator.clipboard?.writeText(buildLocalAgentCmd());
-    showToast('Copied Local AI terminal command (keep private!)');
+    showToast('Copied terminal bridge command (keep private)');
   });
 
   $('btn-copy-agent-prompt').addEventListener('click', () => {
     navigator.clipboard?.writeText(buildLocalAgentPrompt());
-    showToast('Copied 1-line prompt for Antigravity / Claude Code / Codex');
+    showToast('Copied AGENT.md guide + secret URL — paste into any AI agent!');
   });
 
   $('btn-rotate-key').addEventListener('click', async () => {
@@ -1463,18 +1547,89 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast('Settings saved');
   });
 
-  // Topbar & Chat actions
-  $('btn-share').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl(false));
-    showToast('Copied shareable room link! Anyone can join Collective Chat.');
+  // Share Modal & Settings link copy actions
+  $('btn-share-playable').addEventListener('click', () => {
+    navigator.clipboard?.writeText(getShareUrl('playable'));
+    closeShare();
+    showToast('Copied Playable-only link (read-only fullscreen game)');
+  });
+  $('btn-share-obs').addEventListener('click', () => {
+    navigator.clipboard?.writeText(getShareUrl('obs'));
+    closeShare();
+    showToast('Copied OBS fullscreen URL (&hud=0)');
+  });
+  $('btn-share-collective').addEventListener('click', () => {
+    navigator.clipboard?.writeText(getShareUrl('collective'));
+    closeShare();
+    showToast('Copied Editable collective prompt link');
+  });
+  $('btn-share-editable').addEventListener('click', () => {
+    navigator.clipboard?.writeText(getShareUrl('editable'));
+    closeShare();
+    showToast('Copied secret IDE co-dev URL (#key=)');
+  });
+  $('btn-share-agent').addEventListener('click', () => {
+    navigator.clipboard?.writeText(buildLocalAgentPrompt());
+    closeShare();
+    showToast('Copied AGENT.md + secret URL — paste into any AI agent!');
   });
   $('btn-copy-share').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl(false));
-    showToast('Copied room link');
+    navigator.clipboard?.writeText(getShareUrl('collective'));
+    showToast('Copied collective room link');
   });
   $('btn-copy-obs').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl(true));
+    navigator.clipboard?.writeText(getShareUrl('obs'));
     showToast('Copied OBS fullscreen URL (&hud=0)');
+  });
+
+  // Live Code IDE: Run live (Ctrl/Cmd+Enter) & Export standalone HTML
+  async function runLiveCodeFromEditor() {
+    const raw = $('code-editor').value.trim();
+    if (!raw) return showToast('Code editor is empty', true);
+    try {
+      const safeHtml = sanitizeGeneratedHtml(raw);
+      const nextVer = versions.reduce((m, v) => Math.max(m, v.version), 0) + 1;
+      const author = $('chat-name').value.trim() || 'GameDev';
+      const savedVer = {
+        version: nextVer,
+        prompt: 'Live IDE edit',
+        author,
+        authorColor: '#4ade80',
+        summary: 'Updated directly in Code editor',
+        kind: 'full',
+        html: safeHtml,
+        createdAt: Date.now(),
+        isStarter: false,
+      };
+      versions.push(savedVer);
+      if (versions.length > 40) versions.splice(1, 1);
+      currentVersion = nextVer;
+      renderFullSeamless(safeHtml, nextVer);
+      renderQueueAndHistory();
+      await sendSigned('render_full', { meta: stripHtml(savedVer), html: safeHtml });
+      showToast(`v${nextVer} live from Code IDE`);
+    } catch (err) {
+      showToast(`Code error: ${err.message}`, true);
+    }
+  }
+
+  $('btn-code-run').addEventListener('click', runLiveCodeFromEditor);
+  $('code-editor').addEventListener('keydown', (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+      ev.preventDefault();
+      runLiveCodeFromEditor();
+    }
+  });
+  $('btn-code-download').addEventListener('click', () => {
+    const cur = getCurVer();
+    const html = cur ? cur.html : sanitizeGeneratedHtml($('code-editor').value);
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `tunl-${state.roomCode.toLowerCase()}-v${currentVersion}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    showToast(`Exported v${currentVersion} standalone HTML`);
   });
   $('btn-undo').addEventListener('click', () => {
     if (!rollbackOne()) showToast('Already at starter 3D stage');
