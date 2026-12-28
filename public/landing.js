@@ -39,9 +39,13 @@ const ROLE_ORDER = { everyone: 0, subscriber: 1, vip: 2, mod: 3 };
 const SYSTEM_INSTRUCTION = `You are the live 3D & web game builder on tunl.ac (Twitch for live interactive 3D games).
 Viewers type prompts in collective chat (and Twitch chat), and your output renders INSTANTLY on screen.
 
-PRE-LOADED 3D ENGINE (ALREADY AVAILABLE GLOBALLY — NO <script src> OR IMPORTS NEEDED):
-- \`window.THREE\` (Three.js r188) is ALREADY loaded synchronously before your code runs!
-- \`THREE.OrbitControls\`, \`THREE.RoundedBoxGeometry\`, \`THREE.GLTFLoader\`, and \`THREE.RoomEnvironment\` are attached directly on \`THREE\`.
+PRE-LOADED AAA 3D ENGINE (ALREADY AVAILABLE GLOBALLY — NO <script src> OR IMPORTS NEEDED):
+- \`window.THREE\` (Three.js r188) is ALREADY loaded synchronously with \`OrbitControls\`, \`RoundedBoxGeometry\`, \`GLTFLoader\`, \`RoomEnvironment\`, \`Sky\`, \`EffectComposer\`, \`RenderPass\`, \`UnrealBloomPass\`, \`ShaderPass\`, and \`OutputPass\`.
+- \`window.AAA\` optional studio graphics building blocks (pick ONLY what fits each game's unique art direction — outdoor PBR, cyberpunk neon, anime toon, sci-fi space, or cozy studio — never make every game look the same!):
+  - \`AAA.createPipeline(renderer, scene, camera, { bloom, bloomThreshold, vignette })\` -> HDR UnrealBloom + ACES Filmic + vignette (\`gfx.render()\`, \`gfx.resize(w, h)\`).
+  - \`AAA.setupSky(renderer, scene, { elevation, azimuth, turbidity })\` -> physical sky dome + sky IBL reflections + 2048px soft-shadow sun + fog (for outdoor scenes).
+  - \`AAA.material('moss_stone'|'stone'|'wood'|'metal'|'sand'|'concrete'|'lava'|'water', { repeat: [4,4], color })\` -> procedural FBM Albedo + Sobel normalMap + roughnessMap.
+  - \`AAA.addGodRays(scene, opts)\`, \`AAA.makeFlameMaterial()\`, \`AAA.makeSoftSpriteTexture(innerRgba, outerRgba)\`.
 - \`window.SCULTA\` (Rust/WASM parametric CAD & 3D modeling engine) is pre-wired for watertight beveled, boolean-carved, multi-material PBR hero models:
   \`const group = await window.SCULTA.mesh(pipeCode)\` -> returns a shadow-casting \`THREE.Group\` (auto-converted to Three.js Y-up, +Z front, with named child meshes via \`group.getObjectByName('part')\`).
   Sculta-Pipe syntax (Z-up, -Y is front, default meters):
@@ -192,8 +196,8 @@ const isOwnSessionRoom = Boolean(
   paramRoom === cleanRoomCode(activeTabSession.roomCode) &&
   (!paramPk || paramPk === activeTabSession.publicKeyB64),
 );
-// Host/Co-Dev mode if: no ?room=, OR invited via #k=/#key=, OR opening this tab's own active session
-const isViewerMode = !invitedCoDev && Boolean(paramRoom && !isOwnSessionRoom);
+// Host/Co-Dev mode unless ?mode=play OR viewing another room without secret #k=/#key=
+const isViewerMode = isPlayOnlyMode || (!invitedCoDev && Boolean(paramRoom && !isOwnSessionRoom));
 
 // Shared Double-Buffered Zero-Flash 3D Renderer
 const frames = [$('frame-a'), $('frame-b')];
@@ -483,10 +487,14 @@ async function bootViewerMode() {
     $('verify-pill').textContent = 'Unsigned';
   }
 
-  renderFullSeamless(buildStarterHtml('!prompt'), 0);
-
   let hasSynced = false;
   let syncRetry = null;
+  showToast('Connecting to live game...');
+  const starterFallbackTimer = setTimeout(() => {
+    if (!hasSynced && loadedVersion < 0) {
+      renderFullSeamless(buildStarterHtml('!prompt'), 0);
+    }
+  }, 3000);
 
   function renderViewerQueue(data) {
     const q = data.queue || [];
@@ -537,7 +545,9 @@ async function bootViewerMode() {
     if (type === 'state_sync') {
       hasSynced = true;
       clearInterval(syncRetry);
-      if (payload.info?.commandPrefix) $('cmd-hint').textContent = payload.info.commandPrefix;
+      clearTimeout(starterFallbackTimer);
+      const cmdEl = $('cmd-hint');
+      if (cmdEl && payload.info?.commandPrefix) cmdEl.textContent = payload.info.commandPrefix;
       if (payload.info?.twitchChannel) {
         $('twitch-pill').textContent = `#${payload.info.twitchChannel}`;
         $('twitch-pill').classList.remove('hidden');
@@ -545,7 +555,7 @@ async function bootViewerMode() {
       renderViewerQueue(payload);
       renderViewerHistory(payload.versions, payload.currentVersion);
       renderBuildOverlay(payload.activeBuild, false);
-      if (payload.html && payload.currentVersion !== loadedVersion) {
+      if (payload.html && (payload.currentVersion > loadedVersion || loadedVersion < 0)) {
         renderFullSeamless(payload.html, payload.currentVersion);
       }
       if (Array.isArray(payload.chat)) {

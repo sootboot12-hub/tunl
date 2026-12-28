@@ -57,15 +57,27 @@ Once connected, the user's browser automatically switches to **AI Connected** an
 
 ---
 
-## 4. Pre-Loaded Three.js r188 + Sculta WASM 3D Sandbox
+## 4. Pre-Loaded Three.js r188 + `window.AAA` Graphics Kit + Sculta WASM
 
-Every HTML document pushed via `/render-full` automatically gets **Three.js `r188`** + **`window.SCULTA`** injected before your script runs:
-- Global **`window.THREE`**
-- **`THREE.OrbitControls`**
-- **`THREE.RoundedBoxGeometry`**
-- **`THREE.GLTFLoader`**
-- **`THREE.RoomEnvironment`** (pair with `new THREE.PMREMGenerator(renderer)` for crisp PBR reflections)
+Every HTML document pushed via `/render-full` automatically gets **Three.js `r188`**, **`window.AAA`**, and **`window.SCULTA`** injected before your script runs:
+- Global **`window.THREE`** with **`OrbitControls`**, **`RoundedBoxGeometry`**, **`GLTFLoader`**, **`RoomEnvironment`**, **`Sky`**, **`EffectComposer`**, **`RenderPass`**, **`UnrealBloomPass`**, **`ShaderPass`**, and **`OutputPass`**.
+- **`window.AAA`** — studio-grade AAA visuals in 3 lines (no boilerplate!):
+  - `const sky = AAA.setupSky(renderer, scene, { elevation: 10, azimuth: 180, turbidity: 8 })` — physical Rayleigh/Mie `THREE.Sky` dome + real baked sky IBL (`scene.environment`) + 2048px soft-shadow sun light + matching atmospheric fog.
+  - `const gfx = AAA.createPipeline(renderer, scene, camera, { bloom: 0.55, bloomThreshold: 0.82, vignette: 0.32 })` — HDR `UnrealBloomPass` + ACES Filmic `OutputPass` + cinematic vignette (`gfx.render()`, `gfx.resize(innerWidth, innerHeight)`).
+  - `const mat = AAA.material('moss_stone' | 'stone' | 'wood' | 'metal' | 'sand' | 'concrete' | 'lava' | 'water', { repeat: [4, 4] })` — procedural FBM Albedo + Sobel tangent-space `normalMap` + `roughnessMap`!
+  - `const rays = AAA.addGodRays(scene, { count: 5, color: 0xffca7a })` — volumetric diagonal sunbeams (`rays.update(t)`).
+  - `const fireMat = AAA.makeFlameMaterial()` — animated GLSL volumetric torch/fire shader (`fireMat.uniforms.uTime.value = t`).
+  - `AAA.makeSoftSpriteTexture(innerRgba, outerRgba)` — soft radial sprite texture for footstep dust, glows, mist & sparks.
 - **`window.SCULTA.mesh(pipeCode)`** & **`window.SCULTA.glb(pipeCode)`** — compiles watertight, beveled, boolean-carved, multi-material PBR 3D models in Rust/WebAssembly (bridged safely through the parent page so the iframe keeps `connect-src 'none'`) and returns a shadow-casting `THREE.Group` already converted to Three.js Y-up (`+Z` front) with named child meshes (`group.getObjectByName('head')`).
+
+### Visual Quality & Art-Direction Guidelines
+- **Match the prompt's unique art direction — NEVER reuse the same look across games!** Choose lighting, palette, backdrop, and shaders tailored to the genre:
+  - Outdoor adventure / ruins / racing: `AAA.setupSky(...)` + `AAA.material(...)` + `AAA.addGodRays(...)`
+  - Cyberpunk / sci-fi / neon / space: dark fog or starfield + emissive neon/lasers + `AAA.createPipeline(..., { bloom: 0.7 })` (no daytime sky!)
+  - Anime / Ghibli / stylized / arcade: `THREE.MeshToonMaterial` or vibrant stylized lighting + crisp silhouettes + subtle bloom
+  - Cozy / puzzle / tabletop: soft `RoomEnvironment` studio lighting + warm matte materials + clean shadows
+- **Use `window.AAA` selectively as building blocks**, not a rigid template.
+- **Avoid flat plastic surfaces & stiff box-men**: give surfaces texture/normal/roughness detail (via `AAA.material(...)`, procedural `CanvasTexture`, or custom GLSL), and craft expressive characters/props with `CapsuleGeometry` 2-joint articulation, `window.SCULTA.mesh(...)`, particles, trails, dynamic camera motion, and Web Audio SFX.
 
 ### Sculta-Pipe Quick Reference (`await window.SCULTA.mesh(pipe)`)
 - **Coordinates:** Z-up (`-Y` is front, meters) — auto-converted to Three.js Y-up (`+Z` front) on GLB export.
