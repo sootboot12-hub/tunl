@@ -127,24 +127,7 @@
           </form>
         </div>
 
-        <!-- TAB 2: Floating Glass Code IDE -->
-        <div id="panel-code" class="dock-panel glass-card code-card hidden">
-          <div class="code-toolbar">
-            <span class="code-meta">Three.js <span class="hide-touch">· <kbd>Ctrl+Enter</kbd></span></span>
-            <div class="row">
-              <button id="btn-code-download" class="icon-btn sm" type="button" title="Export standalone HTML" aria-label="Export">
-                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              </button>
-              <button id="btn-code-run" class="btn primary xs" type="button">
-                <svg class="ic ic-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
-                <span>Run</span>
-              </button>
-            </div>
-          </div>
-          <textarea id="code-editor" class="code-editor" spellcheck="false" placeholder="Live 3D game source code..."></textarea>
-        </div>
-
-        <!-- TAB 3: Floating Glass Queue & Swarm Tasks -->
+        <!-- TAB 2: Floating Glass Tasks & Swarm -->
         <div id="panel-queue" class="dock-panel glass-card hidden">
           <div id="active-build-box" class="active-card hidden"></div>
           <div id="swarm-agents-wrap" class="queue-group hidden">
@@ -172,46 +155,41 @@
           <div class="queue-group flex-grow">
             <div class="group-title">
               <span>Queue</span>
-              <button id="btn-clear-queue" class="text-btn hidden" type="button">Clear</button>
+              <div class="row">
+                <button id="btn-pause" class="text-btn hidden" type="button">Pause</button>
+                <button id="btn-clear-queue" class="text-btn hidden" type="button">Clear</button>
+              </div>
             </div>
             <div id="queue-list" class="item-list"></div>
           </div>
         </div>
 
-        <!-- TAB 4: Floating Glass History -->
+        <!-- TAB 3: Floating Glass History -->
         <div id="panel-history" class="dock-panel glass-card hidden">
           <div class="group-title" style="padding: 10px 10px 0;">
-            <span>Versions</span>
-            <button id="btn-undo" class="text-btn hidden" type="button" title="Undo to previous version">Undo</button>
+            <span>History</span>
           </div>
           <div id="version-list" class="item-list full-scroll"></div>
         </div>
 
-        <!-- Compact Floating Icon Dock Bar (Bottom-Left Anchor) -->
+        <!-- Simplified Bottom Category & Undo/Redo Bar -->
         <div class="dock-bar">
-          <div class="dock-tabs">
-            <button id="tab-chat" class="dock-tab active" type="button" title="Chat" aria-label="Chat">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-            </button>
-            <button id="tab-code" class="dock-tab" type="button" title="Code IDE" aria-label="Code">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-            </button>
-            <button id="tab-queue" class="dock-tab" type="button" title="Prompt Queue" aria-label="Queue">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          <div class="dock-tabs" role="tablist" aria-label="Categories">
+            <button id="tab-chat" class="dock-tab active" type="button" role="tab" aria-selected="true">Chat</button>
+            <button id="tab-queue" class="dock-tab" type="button" role="tab" aria-selected="false">
+              <span>Tasks</span>
               <span id="queue-count-badge" class="badge hidden">0</span>
             </button>
-            <button id="tab-history" class="dock-tab" type="button" title="Version History" aria-label="History">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
-            </button>
+            <button id="tab-history" class="dock-tab" type="button" role="tab" aria-selected="false">History</button>
           </div>
           <div class="dock-actions">
-            <button id="btn-pause" class="icon-btn sm" type="button" title="Pause queue" aria-label="Pause queue">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+            <button id="btn-undo" class="icon-btn sm" type="button" title="Undo" aria-label="Undo" disabled>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
             </button>
-            <button id="btn-reset" class="icon-btn sm" type="button" title="Reset 3D stage" aria-label="Reset 3D stage">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+            <button id="btn-redo" class="icon-btn sm" type="button" title="Redo" aria-label="Redo" disabled>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>
             </button>
-            <button id="btn-collapse-chat" class="icon-btn sm" type="button" title="Hide chat overlay" aria-label="Hide overlay">
+            <button id="btn-collapse-chat" class="icon-btn sm" type="button" title="Hide overlay" aria-label="Hide overlay">
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
             </button>
           </div>
@@ -401,6 +379,8 @@
         <div class="row wrap">
           <button id="btn-copy-share" class="btn secondary sm" type="button">Copy room link</button>
           <button id="btn-copy-obs" class="btn secondary sm" type="button">Copy OBS (&amp;hud=0)</button>
+          <button id="btn-code-download" class="btn secondary sm" type="button">Export HTML</button>
+          <button id="btn-reset" class="btn secondary sm danger-txt" type="button">Reset stage</button>
         </div>
         <div class="field">
           <label for="room-code-input">Room code</label>
@@ -533,8 +513,8 @@
           </div>
           <div class="share-sub-row">
             <div>
-              <b>Co-Dev IDE (<code>#k=</code>)</b>
-              <span>Live Code tab, Run &amp; Undo</span>
+              <b>Co-Dev Host (<code>#k=</code>)</b>
+              <span>Full edit, Undo/Redo &amp; history</span>
             </div>
             <button id="btn-share-editable" class="btn secondary sm" type="button">Copy</button>
           </div>

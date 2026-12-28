@@ -266,25 +266,9 @@ function showToast(text, isError = false) {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 4200);
 }
 
-function stripInternalScaffoldForEditor(html) {
-  return String(html || '')
-    .replace(/<meta[^>]+http-equiv\s*=\s*["']?\s*Content-Security-Policy\s*["']?[^>]*>\s*/gi, '')
-    .replace(/<script\s+data-tunl-three="1"[^>]*><\/script>\s*/gi, '')
-    .replace(/<script\s+data-tunl-bridge="1">[\s\S]*?<\/script>\s*/gi, '')
-    .trim();
-}
-
-function syncCodeEditor(html) {
-  const ed = $('code-editor');
-  if (!ed) return;
-  if (document.activeElement === ed) return;
-  ed.value = stripInternalScaffoldForEditor(html);
-}
-
 function renderFullSeamless(rawHtml, version) {
   const tok = ++swapTok;
   const safeHtml = sanitizeGeneratedHtml(rawHtml);
-  syncCodeEditor(safeHtml);
   const backIdx = 1 - activeIdx;
   const front = frames[activeIdx];
   const back = frames[backIdx];
@@ -396,19 +380,16 @@ function appendChatRow(msg) {
   feed.scrollTop = feed.scrollHeight;
 }
 
-const ICON_PAUSE = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>';
-const ICON_PLAY = '<svg class="ic" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>';
 const ICON_EYE = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>';
 const ICON_EYE_OFF = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/></svg>';
 
-// Shared Floating Dock Overlay UI Controls (Tabs + Collapse + Popovers)
+// Shared Floating Dock Overlay UI Controls (Categories + Collapse + Popovers)
 function wireCommonUi() {
   const sidebar = $('chat-sidebar');
   const floatBtn = $('btn-float-chat');
 
   const tabs = [
     ['tab-chat', 'panel-chat'],
-    ['tab-code', 'panel-code'],
     ['tab-queue', 'panel-queue'],
     ['tab-history', 'panel-history'],
   ];
@@ -419,10 +400,14 @@ function wireCommonUi() {
       floatBtn.classList.add('hidden');
     }
     for (const [ot, op] of tabs) {
-      $(ot)?.classList.toggle('active', ot === tId);
-      $(op)?.classList.toggle('hidden', ot !== tId);
+      const active = ot === tId;
+      const tabEl = $(ot);
+      if (tabEl) {
+        tabEl.classList.toggle('active', active);
+        tabEl.setAttribute('aria-selected', active ? 'true' : 'false');
+      }
+      $(op)?.classList.toggle('hidden', !active);
     }
-    sidebar.classList.toggle('code-open', tId === 'tab-code');
   }
 
   const toggleChat = () => {
@@ -577,7 +562,8 @@ function encodeBase64UrlText(str) {
 async function bootViewerMode() {
   $('host-toolbar').classList.add('hidden');
   $('viewer-toolbar').classList.remove('hidden');
-  $('tab-code').classList.add('hidden');
+  $('btn-undo')?.classList.add('hidden');
+  $('btn-redo')?.classList.add('hidden');
   $('btn-pause')?.classList.add('hidden');
   $('btn-reset')?.classList.add('hidden');
   $('role-hint').textContent = isPlayOnlyMode ? 'Play only' : 'Viewer';
@@ -924,6 +910,8 @@ async function bootHostMode() {
   const versions = [];
   let currentVersion = 0;
   let currentFullVersion = 0;
+  const versionNavStack = [0];
+  let versionNavIdx = 0;
 
   function getSwarmAgents() {
     const byName = new Map();
@@ -1253,12 +1241,12 @@ async function bootHostMode() {
     updateChatPlaceholder();
     const pauseBtn = $('btn-pause');
     if (pauseBtn) {
-      pauseBtn.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
+      pauseBtn.textContent = paused ? 'Resume' : 'Pause';
       pauseBtn.title = paused ? 'Resume queue' : 'Pause queue';
-      pauseBtn.setAttribute('aria-label', pauseBtn.title);
-      pauseBtn.classList.toggle('active', paused);
+      pauseBtn.classList.toggle('hidden', queue.length === 0 && !paused);
     }
     $('btn-clear-queue').classList.toggle('hidden', queue.length === 0);
+    updateUndoRedoButtons();
 
     // Top bar Connect AI button (shows 1 agent name, "N AI Live" for swarms, or active API provider)
     const onlineAgents = getOnlineSwarmAgents();
@@ -1435,8 +1423,7 @@ async function bootHostMode() {
 
     const vEl = $('version-list');
     vEl.innerHTML = '';
-    const canUndo = versions.findIndex((v) => v.version === currentVersion) > 0;
-    $('btn-undo')?.classList.toggle('hidden', !canUndo);
+    updateUndoRedoButtons();
     for (const v of versions.slice().reverse()) {
       const isCur = v.version === currentVersion;
       const row = document.createElement('div');
@@ -1453,6 +1440,44 @@ async function bootHostMode() {
     renderQueueAndHistory();
     renderHeaderState();
     sendSigned('queue', { paused, queue: queue.slice(0, 15), pendingCount: pendingApproval.length });
+  }
+
+  function findPrevNavIndex() {
+    for (let i = versionNavIdx - 1; i >= 0; i--) {
+      if (versions.some((v) => v.version === versionNavStack[i])) return i;
+    }
+    return -1;
+  }
+
+  function findNextNavIndex() {
+    for (let i = versionNavIdx + 1; i < versionNavStack.length; i++) {
+      if (versions.some((v) => v.version === versionNavStack[i])) return i;
+    }
+    return -1;
+  }
+
+  function pushVersionNav(verNum) {
+    const n = Number(verNum);
+    if (versionNavStack[versionNavIdx] === n) return;
+    versionNavStack.splice(versionNavIdx + 1);
+    versionNavStack.push(n);
+    if (versionNavStack.length > 50) versionNavStack.shift();
+    versionNavIdx = versionNavStack.length - 1;
+  }
+
+  function updateUndoRedoButtons() {
+    const prevIdx = findPrevNavIndex();
+    const nextIdx = findNextNavIndex();
+    const undoBtn = $('btn-undo');
+    const redoBtn = $('btn-redo');
+    if (undoBtn) {
+      undoBtn.disabled = prevIdx === -1;
+      undoBtn.title = prevIdx === -1 ? 'Undo' : `Undo to v${versionNavStack[prevIdx]}`;
+    }
+    if (redoBtn) {
+      redoBtn.disabled = nextIdx === -1;
+      redoBtn.title = nextIdx === -1 ? 'Redo' : `Redo to v${versionNavStack[nextIdx]}`;
+    }
   }
 
   function resetToStarter(broadcastNow = true) {
@@ -1473,6 +1498,13 @@ async function bootHostMode() {
     else versions[idx] = v0;
     currentVersion = 0;
     currentFullVersion = 0;
+    if (broadcastNow) {
+      pushVersionNav(0);
+    } else {
+      versionNavStack.length = 0;
+      versionNavStack.push(0);
+      versionNavIdx = 0;
+    }
     renderFullSeamless(html, 0);
     renderQueueAndHistory();
     if (broadcastNow) {
@@ -1480,22 +1512,35 @@ async function bootHostMode() {
     }
   }
 
-  function restoreVersion(verNum) {
+  function restoreVersion(verNum, { recordNav = true, silentToast = false } = {}) {
     const target = versions.find((v) => v.version === Number(verNum));
     if (!target) return null;
     currentVersion = target.version;
     if (target.kind === 'full') currentFullVersion = target.version;
+    if (recordNav) pushVersionNav(target.version);
     renderFullSeamless(target.html, target.version);
     renderQueueAndHistory();
     sendSigned('render_full', { meta: stripHtml(target), html: target.html });
-    showToast(`Restored v${target.version}`);
+    if (!silentToast) showToast(`Restored v${target.version}`);
     return target;
   }
 
   function rollbackOne() {
-    const idx = versions.findIndex((v) => v.version === currentVersion);
-    if (idx <= 0) return null;
-    return restoreVersion(versions[idx - 1].version);
+    const prevIdx = findPrevNavIndex();
+    if (prevIdx === -1) return null;
+    versionNavIdx = prevIdx;
+    const target = restoreVersion(versionNavStack[versionNavIdx], { recordNav: false, silentToast: true });
+    if (target) showToast(`Undo → v${target.version}`);
+    return target;
+  }
+
+  function redoOne() {
+    const nextIdx = findNextNavIndex();
+    if (nextIdx === -1) return null;
+    versionNavIdx = nextIdx;
+    const target = restoreVersion(versionNavStack[versionNavIdx], { recordNav: false, silentToast: true });
+    if (target) showToast(`Redo → v${target.version}`);
+    return target;
   }
 
   // Handle renders pushed by a connected Local AI Agent (verified with our own room pubkey!)
@@ -1593,6 +1638,7 @@ async function bootHostMode() {
         versions.push(savedVer);
         currentVersion = savedVer.version;
         if (savedVer.kind === 'full') currentFullVersion = savedVer.version;
+        pushVersionNav(savedVer.version);
         renderFullSeamless(savedVer.html, savedVer.version);
         renderQueueAndHistory();
         return;
@@ -1618,6 +1664,7 @@ async function bootHostMode() {
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = savedVer.version;
         currentFullVersion = savedVer.version;
+        pushVersionNav(savedVer.version);
         renderFullSeamless(savedVer.html, savedVer.version);
         renderQueueAndHistory();
         showToast(`v${savedVer.version} live from ${aName}`);
@@ -1650,6 +1697,7 @@ async function bootHostMode() {
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = savedVer.version;
+        pushVersionNav(savedVer.version);
         applyHotPatch({
           css: payload.css,
           js: payload.js,
@@ -1828,7 +1876,12 @@ async function bootHostMode() {
 
     if (isMod && /^!(undo|rollback)$/i.test(text)) {
       const r = rollbackOne();
-      pushChat({ ...msg, kind: 'mod_cmd', note: r ? `Restored v${r.version}` : 'Already at v0' });
+      pushChat({ ...msg, kind: 'mod_cmd', note: r ? `Restored v${r.version}` : 'Nothing to undo' });
+      return;
+    }
+    if (isMod && /^!redo$/i.test(text)) {
+      const r = redoOne();
+      pushChat({ ...msg, kind: 'mod_cmd', note: r ? `Redid to v${r.version}` : 'Nothing to redo' });
       return;
     }
     if (isMod && /^!reset$/i.test(text)) {
@@ -2181,6 +2234,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = nextVer;
         currentFullVersion = nextVer;
+        pushVersionNav(nextVer);
 
         activeBuild = null;
         activeAbort = null;
@@ -2207,6 +2261,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = nextVer;
         currentFullVersion = nextVer;
+        pushVersionNav(nextVer);
 
         activeBuild = null;
         activeAbort = null;
@@ -2416,7 +2471,16 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeDrawer(); closeShare(); closeAiModal(); }
+    if (e.key === 'Escape') { closeDrawer(); closeShare(); closeAiModal(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) {
+        if (rollbackOne()) e.preventDefault();
+      } else if ((k === 'z' && e.shiftKey) || k === 'y') {
+        if (redoOne()) e.preventDefault();
+      }
+    }
   });
 
   $('engine-tabs').addEventListener('click', (ev) => {
@@ -2531,7 +2595,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-share-editable').addEventListener('click', async () => {
     await copyToClipboard(getShareUrl('editable'));
     closeShare();
-    showToast('Copied secret IDE co-dev URL (#k=)');
+    showToast('Copied secret Co-Dev URL (#k=)');
   });
   $('btn-share-agent').addEventListener('click', async () => {
     if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
@@ -2548,49 +2612,11 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast('Copied OBS fullscreen URL (&hud=0)');
   });
 
-  // Live Code IDE: Run live (Ctrl/Cmd+Enter) & Export standalone HTML
-  async function runLiveCodeFromEditor() {
-    const raw = $('code-editor').value.trim();
-    if (!raw) return showToast('Code editor is empty', true);
-    try {
-      const safeHtml = sanitizeGeneratedHtml(raw);
-      const nextVer = versions.reduce((m, v) => Math.max(m, v.version), 0) + 1;
-      const author = $('chat-name').value.trim() || 'GameDev';
-      const savedVer = {
-        version: nextVer,
-        prompt: 'Live IDE edit',
-        author,
-        authorColor: '#4ade80',
-        summary: 'Updated directly in Code editor',
-        kind: 'full',
-        html: safeHtml,
-        createdAt: Date.now(),
-        isStarter: false,
-      };
-      versions.push(savedVer);
-      if (versions.length > 40) versions.splice(1, 1);
-      currentVersion = nextVer;
-      currentFullVersion = nextVer;
-      renderFullSeamless(safeHtml, nextVer);
-      renderQueueAndHistory();
-      await sendSigned('render_full', { meta: stripHtml(savedVer), html: safeHtml });
-      showToast(`v${nextVer} live from Code IDE`);
-    } catch (err) {
-      showToast(`Code error: ${err.message}`, true);
-    }
-  }
-
-  $('btn-code-run').addEventListener('click', runLiveCodeFromEditor);
-  $('code-editor').addEventListener('keydown', (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
-      ev.preventDefault();
-      runLiveCodeFromEditor();
-    }
-  });
-  $('btn-code-download').addEventListener('click', () => {
+  // Export standalone HTML, Undo/Redo, Queue & Stage Reset
+  $('btn-code-download')?.addEventListener('click', () => {
     const cur = getCurVer();
-    const html = cur ? cur.html : sanitizeGeneratedHtml($('code-editor').value);
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    if (!cur?.html) return showToast('Nothing to export yet', true);
+    const blob = new Blob([cur.html], { type: 'text/html;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = `tunl-${state.roomCode.toLowerCase()}-v${currentVersion}.html`;
@@ -2599,16 +2625,20 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast(`Exported v${currentVersion} standalone HTML`);
   });
   $('btn-undo')?.addEventListener('click', () => {
-    if (!rollbackOne()) showToast('Already at starter 3D stage');
+    if (!rollbackOne()) showToast('Nothing to undo');
   });
-  $('btn-pause').addEventListener('click', () => {
+  $('btn-redo')?.addEventListener('click', () => {
+    if (!redoOne()) showToast('Nothing to redo');
+  });
+  $('btn-pause')?.addEventListener('click', () => {
     paused = !paused;
     emitQueue();
     if (!paused) maybeStartNextBuild();
   });
-  $('btn-reset').addEventListener('click', () => {
+  $('btn-reset')?.addEventListener('click', () => {
     resetToStarter(true);
-    showToast('Reset 3D stage');
+    closeDrawer();
+    showToast('Reset 3D stage (tap Undo to restore)');
   });
   $('btn-skip-build').addEventListener('click', () => {
     if (activeAbort) activeAbort.abort();
