@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <title>tunl.ac/live — Instant AI Twitch Stage</title>
+  <link rel="stylesheet" href="./stage.css">
+</head>
+<body>
+  <!-- Landing view when opened at /live/ without ?room= -->
+  <div id="landing" class="landing hidden">
+    <div class="landing-card">
+      <div class="landing-badge">tunl.ac/live · Zero-Server Instant Renderer</div>
+      <h1>Twitch Chat Builds This Screen Live</h1>
+      <p>100% browser-native on <b>tunl.ac</b>. Stream directly from your tablet or OBS — updates arrive in milliseconds via double-buffered <code>srcdoc</code> swaps and live CSS/JS hot-patches over <code>wss://tunl.ac/ws</code>.</p>
+      <div class="landing-actions">
+        <a href="./host.html" class="btn primary">Launch Streamer Host Studio</a>
+      </div>
+      <div class="divider"><span>or join an active stage</span></div>
+      <form id="join-form" class="join-form">
+        <input id="join-room" type="text" placeholder="Room code (e.g. LIVE-8K2P9Q)" autocomplete="off">
+        <input id="join-pk" type="text" placeholder="Host public key (pk from stream URL)" autocomplete="off">
+        <button type="submit" class="btn secondary">Watch Live Stage</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Live Broadcast Stage -->
+  <div id="stage-layout" class="layout hidden">
+    <main class="stage-wrap">
+      <!-- Double-buffered sandboxed iframes for zero-flash 1-frame swaps -->
+      <iframe
+        id="frame-a"
+        class="sandbox-frame active"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        title="Live AI Stage Buffer A"
+      ></iframe>
+      <iframe
+        id="frame-b"
+        class="sandbox-frame"
+        sandbox="allow-scripts"
+        referrerpolicy="no-referrer"
+        title="Live AI Stage Buffer B"
+      ></iframe>
+
+      <!-- Live Coding Overlay -->
+      <div id="build-overlay" class="build-overlay hidden" aria-live="polite">
+        <div class="scan-line"></div>
+        <div class="build-card">
+          <div class="build-header">
+            <span class="pulse-dot"></span>
+            <span id="build-title" class="build-title">GEMINI IS CODING LIVE</span>
+            <span id="build-timer" class="build-timer">0.0s</span>
+          </div>
+          <div class="build-request">
+            <span id="build-author" class="author-pill">@viewer</span>
+            <span id="build-prompt" class="build-prompt-text"></span>
+          </div>
+          <div id="build-summary" class="build-summary"></div>
+          <pre id="build-code" class="build-code"></pre>
+          <div class="build-footer">
+            <span id="build-bytes">0 KB</span>
+            <span class="build-shield">ECDSA Signed · CSP Sandbox</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="toast" class="toast hidden"></div>
+      <button id="show-hud-btn" class="floating-hud-btn hidden" type="button">Show HUD</button>
+    </main>
+
+    <aside id="hud" class="hud">
+      <header class="hud-header">
+        <div class="brand-row">
+          <span id="ws-dot" class="status-dot connecting"></span>
+          <span id="channel-label" class="channel-label">Connecting...</span>
+          <span id="version-badge" class="version-badge">v0</span>
+        </div>
+        <div class="meta-pills">
+          <span id="verify-pill" class="mini-pill ok">Verified Host</span>
+          <span id="transport-pill" class="mini-pill">wss://tunl.ac/ws</span>
+          <span id="render-kind-pill" class="mini-pill">READY</span>
+        </div>
+        <div class="cmd-banner">
+          Type <code id="cmd-prefix">!prompt</code> <span>&lt;your idea&gt;</span> in chat!
+        </div>
+      </header>
+
+      <section class="panel current-panel">
+        <div class="panel-title">
+          <span>ON SCREEN NOW</span>
+          <span id="room-code-pill" class="mini-pill"></span>
+        </div>
+        <div id="current-author" class="current-author">@system</div>
+        <div id="current-prompt" class="current-prompt">Waiting for Host sync...</div>
+        <div id="current-summary" class="current-summary">Open Host Studio to drive this live stage.</div>
+      </section>
+
+      <section class="panel queue-panel">
+        <div class="panel-title">
+          <span>UP NEXT QUEUE</span>
+          <span id="queue-count" class="count-pill">0</span>
+        </div>
+        <div id="queue-list" class="queue-list">
+          <div class="empty-note">Queue is empty — chat can prompt anytime!</div>
+        </div>
+      </section>
+
+      <section class="panel chat-panel">
+        <div class="panel-title">
+          <span>LIVE CHAT</span>
+          <span id="pause-pill" class="mini-pill warn hidden">PAUSED</span>
+        </div>
+        <div id="chat-list" class="chat-list"></div>
+      </section>
+
+      <footer class="hud-controls">
+        <button id="btn-sync" class="ctrl-btn" type="button">Resync</button>
+        <button id="btn-hide-hud" class="ctrl-btn" type="button">Fullscreen</button>
+        <a href="./host.html" target="_blank" rel="noopener" class="ctrl-btn">Host Studio</a>
+      </footer>
+    </aside>
+  </div>
+
+  <script type="module" src="./stage.js"></script>
+</body>
+</html>

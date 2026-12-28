@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>tunl.ac/live — Streamer Host Studio</title>
+  <link rel="stylesheet" href="./host.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>tunl.ac/live — Streamer Host Studio</h1>
+      <p class="subtitle">100% browser-native · Keep this tab private (API key stays only in this browser). Share or capture the signed Stage URL below.</p>
+    </div>
+    <div class="status-pills">
+      <span id="ws-badge" class="pill warn">Relay: Connecting</span>
+      <span id="twitch-badge" class="pill">Twitch: Off</span>
+      <span id="gemini-badge" class="pill warn">Gemini: Demo Mode</span>
+    </div>
+  </header>
+
+  <!-- Shareable Signed Stage URLs + Mini Live Preview -->
+  <section class="hero-grid">
+    <div class="card">
+      <h2>Live Stage Links (ECDSA-Signed &amp; Stream-Safe)</h2>
+      <p class="hint">Anyone can open this link to watch &amp; play along live — zero API keys leave this browser, and trolls cannot spoof renders.</p>
+      <div class="field">
+        <label for="stage-url">Public Stage URL (tablet screen-stream or viewer link)</label>
+        <div class="row">
+          <input id="stage-url" type="text" readonly>
+          <button id="btn-copy-stage" class="btn secondary" type="button">Copy</button>
+          <a id="link-open-stage" href="./" target="_blank" rel="noopener" class="btn primary">Open Stage</a>
+        </div>
+      </div>
+      <div class="field">
+        <label for="obs-url">Clean Fullscreen URL (OBS Browser Source, <code>hud=0</code>)</label>
+        <div class="row">
+          <input id="obs-url" type="text" readonly>
+          <button id="btn-copy-obs" class="btn secondary" type="button">Copy</button>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label for="room-code">Room Code</label>
+          <div class="row">
+            <input id="room-code" type="text" autocomplete="off">
+            <button id="btn-apply-room" class="btn secondary" type="button">Switch</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Host Signing Key</label>
+          <div class="row">
+            <button id="btn-rotate-key" class="btn danger" type="button">Rotate Key &amp; New Room</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card preview-card">
+      <div class="row space-between">
+        <h2>Live Monitor <span id="preview-ver" class="inline-tag">v0</span></h2>
+        <span id="preview-mode-tag" class="mini-pill">READY</span>
+      </div>
+      <div class="preview-box">
+        <iframe id="prev-a" class="prev-frame active" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Preview A"></iframe>
+        <iframe id="prev-b" class="prev-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Preview B"></iframe>
+      </div>
+      <div id="preview-status" class="hint">Starter canvas live. Send a test prompt below!</div>
+    </div>
+  </section>
+
+  <main class="grid">
+    <!-- 1. Twitch & Gemini Setup -->
+    <section class="card">
+      <h2>1. Twitch Chat &amp; Gemini API</h2>
+      <div class="field">
+        <label for="twitch-channel">Twitch Channel (reads live chat instantly, no login needed)</label>
+        <input id="twitch-channel" type="text" placeholder="e.g. yourchannelname">
+      </div>
+      <div class="field">
+        <label for="gemini-key">Gemini API Key <span id="key-status" class="inline-tag"></span></label>
+        <input id="gemini-key" type="password" placeholder="Stored only in this browser's localStorage">
+      </div>
+      <div class="field">
+        <label for="gemini-model">Gemini Model</label>
+        <div class="row">
+          <input id="gemini-model" list="model-list" type="text" value="gemini-flash-latest">
+          <datalist id="model-list">
+            <option value="gemini-flash-latest"></option>
+            <option value="gemini-pro-latest"></option>
+          </datalist>
+          <button id="btn-fetch-models" class="btn secondary" type="button">Fetch Models</button>
+        </div>
+      </div>
+      <details class="optional-box">
+        <summary>Optional: Bot Replies in Twitch Chat (OAuth)</summary>
+        <div class="field">
+          <label for="bot-user">Bot Twitch Username</label>
+          <input id="bot-user" type="text" placeholder="mybotaccount">
+        </div>
+        <div class="field">
+          <label for="bot-oauth">Bot OAuth Token (<code>oauth:...</code>)</label>
+          <input id="bot-oauth" type="password" placeholder="Leave blank for read-only mode">
+        </div>
+        <label class="check">
+          <input id="reply-chat" type="checkbox" checked>
+          Reply in Twitch chat when prompts queue &amp; go live
+        </label>
+      </details>
+      <div class="actions">
+        <button id="btn-save-setup" class="btn primary" type="button">Save &amp; Connect Twitch</button>
+        <button id="btn-clear-key" class="btn secondary" type="button">Clear Saved Key</button>
+      </div>
+    </section>
+
+    <!-- 2. Instant Render Speed & Safety Rules -->
+    <section class="card">
+      <h2>2. Instant Render Speed &amp; Chat Rules</h2>
+      <div class="two-col">
+        <div class="field">
+          <label for="render-strategy">Render Speed Strategy</label>
+          <select id="render-strategy">
+            <option value="auto">Auto (Instant Hot-Patch + Full Swap)</option>
+            <option value="iterative">Always Iterative Full Swap</option>
+            <option value="fresh">Always Fresh Build</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="allowed-role">Who Can Prompt?</label>
+          <select id="allowed-role">
+            <option value="everyone">Everyone</option>
+            <option value="subscriber">Subscribers / VIP / Mods</option>
+            <option value="vip">VIPs / Mods only</option>
+            <option value="mod">Mods &amp; Broadcaster only</option>
+          </select>
+        </div>
+      </div>
+      <div class="two-col">
+        <div class="field">
+          <label for="cmd-prefix">Command Prefix (<code>*</code> = all chat)</label>
+          <input id="cmd-prefix" type="text" value="!prompt">
+        </div>
+        <div class="field">
+          <label for="cooldown">Per-User Cooldown (sec)</label>
+          <input id="cooldown" type="number" min="0" max="600" value="15">
+        </div>
+      </div>
+      <label class="check">
+        <input id="turbo-mode" type="checkbox" checked>
+        <strong>Turbo Low-Latency Mode</strong> — disables heavy thinking budget for fastest time-to-render
+      </label>
+      <label class="check">
+        <input id="approval-mode" type="checkbox">
+        <strong>Approval Mode</strong> — hold viewer prompts until you tap Approve
+      </label>
+      <label class="check">
+        <input id="demo-mode" type="checkbox">
+        <strong>Offline Demo Mode</strong> — test instant hot-patches &amp; full swaps with zero API usage
+      </label>
+      <div class="actions">
+        <button id="btn-save-rules" class="btn primary" type="button">Save Rules</button>
+        <button id="btn-pause" class="btn secondary" type="button">Pause Queue</button>
+        <button id="btn-skip" class="btn secondary" type="button">Skip Build</button>
+        <button id="btn-reset" class="btn danger" type="button">Reset Stage (v0)</button>
+      </div>
+    </section>
+
+    <!-- 3. Test Prompt / Chat Simulator -->
+    <section class="card">
+      <h2>3. Send Instant Prompt (Test Live)</h2>
+      <div class="two-col">
+        <div class="field">
+          <label for="test-user">Viewer Display Name</label>
+          <input id="test-user" type="text" value="TwitchViewer">
+        </div>
+        <div class="field">
+          <label for="test-color">Username Color</label>
+          <input id="test-color" type="color" value="#a78bfa">
+        </div>
+      </div>
+      <div class="field">
+        <label for="test-prompt">Prompt</label>
+        <textarea id="test-prompt" rows="2" placeholder="Try a full build: 'neon space shooter' OR an instant tweak: 'make it cyber red and 2x faster'"></textarea>
+      </div>
+      <div class="quick-chips">
+        <button class="chip" type="button" data-quick="make it cyber red and 2x faster">Instant Tweak: Cyber Red + 2x Speed</button>
+        <button class="chip" type="button" data-quick="build a retro neon space shooter with a laser cat">Full Build: Neon Space Shooter</button>
+        <button class="chip" type="button" data-quick="turn the background neon emerald matrix rain">Instant Tweak: Emerald Glow</button>
+      </div>
+      <label class="check">
+        <input id="test-sim-rules" type="checkbox">
+        Apply Twitch safety filter, cooldown &amp; approval rules
+      </label>
+      <div class="actions">
+        <button id="btn-send-test" class="btn primary" type="button">Push Live to tunl.ac</button>
+      </div>
+      <div id="test-feedback" class="feedback"></div>
+    </section>
+
+    <!-- 4. Queue & Approvals -->
+    <section class="card">
+      <h2>4. Approval &amp; Build Queue</h2>
+      <div id="active-build-box" class="active-box hidden"></div>
+      <h3>Pending Approval</h3>
+      <div id="pending-list" class="list"></div>
+      <div class="row space-between">
+        <h3>Queued to Build</h3>
+        <button id="btn-clear-queue" class="btn small secondary" type="button">Clear Queue</button>
+      </div>
+      <div id="queue-list" class="list"></div>
+    </section>
+
+    <!-- 5. Version History & Instant Rollback -->
+    <section class="card">
+      <h2>5. Version History &amp; Instant Rollback</h2>
+      <div id="version-list" class="list"></div>
+    </section>
+
+    <!-- 6. Moderation -->
+    <section class="card">
+      <h2>6. Moderation Filters</h2>
+      <div class="field">
+        <label for="blocked-words">Blocked Words (comma or newline separated)</label>
+        <textarea id="blocked-words" rows="3" placeholder="word1, word2"></textarea>
+      </div>
+      <div class="field">
+        <label for="banned-users">Banned Twitch Usernames</label>
+        <textarea id="banned-users" rows="2" placeholder="troll1, troll2"></textarea>
+      </div>
+      <div class="actions">
+        <button id="btn-save-mod" class="btn primary" type="button">Save Filters</button>
+      </div>
+      <p class="hint">Twitch mods can also type <code>!undo</code>, <code>!reset</code>, <code>!pause</code>, <code>!resume</code>, or <code>!skip</code> in chat.</p>
+    </section>
+  </main>
+
+  <div id="banner" class="banner hidden"></div>
+  <script type="module" src="./host.js"></script>
+</body>
+</html>
