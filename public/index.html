@@ -297,9 +297,6 @@
           </div>
         </section>
 
-        <!-- Installed Plugin Pills (rendered dynamically) -->
-        <div id="plugin-pills-slot" class="plugin-pills-slot"></div>
-
         <!-- 3. Chat Rules & Moderation -->
         <section id="set-card-rules" class="set-card" data-set="rules">
           <button class="set-pill" type="button" data-set-toggle="rules" aria-expanded="false" aria-controls="set-body-rules">
@@ -400,14 +397,20 @@
           </div>
         </section>
 
-        <!-- 5. Plugins Importer -->
+        <!-- Plugins Section (Bottom of Settings) -->
+        <div class="settings-divider">
+          <span>Plugins</span>
+        </div>
+
+        <div id="plugin-pills-slot" class="plugin-pills-slot"></div>
+
         <section id="set-card-plugins" class="set-card" data-set="plugins">
           <button class="set-pill" type="button" data-set-toggle="plugins" aria-expanded="false" aria-controls="set-body-plugins">
             <span class="set-ic ic-plugins" aria-hidden="true">
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
             </span>
             <span class="set-copy">
-              <span class="set-title">Plugins</span>
+              <span class="set-title">Add Plugin</span>
               <span id="set-sub-plugins" class="set-sub">Import Twitch chat &amp; community plugins</span>
             </span>
             <span id="set-badge-plugins" class="set-badge hidden">0</span>
