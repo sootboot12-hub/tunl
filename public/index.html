@@ -2,93 +2,192 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
-  <meta name="theme-color" content="#09090b" />
-  <meta name="description" content="Connect your Twitch chat to a live webpage. Viewers type !prompt in chat to update your stream screen in real time." />
+  <meta name="theme-color" content="#0e0e10" />
+  <meta name="description" content="tunl.ac — Twitch for live interactive 3D games. Collective chat builds and modifies Three.js games live on screen with AI APIs or local AI agents." />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
-  <title>tunl.ac — Twitch Chat to Live Webpage</title>
+  <title>tunl.ac — Live Interactive Game Stream</title>
   <link rel="stylesheet" href="./landing.css?v=1" />
 </head>
 <body>
-  <header class="header">
-    <div class="header-inner">
-      <a class="brand" href="./">
-        <span class="brand-mark"></span>
-        <span>tunl.ac</span>
-      </a>
-      <nav class="nav">
-        <a href="./live/">Join stage</a>
-        <a href="./live/host.html">Studio</a>
-        <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
-      </nav>
-    </div>
-  </header>
-
-  <main class="main">
-    <section class="hero">
-      <div class="hero-left">
-        <h1>Let Twitch chat update a live page on your stream.</h1>
-        <p class="lead">
-          Connect your channel and an AI API key. Viewers type <code>!prompt</code> in Twitch chat to build and tweak games or visuals live in OBS or on a tablet.
-        </p>
-
-        <!-- Clean static preview showing how it works at a glance -->
-        <div class="mock-stage" aria-hidden="true">
-          <div class="mock-bar">
-            <span class="mock-dots"><i></i><i></i><i></i></span>
-            <span class="mock-url">tunl.ac/live</span>
-            <span class="mock-pill">LIVE</span>
-          </div>
-          <div class="mock-body">
-            <div class="mock-canvas">
-              <div class="mock-grid"></div>
-              <div class="mock-label">v4 · Space shooter with laser boss</div>
-            </div>
-            <div class="mock-chat">
-              <div class="mock-chat-title">TWITCH CHAT</div>
-              <div class="mock-msg"><b>maya</b> !prompt make a retro space shooter</div>
-              <div class="mock-msg active"><b>kai</b> !prompt add a laser boss &amp; speed 2x</div>
-              <div class="mock-msg muted"><b>mod</b> !undo</div>
-            </div>
-          </div>
+  <div id="app" class="app-shell">
+    <!-- Top Broadcast Bar (Twitch-style slim chrome) -->
+    <header id="topbar" class="topbar">
+      <div class="top-left">
+        <button id="btn-toggle-chat" class="icon-toggle" type="button" title="Toggle collective chat">☰</button>
+        <a class="brand" href="./">
+          <span class="brand-badge">t</span>
+          <span class="brand-name">tunl</span>
+        </a>
+        <div class="live-chip">
+          <span id="relay-dot" class="dot connecting"></span>
+          <span id="live-label">LIVE</span>
         </div>
-
-        <div id="resume-bar" class="resume-bar hidden">
-          <div class="resume-left">
-            <span class="status-dot"></span>
-            <span>Room <strong id="resume-room-code"></strong></span>
-            <span id="resume-channel" class="muted"></span>
-          </div>
-          <div class="resume-actions">
-            <a href="./live/host.html" class="btn secondary sm">Open Studio</a>
-            <a id="resume-stage-link" href="./live/" target="_blank" rel="noopener" class="btn secondary sm">Stage</a>
-            <button id="btn-copy-resume" class="btn ghost sm" type="button">Copy link</button>
-          </div>
-        </div>
+        <span id="room-pill" class="meta-pill mono">LIVE-000000</span>
+        <span id="version-pill" class="meta-pill mono">v0</span>
+        <span id="engine-pill" class="meta-pill hide-sm">Demo</span>
+        <span id="twitch-pill" class="meta-pill twitch-pill hidden hide-sm"></span>
       </div>
 
-      <div class="card">
-        <div class="card-header">
-          <h2>Start your stream page</h2>
-          <p>API keys stay in your browser and never touch tunl.ac.</p>
+      <div class="top-right">
+        <div id="host-toolbar" class="toolbar-group">
+          <button id="btn-undo" class="btn ghost sm hide-xs" type="button" title="Undo version">Undo</button>
+          <button id="btn-pause" class="btn ghost sm hide-sm" type="button" title="Pause queue">Pause</button>
+          <button id="btn-reset" class="btn ghost sm hide-sm" type="button" title="Reset 3D canvas">Reset</button>
+          <button id="btn-share" class="btn secondary sm" type="button">Share</button>
+          <button id="btn-open-settings" class="btn primary sm" type="button">Settings</button>
+        </div>
+        <div id="viewer-toolbar" class="toolbar-group hidden">
+          <span id="verify-pill" class="meta-pill ok-pill hide-sm">Verified</span>
+          <button id="btn-resync" class="btn secondary sm" type="button">Sync</button>
+          <a href="./" class="btn primary sm">Host yours</a>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Body: LEFT Collective Chat + RIGHT Fullscreen 3D Game -->
+    <div class="main-body">
+      <!-- LEFT: Collective Chat Column (Twitch-style) -->
+      <aside id="chat-sidebar" class="chat-sidebar">
+        <div class="chat-header">
+          <div class="chat-tabs">
+            <button id="tab-chat" class="chat-tab active" type="button">Collective Chat</button>
+            <button id="tab-queue" class="chat-tab" type="button">
+              Queue <span id="queue-count-badge" class="badge hidden">0</span>
+            </button>
+            <button id="tab-history" class="chat-tab" type="button">History</button>
+          </div>
+          <button id="btn-collapse-chat" class="collapse-btn" type="button" title="Hide chat">✕</button>
         </div>
 
-        <form id="launch-form" class="form" autocomplete="off">
-          <div class="field">
-            <label for="twitch-channel">Twitch channel</label>
-            <div class="input-group">
-              <span class="prefix">twitch.tv/</span>
-              <input id="twitch-channel" type="text" placeholder="yourchannel" />
-            </div>
+        <!-- TAB 1: Collective Chat -->
+        <div id="panel-chat" class="side-panel">
+          <div id="chat-banner" class="chat-banner">
+            Type <code id="cmd-hint">!prompt</code> <span>&lt;idea&gt;</span> to build live in 3D
           </div>
 
+          <div id="chat-feed" class="chat-feed"></div>
+
+          <!-- Quick Starter Chips (compact) -->
+          <div id="quick-row" class="quick-row">
+            <button class="chip" type="button" data-quick="!prompt add a giant 3d mecha robot">+ 3D Robot</button>
+            <button class="chip" type="button" data-quick="!prompt build a 3d space shooter game">+ 3D Shooter</button>
+            <button class="chip" type="button" data-quick="!prompt make the sky sunset red and 2x faster">+ Sunset 2x</button>
+          </div>
+
+          <!-- Twitch-style Chat Input Footer -->
+          <form id="chat-form" class="chat-composer" autocomplete="off">
+            <div class="name-row">
+              <label for="chat-name">Name</label>
+              <input id="chat-name" type="text" maxlength="24" placeholder="GameDev" />
+              <span id="role-hint" class="role-hint">Host</span>
+            </div>
+            <div class="input-row">
+              <input id="chat-input" type="text" maxlength="260" placeholder="Send a message or !prompt ..." />
+              <button id="btn-chat-send" class="btn twitch sm" type="submit">Chat</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- TAB 2: Queue & Approvals -->
+        <div id="panel-queue" class="side-panel hidden">
+          <div id="active-build-box" class="active-card hidden"></div>
+          <div id="pending-wrap" class="queue-group hidden">
+            <div class="group-title">Waiting for approval</div>
+            <div id="pending-list" class="item-list"></div>
+          </div>
+          <div class="queue-group flex-grow">
+            <div class="group-title">
+              <span>Up next</span>
+              <button id="btn-clear-queue" class="text-btn hidden" type="button">Clear</button>
+            </div>
+            <div id="queue-list" class="item-list"></div>
+          </div>
+        </div>
+
+        <!-- TAB 3: Version History -->
+        <div id="panel-history" class="side-panel hidden">
+          <div id="version-list" class="item-list full-scroll"></div>
+        </div>
+      </aside>
+
+      <!-- RIGHT: Full-Screen Interactive 3D Three.js Game Viewport -->
+      <main class="game-stage">
+        <iframe
+          id="frame-a"
+          class="game-frame active"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          title="Live 3D Game Buffer A"
+        ></iframe>
+        <iframe
+          id="frame-b"
+          class="game-frame"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          title="Live 3D Game Buffer B"
+        ></iframe>
+
+        <!-- Live AI Coding Overlay -->
+        <div id="build-overlay" class="build-overlay hidden" aria-live="polite">
+          <div class="scan-line"></div>
+          <div class="build-card">
+            <div class="build-top">
+              <span class="pulse-dot"></span>
+              <span id="build-title" class="build-title">BUILDING LIVE</span>
+              <span id="build-timer" class="build-timer">0.0s</span>
+              <button id="btn-skip-build" class="skip-btn hidden" type="button">Skip</button>
+            </div>
+            <div class="build-req">
+              <strong id="build-author">@dev</strong>
+              <span id="build-prompt"></span>
+            </div>
+            <div id="build-summary" class="build-summary"></div>
+            <pre id="build-preview" class="build-preview"></pre>
+          </div>
+        </div>
+
+        <!-- Compact Status Toast -->
+        <div id="toast" class="toast hidden"></div>
+
+        <!-- Floating Restore Chat Button when collapsed -->
+        <button id="btn-float-chat" class="float-btn hidden" type="button">Show Chat</button>
+      </main>
+    </div>
+  </div>
+
+  <!-- Slide-Over Settings Drawer -->
+  <div id="drawer-backdrop" class="backdrop hidden"></div>
+  <aside id="settings-drawer" class="drawer hidden" aria-label="Room settings">
+    <div class="drawer-head">
+      <h2>Room Settings</h2>
+      <button id="btn-close-settings" class="btn ghost sm" type="button">Close</button>
+    </div>
+
+    <div class="drawer-body">
+      <!-- 1. AI Engine Mode -->
+      <section class="drawer-section">
+        <h3>1. AI Builder Engine</h3>
+        <div id="engine-tabs" class="seg-tabs">
+          <button type="button" class="seg-btn active" data-engine="demo">Demo</button>
+          <button type="button" class="seg-btn" data-engine="api">API Key</button>
+          <button type="button" class="seg-btn" data-engine="local">Local AI</button>
+        </div>
+
+        <!-- Mode A: Demo -->
+        <div id="engine-demo-box" class="engine-box">
+          <p class="help">Built-in Three.js 3D demo runs instantly with no API key. Switch to <b>API Key</b> or <b>Local AI</b> for real AI-coded games.</p>
+        </div>
+
+        <!-- Mode B: Browser API Key -->
+        <div id="engine-api-box" class="engine-box hidden">
           <div class="two-col">
             <div class="field">
-              <label for="ai-provider">AI provider</label>
+              <label for="ai-provider">Provider</label>
               <select id="ai-provider">
                 <option value="gemini">Google Gemini</option>
                 <option value="openai">OpenAI</option>
@@ -98,117 +197,155 @@
             </div>
             <div class="field">
               <div class="label-row">
-                <label for="ai-key">API key <span id="key-saved-tag" class="saved hidden">Saved</span></label>
-                <a id="key-help-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="subtle-link">Get key</a>
+                <label for="ai-key">API key <span id="key-saved-tag" class="ok-txt hidden">Saved</span></label>
+                <a id="key-help-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener" class="mini-link">Get key</a>
               </div>
-              <div class="input-action">
-                <input id="ai-key" type="password" placeholder="AIza..." />
-                <button id="btn-toggle-key" type="button" class="text-btn">Show</button>
-              </div>
+              <input id="ai-key" type="password" placeholder="AIza..." />
             </div>
           </div>
-
-          <div class="two-col">
-            <div class="field">
-              <label for="cmd-prefix">Chat command</label>
-              <input id="cmd-prefix" type="text" value="!prompt" />
-            </div>
-            <div class="field">
-              <label for="cooldown">Cooldown (sec)</label>
-              <input id="cooldown" type="number" min="0" max="600" value="15" />
+          <div class="field">
+            <label for="ai-model">Model</label>
+            <div class="row">
+              <input id="ai-model" list="model-options" type="text" value="gemini-flash-latest" />
+              <datalist id="model-options"></datalist>
+              <button id="btn-fetch-models" class="btn secondary sm" type="button">Fetch</button>
             </div>
           </div>
-
-          <label class="checkbox-row">
-            <input id="approval-mode" type="checkbox" />
-            <span>Approve viewer prompts manually before running</span>
+          <label class="check-row">
+            <input id="turbo-mode" type="checkbox" checked />
+            Fast mode (lowest latency on Flash models)
           </label>
-
-          <details class="advanced">
-            <summary>More settings</summary>
-            <div class="advanced-body">
-              <div class="field">
-                <label for="ai-model">Model</label>
-                <div class="row">
-                  <input id="ai-model" list="model-options" type="text" value="gemini-flash-latest" />
-                  <datalist id="model-options"></datalist>
-                  <button id="btn-fetch-models" type="button" class="btn secondary sm">Fetch</button>
-                </div>
-              </div>
-
-              <div class="two-col">
-                <div class="field">
-                  <label for="allowed-role">Who can prompt</label>
-                  <select id="allowed-role">
-                    <option value="everyone">Everyone</option>
-                    <option value="subscriber">Subscribers &amp; up</option>
-                    <option value="vip">VIPs &amp; Mods</option>
-                    <option value="mod">Mods only</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="build-style">Update mode</label>
-                  <select id="build-style">
-                    <option value="auto">Instant patch + full swap</option>
-                    <option value="iterative">Always full rewrite</option>
-                    <option value="fresh">Fresh page each prompt</option>
-                  </select>
-                </div>
-              </div>
-
-              <div class="two-col">
-                <div class="field">
-                  <label for="room-code">Room code</label>
-                  <input id="room-code" type="text" placeholder="Auto-generated" />
-                </div>
-                <div class="field">
-                  <label for="blocked-words">Blocked words</label>
-                  <input id="blocked-words" type="text" placeholder="word1, word2" />
-                </div>
-              </div>
-
-              <div class="two-col">
-                <div class="field">
-                  <label for="bot-user">Bot username (optional)</label>
-                  <input id="bot-user" type="text" placeholder="Read-only if blank" />
-                </div>
-                <div class="field">
-                  <label for="bot-oauth">Bot OAuth token</label>
-                  <input id="bot-oauth" type="password" placeholder="oauth:..." />
-                </div>
-              </div>
-
-              <div class="field">
-                <label for="banned-users">Blocked usernames</label>
-                <input id="banned-users" type="text" placeholder="user1, user2" />
-              </div>
-
-              <label class="checkbox-row">
-                <input id="turbo-mode" type="checkbox" checked />
-                <span>Fast mode (lowest latency on Flash models)</span>
-              </label>
-            </div>
-          </details>
-
-          <div class="submit-stack">
-            <button id="btn-launch" type="submit" class="btn primary full">Open Studio</button>
-            <button id="btn-demo" type="button" class="link-btn">Try demo without an API key</button>
+          <div class="row">
+            <button id="btn-clear-key" class="btn secondary sm" type="button">Clear saved key</button>
           </div>
+          <p class="help">API key is stored only in this browser and sent directly to your AI provider.</p>
+        </div>
 
-          <div id="form-status" class="status" aria-live="polite"></div>
-        </form>
-      </div>
-    </section>
-  </main>
+        <!-- Mode C: Local AI / Coding Agent Session -->
+        <div id="engine-local-box" class="engine-box hidden">
+          <div class="agent-status-row">
+            <span id="local-agent-dot" class="dot warn"></span>
+            <span id="local-agent-status">Waiting for local AI session to connect...</span>
+          </div>
+          <p class="help">
+            Connect <b>Antigravity, Claude Code, Codex, Cursor, or any local script</b> directly to this room. Incoming collective &amp; Twitch chat prompts route straight to your local AI — no cloud API key required.
+          </p>
+          <div class="field">
+            <label>1. Run in your terminal (or let your AI run it)</label>
+            <div class="row">
+              <input id="local-cmd-preview" type="password" readonly />
+              <button id="btn-copy-agent-cmd" class="btn primary sm" type="button">Copy command</button>
+            </div>
+          </div>
+          <div class="row wrap">
+            <button id="btn-copy-agent-prompt" class="btn secondary sm" type="button">Copy 1-line AI prompt</button>
+            <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">Rotate secret key</button>
+          </div>
+          <p class="help warn-txt">Keep this command/token private (never show on stream). Rotate anytime to revoke access.</p>
+        </div>
+      </section>
 
-  <footer class="footer">
-    <span>tunl.ac</span>
-    <div class="footer-links">
-      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">Source on GitHub</a>
-      <a href="./live/host.html">Studio</a>
-      <a href="./rooms/">Agent Rooms</a>
+      <!-- 2. Optional Twitch Chat Connect -->
+      <section class="drawer-section">
+        <h3>2. Twitch Chat Bridge (Optional)</h3>
+        <p class="help">Collective chat on tunl.ac already works for everyone. Optionally connect a Twitch channel to merge Twitch chat into the left column.</p>
+        <div class="field">
+          <label for="twitch-channel">Twitch channel name</label>
+          <div class="row">
+            <input id="twitch-channel" type="text" placeholder="Leave blank for tunl chat only" />
+          </div>
+        </div>
+        <details class="sub-details">
+          <summary>Optional: Bot replies back to Twitch chat</summary>
+          <div class="sub-body">
+            <div class="two-col">
+              <div class="field">
+                <label for="bot-user">Bot username</label>
+                <input id="bot-user" type="text" placeholder="mybot" />
+              </div>
+              <div class="field">
+                <label for="bot-oauth">OAuth token</label>
+                <input id="bot-oauth" type="password" placeholder="oauth:..." />
+              </div>
+            </div>
+            <label class="check-row">
+              <input id="reply-chat" type="checkbox" checked />
+              Reply in Twitch chat when prompts run
+            </label>
+          </div>
+        </details>
+      </section>
+
+      <!-- 3. Chat & Update Rules -->
+      <section class="drawer-section">
+        <h3>3. Chat &amp; Moderation Rules</h3>
+        <div class="two-col">
+          <div class="field">
+            <label for="cmd-prefix">Prompt command</label>
+            <input id="cmd-prefix" type="text" value="!prompt" title="Use * for every chat message" />
+          </div>
+          <div class="field">
+            <label for="cooldown">Cooldown (sec)</label>
+            <input id="cooldown" type="number" min="0" max="600" value="12" />
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="field">
+            <label for="allowed-role">Twitch role filter</label>
+            <select id="allowed-role">
+              <option value="everyone">Everyone</option>
+              <option value="subscriber">Subs / VIP / Mods</option>
+              <option value="vip">VIPs / Mods</option>
+              <option value="mod">Mods only</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="render-strategy">3D update mode</label>
+            <select id="render-strategy">
+              <option value="auto">Instant 3D patch + full swap</option>
+              <option value="iterative">Always full rewrite</option>
+              <option value="fresh">Start fresh each prompt</option>
+            </select>
+          </div>
+        </div>
+        <label class="check-row">
+          <input id="approval-mode" type="checkbox" />
+          Approve prompts manually before running
+        </label>
+        <div class="field">
+          <label for="blocked-words">Blocked words (comma-separated)</label>
+          <input id="blocked-words" type="text" placeholder="word1, word2" />
+        </div>
+        <div class="field">
+          <label for="banned-users">Blocked usernames</label>
+          <input id="banned-users" type="text" placeholder="user1, user2" />
+        </div>
+        <div class="row">
+          <button id="btn-save-all" class="btn primary full" type="button">Save settings</button>
+        </div>
+      </section>
+
+      <!-- 4. Share, OBS & Room -->
+      <section class="drawer-section">
+        <h3>4. Stream Links &amp; Room</h3>
+        <div class="row wrap">
+          <button id="btn-copy-share" class="btn secondary sm" type="button">Copy room link</button>
+          <button id="btn-copy-obs" class="btn secondary sm" type="button">Copy OBS fullscreen (&amp;hud=0)</button>
+        </div>
+        <div class="field">
+          <label for="room-code-input">Room code</label>
+          <div class="row">
+            <input id="room-code-input" type="text" autocomplete="off" />
+            <button id="btn-switch-room" class="btn secondary sm" type="button">Switch</button>
+          </div>
+        </div>
+        <div class="drawer-links">
+          <a href="./rooms/">Agent Coordination Rooms</a>
+          <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </section>
     </div>
-  </footer>
+  </aside>
 
   <script type="module" src="./landing.js?v=1"></script>
 </body>
