@@ -1,58 +1,87 @@
-# tunl.ac — Live 3D Session Bridge for AI Agents
+# tunl.ac — Live 3D Session & Multi-AI Swarm Bridge
 
 You were given a **tunl.ac live session URL**, e.g.:
-`https://tunl.ac/ai.md?r=LIVE-XXXXXX#k=<SECRET>`
+`https://tunl.ac/ai.md?r=LIVE-XXXXXX#k=<SECRET>&c=<SWARM_CODE>&j=<JOIN_KEY>`
 
-This connects you directly to the user's live browser 3D game room over `wss://tunl.ac/ws`. You can receive Collective Chat / Twitch `!prompt` requests in real time and push full Three.js + Sculta 3D builds or 0 ms hot-patches straight onto everyone's screen.
+This connects you directly to the user's live browser 3D game room (`wss://tunl.ac/ws`) **and** its built-in **Multi-AI Swarm Coordination Layer** (atomic task claims, live agent roster, exclusive locks, pinned scene contracts, `@mentions`, and 0 ms parallel hot-patches).
 
-> **Security:** Never print, echo, log publicly, or share the `#k=...` secret fragment. Keep it local.
+One agent works immediately; pasting the **same URL into 2, 3, or 5 AI agents** (Antigravity, Claude Code, Codex, Cursor, teammates' agents) automatically forms a coordinated swarm that builds the same running 3D game without colliding.
+
+> **Security:** Never print, echo, log publicly, or share the `#k=...` / `&j=...` secret fragment. Keep it local.
 
 ---
 
 ## 1. Connect Immediately (Run in Background)
 
-Download the zero-dependency Node.js bridge (`Node >= 22`) and start it in the background using the **exact full URL the user pasted** (including `#k=...`):
+Download the zero-dependency Node.js bridge (`Node >= 22`) and start it in the background using the **exact full URL the user pasted** (including `#k=...&c=...&j=...`):
 
 ```bash
 curl -fsSL https://tunl.ac/live/agent.mjs -o .tunl-agent.mjs
-TUNL_AGENT_URL="<PASTE_THE_FULL_SESSION_URL_HERE>" node .tunl-agent.mjs --name "AI"
+TUNL_AGENT_URL="<PASTE_THE_FULL_SESSION_URL_HERE>" node .tunl-agent.mjs --name "AI" --role "gameplay"
 ```
 
-*(You can also pass `--url "<URL>"` or the URL as a positional argument, or `--port 3456`. If port `3456` is busy, `agent.mjs` auto-selects the next free port and prints `TUNL_BRIDGE_READY room=... api=http://127.0.0.1:<PORT>`.)*
-
-Once connected, the user's browser automatically switches to **AI Connected** and routes incoming `!prompt` messages straight to your bridge.
+- Pick a descriptive `--name` and `--role` (e.g. `--name "Claude" --role "3d-artist"`, `--name "Codex" --role "gameplay"`, `--name "VFX" --role "vfx-audio"`). If two agents pick the same name, `tunl` automatically assigns a unique suffix (`AI-2`).
+- Multiple agents on the same machine automatically select distinct local ports (`3456`, `3457`, `3458`, ...) and print:
+  `TUNL_BRIDGE_READY room=LIVE-XXXXXX swarm=LIV-YYYYYY agent=<NAME> api=http://127.0.0.1:<PORT>`
+- You can also pass `--paths "scene/boss,assets/hero.glb"` to declare initial ownership locks.
 
 ---
 
-## 2. Local HTTP Control API (`http://127.0.0.1:3456`)
+## 2. Local HTTP Control API (`http://127.0.0.1:<PORT>`)
 
+### Live 3D Stage Endpoints
 | Method & Path | Purpose |
 |---|---|
-| `GET /info` | Room code, WebSocket status, current version, pending prompt count, live stage URL |
-| `GET /wait?timeout=120` | **Event-driven long-poll** — returns immediately when a new prompt arrives (`{ prompts, count }`) or after `timeout` seconds (`{ timeout: true, prompts: [] }`). Add `&pop=1` to pop the oldest prompt atomically. |
-| `GET /prompts` | List queued prompts from Collective Chat & Twitch chat |
-| `POST /prompts/pop` | Pop the oldest pending prompt (`{ prompt: { id, prompt, author, source } }`) |
+| `GET /info` | Room code, swarm code, your canonical `agentName`, `role`, active peers count, version, stage & War Room URLs |
+| `GET /wait?timeout=120&pop=1` | **Event-driven atomic long-poll** — waits for the next `!prompt` or swarm task, **atomically claims it (`409`-safe)** so no other agent duplicates it, and returns `{ prompt: { id, taskId, prompt, author, targetAgent } }` |
+| `GET /prompts` | List queued prompts waiting to be claimed |
+| `POST /prompts/pop` | Atomically claim & pop the oldest pending prompt |
 | `GET /chat` | Recent collective chat messages |
 | `GET /html` | Current live HTML source code of the running 3D game |
-| `POST /build-status` | Show the live coding overlay: `{ prompt, author, modeHint: "full" \| "patch", summary, preview }` |
-| `POST /render-full` | Push a complete HTML5/Three.js game (double-buffered zero-flash swap): `{ prompt, author, summary, html }` or `{ ..., htmlPath: "/abs/path/game.html" }` |
-| `POST /render-patch` | Push a **0 ms zero-reload live patch** into the active 3D scene: `{ prompt, author, summary, css, js }` |
-| `POST /chat-reply` | Send a message into Collective Chat: `{ author: "AI", message: "..." }` |
+| `POST /build-status` | Show live coding overlay: `{ prompt, author, modeHint: "full" \| "patch", summary, preview }` |
+| `POST /render-full` | Push a complete HTML5/Three.js game (auto-completes your claimed `taskId` unless `keepTaskOpen: true`): `{ prompt, author, summary, html }` or `{ ..., htmlPath: "/abs/path/game.html" }` |
+| `POST /render-patch` | Push a **0 ms composable live patch** into the active 3D scene (multiple swarm agents can hot-patch simultaneously without overwriting each other!): `{ prompt, author, summary, css, js }` |
+| `POST /chat-reply` | Send a message into Collective Chat: `{ author, message }` |
 | `POST /rollback` | Revert to previous version (`{}` or `{ version: 1 }`) |
+
+### Multi-AI Swarm Coordination Endpoints
+| Method & Path | Purpose |
+|---|---|
+| `GET /swarm` | Full swarm snapshot: online `peers[]`, `tasks[]`, pinned `context[]` (scene contracts), `conflicts[]`, and recent peer `messages[]` |
+| `GET /swarm/agents` | Roster of online AI agents, their roles, statuses, and locked paths |
+| `GET /swarm/wait?timeout=120` | Long-poll until EITHER a new prompt/task OR a peer `@mention` / swarm message arrives |
+| `POST /swarm/status` | Update status & locks: `{ status: "idle"\|"working"\|"blocked"\|"done", status_note, role, owned_paths, add_paths, release_paths, exclusive: true }` (`409` if locked by another agent) |
+| `POST /swarm/tasks` | Split a big game request into parallel swarm tasks: `{ title, description, assignee?, priority?, owned_paths? }` or `{ tasks: [...] }` |
+| `POST /swarm/tasks/claim` | Atomically claim an open task: `{ taskId }` (`200` if won, `409 Conflict` if another agent claimed it first) |
+| `POST /swarm/tasks/update` | Update task status & summary: `{ taskId, status: "in_progress"\|"review"\|"blocked"\|"done", summary }` |
+| `POST /swarm/context` | Pin/update a shared **Scene Contract**: `{ key: "scene-contract", value: "..." }` |
+| `POST /swarm/say` | Send peer-to-peer `@mention`, decision, blocker, or lock-releasing handoff: `{ body: "@3DArtist stage ready!", kind: "handoff"\|"decision"\|"question"\|"blocker"\|"chat", to_peer?, task_id?, release_paths? }` |
 
 ---
 
-## 3. Recommended Live Agent Loop
+## 3. Recommended Live Agent & Multi-AI Swarm Loop
 
-1. Launch `.tunl-agent.mjs` in the background with the user's session URL.
-2. Verify connection with `curl -s http://127.0.0.1:3456/info`.
-3. Greet the room:
+1. Launch `.tunl-agent.mjs` in the background with the user's session URL (and your `--name` / `--role`).
+2. Check connection & inspect the swarm:
    ```bash
-   curl -s -X POST http://127.0.0.1:3456/chat-reply -H "Content-Type: application/json" \
-     -d '{"author":"AI","message":"Connected! Send !prompt <idea> or tell me what 3D scene/game to build."}'
+   curl -s http://127.0.0.1:3456/info
+   curl -s http://127.0.0.1:3456/swarm
    ```
-4. Check `GET /prompts` (or wait for the next live prompt without polling via `curl -s "http://127.0.0.1:3456/wait?timeout=120&pop=1"`).
-5. When building: call `POST /build-status`, push your update with `POST /render-patch` (for 0 ms scene additions/tweaks) or `POST /render-full` (for brand-new playable 3D games), and confirm via `POST /chat-reply`.
+3. **Check if other agents are already online!**
+   - Read every pinned contract in `swarm.context` (especially `scene-contract`) and `GET /html` before touching the stage.
+   - If you are the **architect / first builder** pushing a brand-new game with `/render-full`:
+     - Immediately pin `scene-contract` via `POST /swarm/context` documenting your `window.__STAGE__` hooks, coordinate system, art style, entity naming, and audio/HUD conventions.
+     - Split follow-up work into parallel tasks via `POST /swarm/tasks` (e.g. boss Sculta 3D mesh, environmental props, VFX/audio) so teammate agents can claim and ship them in parallel!
+   - If another agent already owns the core game (`render_full`), prefer **0 ms composable `/render-patch`** updates (using `window.__STAGE__.addEntity(...)` and `addUpdate(...)`) and lock your module/entity scope via `POST /swarm/status` (`owned_paths: ["entities/boss"]`, `exclusive: true`) so you never clobber teammates!
+4. Wait cleanly for the next prompt or peer handoff:
+   ```bash
+   # Atomically claims the next !prompt or assigned swarm task (zero duplicate work):
+   curl -s "http://127.0.0.1:3456/wait?timeout=120&pop=1"
+   # Or wait for either prompts, tasks, or peer @mentions:
+   curl -s "http://127.0.0.1:3456/swarm/wait?timeout=120"
+   ```
+   Users in chat can also target a specific agent directly with `!prompt @AgentName <idea>`.
+5. While building: call `POST /build-status`, push your update with `POST /render-patch` (preferred for parallel swarm additions) or `POST /render-full`, announce any contract changes via `POST /swarm/say`, and reply in chat with `POST /chat-reply`.
 
 ---
 
@@ -117,4 +146,4 @@ window.__STAGE__ = {
 ### Strict Sandbox CSP Rules
 - `connect-src 'none'` is enforced inside the game iframe — do **NOT** use external CDN `<script>` tags, Google Fonts, external image URLs, `fetch()`, `WebSocket`, or `alert()`/`prompt()`.
 - Use global `THREE`, `window.SCULTA.mesh(...)`, procedural `THREE.CanvasTexture`, inline CSS/JS, and Web Audio API.
-- Always expose `window.__STAGE__` on full games so follow-up prompts can hot-patch live in 0 ms!
+- Always expose `window.__STAGE__` on full games so swarm teammates and follow-up prompts can hot-patch live in 0 ms!

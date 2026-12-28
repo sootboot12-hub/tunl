@@ -141,9 +141,27 @@
           <textarea id="code-editor" class="code-editor" spellcheck="false" placeholder="Live 3D game source code..."></textarea>
         </div>
 
-        <!-- TAB 3: Floating Glass Queue -->
+        <!-- TAB 3: Floating Glass Queue & Swarm Tasks -->
         <div id="panel-queue" class="dock-panel glass-card hidden">
           <div id="active-build-box" class="active-card hidden"></div>
+          <div id="swarm-agents-wrap" class="queue-group hidden">
+            <div class="group-title">
+              <span>Swarm</span>
+              <span id="swarm-room-tag" class="mono" style="font-size:10px;color:var(--muted);"></span>
+            </div>
+            <div id="swarm-agents-row" class="swarm-agents-row"></div>
+          </div>
+          <div id="swarm-tasks-wrap" class="queue-group hidden">
+            <div class="group-title">
+              <span>Swarm Tasks</span>
+              <a id="swarm-warroom-link" class="text-btn hidden" href="./rooms/" target="_blank" rel="noopener">War Room ↗</a>
+            </div>
+            <div id="swarm-tasks-list" class="item-list"></div>
+          </div>
+          <details id="swarm-contracts-wrap" class="swarm-contracts hidden">
+            <summary>Pinned Contracts (<span id="swarm-contracts-count">0</span>)</summary>
+            <div id="swarm-contracts-list" class="swarm-contracts-list"></div>
+          </details>
           <div id="pending-wrap" class="queue-group hidden">
             <div class="group-title">Waiting for approval</div>
             <div id="pending-list" class="item-list"></div>
@@ -421,7 +439,7 @@
           <strong>Session URL</strong>
         </div>
         <p class="help">
-          Paste this URL into <b>Antigravity, Claude Code, Codex, Cursor</b>, or any AI agent to connect live to this session.
+          Paste this URL into <b>1 or multiple AI agents</b> (Antigravity, Claude Code, Codex, Cursor) to form a coordinated swarm with atomic task claims, locks &amp; shared contracts.
         </p>
         <div class="ai-url-row">
           <input id="ai-session-url" class="ai-url-input mono" type="text" readonly />
@@ -449,6 +467,17 @@
           <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
           <span>API Key</span>
         </button>
+        <a id="btn-ai-war-room" class="btn ghost sm hidden" href="./rooms/" target="_blank" rel="noopener">
+          <span>War Room ↗</span>
+        </a>
+      </div>
+
+      <div id="ai-swarm-wrap" class="ai-recent-wrap hidden">
+        <div class="group-title">
+          <span>Connected Swarm</span>
+          <span id="ai-swarm-code" class="mono"></span>
+        </div>
+        <div id="ai-swarm-list" class="ai-recent-list"></div>
       </div>
 
       <div id="ai-recent-wrap" class="ai-recent-wrap hidden">

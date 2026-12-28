@@ -29,6 +29,14 @@ import {
   fetchProviderModels,
   streamProviderText,
 } from './live/providers.js';
+import {
+  createCoordRoom,
+  fetchCoordState,
+  createCoordTask,
+  kickCoordPeer,
+  parsePromptTarget,
+  CoordWakeupClient,
+} from './live/coord.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -148,10 +156,16 @@ function loadRecentSessions() {
   }
 }
 
-function recordRecentSession({ roomCode, privateJwk, publicKeyB64 }) {
+function recordRecentSession({ roomCode, privateJwk, publicKeyB64, coordCode = '', coordHostSecret = '', coordJoinKey = '' }) {
   if (!roomCode || !privateJwk || !publicKeyB64) return;
   const list = loadRecentSessions().filter((s) => s.roomCode !== roomCode);
-  list.unshift({ roomCode, privateJwk, publicKeyB64, updatedAt: Date.now() });
+  list.unshift({
+    roomCode,
+    privateJwk,
+    publicKeyB64,
+    ...(coordCode ? { coordCode, coordHostSecret, coordJoinKey } : {}),
+    updatedAt: Date.now(),
+  });
   try { localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(list.slice(0, 5))); } catch {}
 }
 
@@ -661,6 +675,9 @@ async function bootHostMode() {
       : (cleanRoomCode(activeTabSession?.roomCode) || randomRoomCode()),
     identity: null,
     isCoDevSession: Boolean(invitedCoDev || activeTabSession?.isCoDev),
+    coordCode: (!invitedCoDev && activeTabSession?.coordCode) ? cleanRoomCode(activeTabSession.coordCode) : '',
+    coordHostSecret: (!invitedCoDev && activeTabSession?.coordHostSecret) ? String(activeTabSession.coordHostSecret) : '',
+    coordJoinKey: (!invitedCoDev && activeTabSession?.coordJoinKey) ? String(activeTabSession.coordJoinKey) : '',
     aiEngine: initEngine, // 'demo' | 'api' | 'local'
     aiProvider: initProvider,
     aiApiKey: String(saved.aiApiKey ?? saved.geminiApiKey ?? ''),
@@ -686,12 +703,21 @@ async function bootHostMode() {
       privateJwk: state.identity.privateJwk,
       publicKeyB64: state.identity.publicKeyB64,
       isCoDev: state.isCoDevSession,
+      coordCode: state.coordCode,
+      coordHostSecret: state.coordHostSecret,
+      coordJoinKey: state.coordJoinKey,
     });
+    if (state.coordCode && state.coordHostSecret) {
+      try { localStorage.setItem(`tunl_host_${state.coordCode}`, state.coordHostSecret); } catch {}
+    }
     if (!state.isCoDevSession) {
       recordRecentSession({
         roomCode: state.roomCode,
         privateJwk: state.identity.privateJwk,
         publicKeyB64: state.identity.publicKeyB64,
+        coordCode: state.coordCode,
+        coordHostSecret: state.coordHostSecret,
+        coordJoinKey: state.coordJoinKey,
       });
     }
   }
@@ -752,6 +778,9 @@ async function bootHostMode() {
   persist();
 
   let transport = null;
+  let coordWakeup = null;
+  let coordProvisionPromise = null;
+  let coordRefreshTimer = null;
   let twitchWs = null;
   let twitchHb = null;
   let twitchReconnect = null;
@@ -761,6 +790,8 @@ async function bootHostMode() {
   let localAgentName = 'AI';
   let aiUrlRevealed = false;
   let localUrlRevealed = false;
+  const liveAgents = new Map(); // agentId -> { agentId, agentName, role, peerId, lastSeen }
+  let coordState = { peers: [], tasks: [], context: [], conflicts: [], messages: [], latest_seq: 0 };
 
   let paused = false;
   let activeBuild = null;
@@ -773,15 +804,145 @@ async function bootHostMode() {
   const cooldowns = new Map();
   const versions = [];
   let currentVersion = 0;
+  let currentFullVersion = 0;
+
+  function getSwarmAgents() {
+    const byName = new Map();
+    for (const p of coordState.peers || []) {
+      const key = String(p.name || '').toLowerCase();
+      if (!key) continue;
+      byName.set(key, {
+        id: p.id,
+        name: p.name,
+        role: p.role || '',
+        status: p.status || 'idle',
+        statusNote: p.status_note || '',
+        ownedPaths: Array.isArray(p.owned_paths) ? p.owned_paths : [],
+        online: Boolean(p.online),
+        fromCoord: true,
+      });
+    }
+    const now = Date.now();
+    for (const [aid, la] of liveAgents.entries()) {
+      if (now - la.lastSeen > 5 * 60 * 1000) {
+        liveAgents.delete(aid);
+        continue;
+      }
+      const key = String(la.agentName || '').toLowerCase();
+      if (!byName.has(key)) {
+        byName.set(key, {
+          id: la.peerId || la.agentId,
+          name: la.agentName,
+          role: la.role || '',
+          status: 'idle',
+          statusNote: '',
+          ownedPaths: [],
+          online: true,
+          fromCoord: false,
+        });
+      } else {
+        const entry = byName.get(key);
+        entry.online = true;
+        if (la.role && !entry.role) entry.role = la.role;
+      }
+    }
+    return [...byName.values()].sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+  }
+
+  function getOnlineSwarmAgents() {
+    return getSwarmAgents().filter((a) => a.online);
+  }
+
+  function syncLegacyAgentFlags() {
+    const online = getOnlineSwarmAgents();
+    localAgentConnected = online.length > 0;
+    if (online.length > 0) {
+      localAgentName = online[0].name;
+    }
+  }
+
+  function connectCoordWakeup() {
+    if (coordWakeup) {
+      coordWakeup.disconnect();
+      coordWakeup = null;
+    }
+    if (!state.coordCode || !state.coordHostSecret) return;
+    coordWakeup = new CoordWakeupClient({
+      coordCode: state.coordCode,
+      onEvent() {
+        clearTimeout(coordRefreshTimer);
+        coordRefreshTimer = setTimeout(() => refreshCoordState(), 140);
+      },
+    });
+    coordWakeup.connect();
+  }
+
+  async function refreshCoordState() {
+    if (!state.coordCode || !state.coordHostSecret) return;
+    try {
+      const snap = await fetchCoordState({
+        coordCode: state.coordCode,
+        hostSecret: state.coordHostSecret,
+        limit: 50,
+      });
+      if (!snap) return;
+      coordState = snap;
+      syncLegacyAgentFlags();
+      if (localAgentConnected && state.aiEngine !== 'local') {
+        state.aiEngine = 'local';
+        selectEngineTab('local');
+        persist();
+      }
+      renderHeaderState();
+      renderQueueAndHistory();
+    } catch {}
+  }
+
+  async function ensureCoordRoom() {
+    if (state.coordCode && state.coordHostSecret && state.coordJoinKey) {
+      if (!coordWakeup) connectCoordWakeup();
+      return true;
+    }
+    if (coordProvisionPromise) return coordProvisionPromise;
+    coordProvisionPromise = (async () => {
+      try {
+        const created = await createCoordRoom({
+          name: state.roomCode,
+          goal: `Collaboratively build & hot-patch the live 3D game on tunl.ac (${state.roomCode})`,
+        });
+        if (created.coordCode && created.hostSecret && created.joinKey) {
+          state.coordCode = created.coordCode;
+          state.coordHostSecret = created.hostSecret;
+          state.coordJoinKey = created.joinKey;
+          persistSession();
+          connectCoordWakeup();
+          renderHeaderState();
+          renderQueueAndHistory();
+          refreshCoordState();
+          return true;
+        }
+      } catch {}
+      return false;
+    })().finally(() => {
+      coordProvisionPromise = null;
+    });
+    return coordProvisionPromise;
+  }
 
   function getAgentSessionUrl() {
     const base = new URL('./ai.md', location.href).href;
-    return `${base}?r=${encodeURIComponent(state.roomCode)}#k=${encodeURIComponent(encodeSessionScalar(state.identity))}`;
+    const frag = [`k=${encodeURIComponent(encodeSessionScalar(state.identity))}`];
+    if (state.coordCode && state.coordJoinKey) {
+      frag.push(`c=${encodeURIComponent(state.coordCode)}`);
+      frag.push(`j=${encodeURIComponent(state.coordJoinKey)}`);
+    }
+    return `${base}?r=${encodeURIComponent(state.roomCode)}#${frag.join('&')}`;
   }
 
   function getMaskedAgentSessionUrl() {
     const base = new URL('./ai.md', location.href).href;
-    return `${base}?r=${encodeURIComponent(state.roomCode)}#k=••••••••••••••••`;
+    const extra = state.coordCode ? `&c=${encodeURIComponent(state.coordCode)}&j=••••••` : '';
+    return `${base}?r=${encodeURIComponent(state.roomCode)}#k=••••••••••••••••${extra}`;
   }
 
   function getShareUrl(mode = 'collective') {
@@ -899,8 +1060,77 @@ async function bootHostMode() {
     }
   }
 
+  function renderSwarmModalRoster() {
+    const wrap = $('ai-swarm-wrap');
+    const listEl = $('ai-swarm-list');
+    const codeEl = $('ai-swarm-code');
+    const warBtn = $('btn-ai-war-room');
+    const warHref = state.coordCode ? `./rooms/?room=${encodeURIComponent(state.coordCode)}` : './rooms/';
+    if (warBtn) {
+      warBtn.href = warHref;
+      warBtn.classList.toggle('hidden', !state.coordCode);
+    }
+    if (codeEl) codeEl.textContent = state.coordCode || '';
+    if (!wrap || !listEl) return;
+
+    const agents = getSwarmAgents();
+    if (agents.length === 0) {
+      wrap.classList.add('hidden');
+      return;
+    }
+    wrap.classList.remove('hidden');
+    listEl.innerHTML = '';
+    for (const a of agents) {
+      const row = document.createElement('div');
+      row.className = 'swarm-roster-item';
+
+      const meta = document.createElement('div');
+      meta.className = 'swarm-roster-meta';
+      const dot = document.createElement('span');
+      dot.className = `dot ${a.online ? 'connected' : 'disconnected'}`;
+
+      const textWrap = document.createElement('div');
+      textWrap.className = 'swarm-roster-text';
+      const nameRow = document.createElement('div');
+      nameRow.className = 'swarm-roster-name';
+      const strong = document.createElement('strong');
+      strong.textContent = a.name;
+      nameRow.appendChild(strong);
+      if (a.role) {
+        const rolePill = document.createElement('span');
+        rolePill.className = 'meta-pill';
+        rolePill.textContent = a.role;
+        nameRow.appendChild(rolePill);
+      }
+
+      const subParts = [];
+      if (a.status && a.status !== 'idle') subParts.push(a.status);
+      if (a.statusNote) subParts.push(a.statusNote);
+      if (a.ownedPaths.length) subParts.push(`locks: ${a.ownedPaths.join(', ')}`);
+      const sub = document.createElement('div');
+      sub.className = 'swarm-roster-sub';
+      sub.textContent = subParts.join(' · ') || (a.online ? 'Online · ready' : 'Offline');
+
+      textWrap.append(nameRow, sub);
+      meta.append(dot, textWrap);
+      row.appendChild(meta);
+
+      if (a.fromCoord && state.coordCode && state.coordHostSecret) {
+        const kickBtn = document.createElement('button');
+        kickBtn.className = 'btn ghost xs';
+        kickBtn.type = 'button';
+        kickBtn.textContent = '×';
+        kickBtn.title = `Remove ${a.name} from swarm`;
+        kickBtn.dataset.kickPeer = a.id || a.name;
+        row.appendChild(kickBtn);
+      }
+      listEl.appendChild(row);
+    }
+  }
+
   function renderHeaderState() {
-    if ($('topbar')) $('topbar').title = state.roomCode;
+    syncLegacyAgentFlags();
+    if ($('topbar')) $('topbar').title = state.coordCode ? `${state.roomCode} · Swarm ${state.coordCode}` : state.roomCode;
     updateChatPlaceholder();
     const pauseBtn = $('btn-pause');
     if (pauseBtn) {
@@ -911,25 +1141,32 @@ async function bootHostMode() {
     }
     $('btn-clear-queue').classList.toggle('hidden', queue.length === 0);
 
-    // Top bar Connect AI button
+    // Top bar Connect AI button (shows 1 agent name, "N AI Live" for swarms, or active API provider)
+    const onlineAgents = getOnlineSwarmAgents();
     const connectBtn = $('btn-connect-ai');
     const apiActive = state.aiEngine === 'api' && Boolean(state.aiApiKey);
-    const aiReady = localAgentConnected || apiActive;
+    const aiReady = onlineAgents.length > 0 || apiActive;
     if (connectBtn) {
       connectBtn.classList.toggle('connected', aiReady);
       $('top-ai-dot').className = `dot ${aiReady ? 'connected' : 'warn'}`;
-      $('top-ai-label').textContent = localAgentConnected
-        ? (localAgentName === 'AI' ? 'AI Live' : localAgentName)
-        : apiActive
-          ? (getProviderMeta(state.aiProvider).shortName || getProviderMeta(state.aiProvider).name)
-          : 'Connect AI';
+      $('top-ai-label').textContent = onlineAgents.length >= 2
+        ? `${onlineAgents.length} AI Live`
+        : onlineAgents.length === 1
+          ? (onlineAgents[0].name === 'AI' ? 'AI Live' : onlineAgents[0].name)
+          : apiActive
+            ? (getProviderMeta(state.aiProvider).shortName || getProviderMeta(state.aiProvider).name)
+            : 'Connect AI';
     }
 
     // Connect AI Modal + Settings Local AI fields
-    const statusText = localAgentConnected
-      ? `${localAgentName} connected to ${state.roomCode}`
-      : 'Waiting for AI agent to connect...';
-    const dotClass = `dot ${localAgentConnected ? 'connected' : 'warn'}`;
+    const statusText = onlineAgents.length >= 2
+      ? `${onlineAgents.length} AI agents connected (${onlineAgents.map((a) => a.name).join(', ')})`
+      : onlineAgents.length === 1
+        ? `${onlineAgents[0].name} connected to ${state.roomCode}`
+        : state.coordCode
+          ? `Swarm ${state.coordCode} ready — waiting for AI agents...`
+          : 'Waiting for AI agent to connect...';
+    const dotClass = `dot ${onlineAgents.length > 0 ? 'connected' : 'warn'}`;
 
     $('local-agent-dot').className = dotClass;
     $('local-agent-status').textContent = statusText;
@@ -938,7 +1175,7 @@ async function bootHostMode() {
 
     if ($('ai-modal-dot')) $('ai-modal-dot').className = dotClass;
     if ($('ai-modal-status')) $('ai-modal-status').textContent = statusText;
-    if ($('ai-modal-room')) $('ai-modal-room').textContent = state.roomCode;
+    if ($('ai-modal-room')) $('ai-modal-room').textContent = state.coordCode || state.roomCode;
     if ($('ai-session-url')) {
       $('ai-session-url').value = aiUrlRevealed ? getAgentSessionUrl() : getMaskedAgentSessionUrl();
     }
@@ -948,6 +1185,7 @@ async function bootHostMode() {
       revealBtn.title = aiUrlRevealed ? 'Hide secret key' : 'Show secret key';
       revealBtn.classList.toggle('active', aiUrlRevealed);
     }
+    renderSwarmModalRoster();
   }
 
   function renderQueueAndHistory() {
@@ -959,7 +1197,89 @@ async function bootHostMode() {
       ab.classList.add('hidden');
     }
 
-    const totalWaiting = queue.length + pendingApproval.length;
+    // Swarm Agents chip bar (click any agent to target via !prompt @AgentName)
+    const onlineAgents = getOnlineSwarmAgents();
+    const saWrap = $('swarm-agents-wrap');
+    const saRow = $('swarm-agents-row');
+    if (saWrap && saRow) {
+      saWrap.classList.toggle('hidden', onlineAgents.length === 0);
+      if ($('swarm-room-tag')) $('swarm-room-tag').textContent = state.coordCode || '';
+      saRow.innerHTML = '';
+      for (const a of onlineAgents) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'agent-chip';
+        chip.title = `Route next prompt to @${a.name}`;
+        chip.dataset.mentionAgent = a.name;
+        const dot = document.createElement('span');
+        dot.className = 'dot connected';
+        const label = document.createElement('span');
+        label.textContent = `@${a.name}`;
+        chip.append(dot, label);
+        if (a.role) {
+          const r = document.createElement('span');
+          r.className = 'role-tag';
+          r.textContent = a.role;
+          chip.appendChild(r);
+        }
+        saRow.appendChild(chip);
+      }
+    }
+
+    // Swarm Tasks & Pinned Scene Contracts (from a2a-relay)
+    const swarmTasks = Array.isArray(coordState.tasks) ? coordState.tasks : [];
+    const activeSwarmTasks = swarmTasks.filter((t) => t.status !== 'done');
+    const stWrap = $('swarm-tasks-wrap');
+    const stList = $('swarm-tasks-list');
+    const warLink = $('swarm-warroom-link');
+    if (warLink) {
+      warLink.href = state.coordCode ? `./rooms/?room=${encodeURIComponent(state.coordCode)}` : './rooms/';
+      warLink.classList.toggle('hidden', !state.coordCode);
+    }
+    if (stWrap && stList) {
+      stWrap.classList.toggle('hidden', swarmTasks.length === 0);
+      stList.innerHTML = '';
+      for (const t of swarmTasks.slice(-12).reverse()) {
+        const row = document.createElement('div');
+        row.className = 'item-row';
+        const meta = document.createElement('div');
+        meta.className = 'item-meta';
+        const title = document.createElement('div');
+        title.className = 'item-title';
+        const tdot = document.createElement('span');
+        tdot.className = `task-dot ${t.status || 'open'}`;
+        title.append(tdot, document.createTextNode(t.title || 'Untitled task'));
+        const sub = document.createElement('div');
+        sub.className = 'item-sub';
+        const bits = [t.assignee ? `@${t.assignee}` : 'unassigned', t.status || 'open'];
+        if (t.result_summary) bits.push(t.result_summary);
+        sub.textContent = bits.join(' · ');
+        meta.append(title, sub);
+        row.appendChild(meta);
+        stList.appendChild(row);
+      }
+    }
+
+    const contracts = Array.isArray(coordState.context) ? coordState.context : [];
+    const scWrap = $('swarm-contracts-wrap');
+    const scList = $('swarm-contracts-list');
+    if (scWrap && scList) {
+      scWrap.classList.toggle('hidden', contracts.length === 0);
+      if ($('swarm-contracts-count')) $('swarm-contracts-count').textContent = String(contracts.length);
+      scList.innerHTML = '';
+      for (const c of contracts) {
+        const item = document.createElement('div');
+        item.className = 'swarm-contract-item';
+        const k = document.createElement('b');
+        k.textContent = c.key;
+        const pre = document.createElement('pre');
+        pre.textContent = c.value || '';
+        item.append(k, pre);
+        scList.appendChild(item);
+      }
+    }
+
+    const totalWaiting = queue.length + pendingApproval.length + activeSwarmTasks.length;
     $('queue-count-badge').textContent = String(totalWaiting);
     $('queue-count-badge').classList.toggle('hidden', totalWaiting === 0);
     $('btn-clear-queue').classList.toggle('hidden', queue.length === 0);
@@ -1033,6 +1353,7 @@ async function bootHostMode() {
     if (idx === -1) versions.unshift(v0);
     else versions[idx] = v0;
     currentVersion = 0;
+    currentFullVersion = 0;
     renderFullSeamless(html, 0);
     renderQueueAndHistory();
     if (broadcastNow) {
@@ -1044,6 +1365,7 @@ async function bootHostMode() {
     const target = versions.find((v) => v.version === Number(verNum));
     if (!target) return null;
     currentVersion = target.version;
+    if (target.kind === 'full') currentFullVersion = target.version;
     renderFullSeamless(target.html, target.version);
     renderQueueAndHistory();
     sendSigned('render_full', { meta: stripHtml(target), html: target.html });
@@ -1087,26 +1409,38 @@ async function bootHostMode() {
       const { type, payload } = env;
 
       if (type === 'agent_hello') {
-        const wasConnected = localAgentConnected;
-        localAgentConnected = true;
-        localAgentName = payload?.agentName || 'AI';
+        const aid = payload?.agentId || payload?.agentName || 'ai';
+        const name = payload?.agentName || 'AI';
+        const role = payload?.role || '';
+        const wasKnown = liveAgents.has(aid);
+        liveAgents.set(aid, {
+          agentId: aid,
+          agentName: name,
+          role,
+          peerId: payload?.peerId || '',
+          lastSeen: Date.now(),
+        });
+        syncLegacyAgentFlags();
         if (state.aiEngine !== 'local') {
           state.aiEngine = 'local';
           selectEngineTab('local');
           persist();
         }
         renderHeaderState();
+        renderQueueAndHistory();
+        if (state.coordCode && state.coordHostSecret) refreshCoordState();
         while (pendingAgentPrompts.length > 0) {
           const queuedItem = pendingAgentPrompts.shift();
           await sendSigned('agent_prompt', queuedItem);
         }
-        if (!wasConnected) {
-          showToast(`${localAgentName} connected to ${state.roomCode}!`);
+        if (!wasKnown) {
+          const roleSuffix = role ? ` (${role})` : '';
+          showToast(`${name}${roleSuffix} joined the swarm!`);
           pushChat({
-            id: `agent-hi-${Date.now()}`,
-            displayName: localAgentName,
+            id: `agent-hi-${aid}-${Date.now()}`,
+            displayName: name,
             color: '#38bdf8',
-            message: 'Connected to this session — ready for !prompt requests!',
+            message: `Joined live session${roleSuffix} — ready for ${state.commandPrefix}!`,
             source: 'agent',
             kind: 'system',
           });
@@ -1115,11 +1449,15 @@ async function bootHostMode() {
       }
 
       if (type === 'agent_bye') {
-        if (localAgentConnected) {
-          localAgentConnected = false;
-          renderHeaderState();
-          showToast(`${localAgentName} disconnected`);
-        }
+        const aid = payload?.agentId || payload?.agentName;
+        const name = payload?.agentName || localAgentName;
+        if (aid) liveAgents.delete(aid);
+        else liveAgents.clear();
+        syncLegacyAgentFlags();
+        renderHeaderState();
+        renderQueueAndHistory();
+        if (state.coordCode && state.coordHostSecret) refreshCoordState();
+        showToast(`${name} disconnected`);
         return;
       }
 
@@ -1135,48 +1473,84 @@ async function bootHostMode() {
         const savedVer = { ...meta, html: payload.html, isStarter: false };
         versions.push(savedVer);
         currentVersion = savedVer.version;
+        if (savedVer.kind === 'full') currentFullVersion = savedVer.version;
         renderFullSeamless(savedVer.html, savedVer.version);
         renderQueueAndHistory();
         return;
       }
 
       if (type === 'render_full' && payload?.html && payload?.meta) {
-        if (!localAgentConnected) {
-          localAgentConnected = true;
+        const aid = payload.meta.agentId || payload.meta.author || 'ai';
+        const aName = payload.meta.author || localAgentName;
+        if (!liveAgents.has(aid)) {
+          liveAgents.set(aid, { agentId: aid, agentName: aName, role: '', peerId: '', lastSeen: Date.now() });
+        }
+        syncLegacyAgentFlags();
+        if (state.aiEngine !== 'local') {
           state.aiEngine = 'local';
           persist();
-          renderHeaderState();
         }
+        renderHeaderState();
         activeBuild = null;
         renderBuildOverlay(null);
-        const savedVer = { ...payload.meta, html: payload.html, isStarter: false };
+        const nextVer = Number(payload.meta.version) > currentVersion ? Number(payload.meta.version) : currentVersion + 1;
+        const savedVer = { ...payload.meta, version: nextVer, html: payload.html, isStarter: false };
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = savedVer.version;
+        currentFullVersion = savedVer.version;
         renderFullSeamless(savedVer.html, savedVer.version);
         renderQueueAndHistory();
-        showToast(`v${savedVer.version} live from ${localAgentName}`);
+        showToast(`v${savedVer.version} live from ${aName}`);
         return;
       }
 
       if (type === 'render_patch' && payload?.meta) {
-        if (!localAgentConnected) {
-          localAgentConnected = true;
+        const aid = payload.meta.agentId || payload.meta.author || 'ai';
+        const aName = payload.meta.author || localAgentName;
+        if (!liveAgents.has(aid)) {
+          liveAgents.set(aid, { agentId: aid, agentName: aName, role: '', peerId: '', lastSeen: Date.now() });
+        }
+        syncLegacyAgentFlags();
+        if (state.aiEngine !== 'local') {
           state.aiEngine = 'local';
           persist();
-          renderHeaderState();
         }
+        renderHeaderState();
         activeBuild = null;
         renderBuildOverlay(null);
         const baseObj = getCurVer();
-        const merged = payload.html || (baseObj ? mergePatchIntoHtml(baseObj.html, { css: payload.css, js: payload.js, version: payload.meta.version }) : '');
-        const savedVer = { ...payload.meta, html: merged, isStarter: false };
+        const prevVersion = currentVersion;
+        const nextVer = Number(payload.meta.version) > currentVersion ? Number(payload.meta.version) : currentVersion + 1;
+        // Compose parallel swarm patches onto the host's latest HTML when sharing the same full-game base!
+        const sameBase = payload.baseFullVersion === undefined || payload.baseFullVersion === currentFullVersion;
+        const merged = (sameBase && baseObj)
+          ? mergePatchIntoHtml(baseObj.html, { css: payload.css, js: payload.js, version: nextVer })
+          : (payload.html || (baseObj ? mergePatchIntoHtml(baseObj.html, { css: payload.css, js: payload.js, version: nextVer }) : ''));
+        const savedVer = { ...payload.meta, version: nextVer, html: merged, isStarter: false };
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = savedVer.version;
-        applyHotPatch({ css: payload.css, js: payload.js, version: savedVer.version, baseVersion: payload.baseVersion, fallbackHtml: merged });
+        applyHotPatch({
+          css: payload.css,
+          js: payload.js,
+          version: savedVer.version,
+          baseVersion: sameBase ? prevVersion : payload.baseVersion,
+          fallbackHtml: merged,
+        });
         renderQueueAndHistory();
-        showToast(`v${savedVer.version} patched by ${localAgentName}`);
+        showToast(`v${savedVer.version} patched by ${aName}`);
+        // If two agents patched concurrently and we rebased the version, re-broadcast the composed patch
+        if (sameBase && nextVer !== Number(payload.meta.version)) {
+          sendSigned('render_patch', {
+            meta: stripHtml(savedVer),
+            baseVersion: prevVersion,
+            baseFullVersion: currentFullVersion,
+            css: payload.css,
+            js: payload.js,
+            html: merged,
+          });
+        }
         return;
       }
 
@@ -1418,21 +1792,19 @@ async function bootHostMode() {
         return;
       }
 
-      // If AI Engine is Local AI Agent, forward directly to connected AI agent (or buffer until connected)
+      // If AI Engine is Local AI Agent / Swarm, create an atomic coordination task (if active) + route @AgentName
       if (state.aiEngine === 'local') {
-        if (localAgentConnected) {
-          sendSigned('agent_prompt', item);
-        } else {
-          pendingAgentPrompts.push(item);
-          if (pendingAgentPrompts.length > 20) pendingAgentPrompts.shift();
-        }
-        pushChat({
-          ...msg,
-          kind: 'prompt',
-          note: localAgentConnected
-            ? `Sent to ${localAgentName}`
-            : 'Queued for AI agent — click Connect AI to copy your session URL',
-        });
+        const onlineAgents = getOnlineSwarmAgents();
+        const parsed = parsePromptTarget(item.prompt, onlineAgents.map((a) => a.name));
+        const routedNote = parsed.targetAgent
+          ? `Routed to @${parsed.targetAgent}`
+          : onlineAgents.length >= 2
+            ? `Dispatched to ${onlineAgents.length}-agent swarm (atomic claim)`
+            : onlineAgents.length === 1
+              ? `Sent to ${onlineAgents[0].name}`
+              : 'Queued for AI agent — click Connect AI to copy your session URL';
+        pushChat({ ...msg, kind: 'prompt', note: routedNote });
+        dispatchPromptToSwarm(item, parsed);
         return;
       }
 
@@ -1447,6 +1819,40 @@ async function bootHostMode() {
     }
 
     pushChat({ ...msg, kind: 'chat', note: '' });
+  }
+
+  async function dispatchPromptToSwarm(item, parsed) {
+    let taskId = null;
+    if (state.coordCode && state.coordHostSecret) {
+      try {
+        const task = await createCoordTask({
+          coordCode: state.coordCode,
+          hostSecret: state.coordHostSecret,
+          title: parsed.cleanPrompt,
+          description: `Requested by @${item.author} via ${item.source || 'tunl'}`,
+          assignee: parsed.targetAgent,
+          priority: 'high',
+        });
+        if (task?.id) {
+          taskId = task.id;
+          refreshCoordState();
+        }
+      } catch {}
+    }
+    const payload = {
+      ...item,
+      prompt: parsed.cleanPrompt,
+      rawPrompt: item.prompt,
+      targetAgent: parsed.targetAgent,
+      isAll: parsed.isAll,
+      taskId,
+    };
+    if (getOnlineSwarmAgents().length > 0) {
+      sendSigned('agent_prompt', payload);
+    } else {
+      pendingAgentPrompts.push(payload);
+      if (pendingAgentPrompts.length > 20) pendingAgentPrompts.shift();
+    }
   }
 
   // ---------- AI Build Engine (Three.js Demo + Multi-Provider Streaming) ----------
@@ -1655,6 +2061,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = nextVer;
+        currentFullVersion = nextVer;
 
         activeBuild = null;
         activeAbort = null;
@@ -1680,6 +2087,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = nextVer;
+        currentFullVersion = nextVer;
 
         activeBuild = null;
         activeAbort = null;
@@ -1749,15 +2157,25 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     renderHeaderState();
   }
 
-  const openDrawer = () => { hydrateDrawer(); $('drawer-backdrop').classList.remove('hidden'); $('settings-drawer').classList.remove('hidden'); };
+  const openDrawer = () => {
+    hydrateDrawer();
+    $('drawer-backdrop').classList.remove('hidden');
+    $('settings-drawer').classList.remove('hidden');
+    if (state.aiEngine === 'local') ensureCoordRoom();
+  };
   const closeDrawer = () => { $('drawer-backdrop').classList.add('hidden'); $('settings-drawer').classList.add('hidden'); };
-  const openShare = () => { $('share-backdrop').classList.remove('hidden'); $('share-modal').classList.remove('hidden'); };
+  const openShare = () => {
+    $('share-backdrop').classList.remove('hidden');
+    $('share-modal').classList.remove('hidden');
+    ensureCoordRoom();
+  };
   const closeShare = () => { $('share-backdrop').classList.add('hidden'); $('share-modal').classList.add('hidden'); };
   const openAiModal = () => {
     renderHeaderState();
     renderRecentSessionsList();
     $('ai-backdrop').classList.remove('hidden');
     $('ai-modal').classList.remove('hidden');
+    ensureCoordRoom().then(() => { if (state.coordCode) refreshCoordState(); });
   };
   const closeAiModal = () => {
     $('ai-backdrop').classList.add('hidden');
@@ -1768,6 +2186,12 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     state.identity = await generateHostIdentity();
     state.roomCode = randomRoomCode();
     state.isCoDevSession = false;
+    state.coordCode = '';
+    state.coordHostSecret = '';
+    state.coordJoinKey = '';
+    if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
+    liveAgents.clear();
+    coordState = { peers: [], tasks: [], context: [], conflicts: [], messages: [], latest_seq: 0 };
     localAgentConnected = false;
     localAgentName = 'AI';
     aiUrlRevealed = false;
@@ -1780,7 +2204,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     hydrateDrawer();
     renderRecentSessionsList();
     connectRelay();
-    showToast(`New session ${state.roomCode} ready — copy the new URL for your AI agent`);
+    if (!$('ai-modal')?.classList.contains('hidden')) await ensureCoordRoom();
+    showToast(`New session ${state.roomCode} ready — copy the new URL for your AI swarm`);
   }
 
   async function resumeRecentSession(entry) {
@@ -1788,6 +2213,12 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       state.identity = await importHostPrivateJwk(entry.privateJwk, entry.publicKeyB64);
       state.roomCode = cleanRoomCode(entry.roomCode);
       state.isCoDevSession = false;
+      state.coordCode = entry.coordCode ? cleanRoomCode(entry.coordCode) : '';
+      state.coordHostSecret = entry.coordHostSecret || '';
+      state.coordJoinKey = entry.coordJoinKey || '';
+      if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
+      liveAgents.clear();
+      coordState = { peers: [], tasks: [], context: [], conflicts: [], messages: [], latest_seq: 0 };
       localAgentConnected = false;
       localAgentName = 'AI';
       aiUrlRevealed = false;
@@ -1800,6 +2231,10 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       hydrateDrawer();
       renderRecentSessionsList();
       connectRelay();
+      if (state.coordCode && state.coordHostSecret) {
+        connectCoordWakeup();
+        refreshCoordState();
+      }
       closeAiModal();
       showToast(`Resumed session ${state.roomCode}`);
     } catch {
@@ -1808,6 +2243,9 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   }
 
   async function copySessionUrlWithFeedback(btn) {
+    if (!state.coordCode || !state.coordJoinKey) {
+      await ensureCoordRoom();
+    }
     const ok = await copyToClipboard(getAgentSessionUrl());
     if (!ok) return showToast('Could not copy to clipboard', true);
     if (btn) {
@@ -1816,7 +2254,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       labelEl.textContent = 'Copied ✓';
       setTimeout(() => { labelEl.textContent = prev; }, 1800);
     }
-    showToast(`Copied ${state.roomCode} session URL — paste into any AI agent!`);
+    showToast(`Copied ${state.roomCode} swarm URL — paste into 1 or more AI agents!`);
   }
 
   $('btn-open-settings').addEventListener('click', openDrawer);
@@ -1846,6 +2284,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
   $('btn-ai-new-session')?.addEventListener('click', startNewSession);
   $('btn-ai-copy-cli')?.addEventListener('click', async () => {
+    if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
     await copyToClipboard(buildLocalAgentCmd());
     showToast('Copied terminal bridge command (keep private)');
   });
@@ -1865,6 +2304,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       selectEngineTab(b.dataset.engine);
       persist();
       renderHeaderState();
+      if (b.dataset.engine === 'local') ensureCoordRoom();
     }
   });
 
@@ -1901,6 +2341,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-copy-agent-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
 
   $('btn-copy-agent-cmd')?.addEventListener('click', async () => {
+    if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
     await copyToClipboard(buildLocalAgentCmd());
     showToast('Copied terminal bridge command (keep private)');
   });
@@ -1971,9 +2412,10 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast('Copied secret IDE co-dev URL (#k=)');
   });
   $('btn-share-agent').addEventListener('click', async () => {
+    if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
     await copyToClipboard(getAgentSessionUrl());
     closeShare();
-    showToast(`Copied ${state.roomCode} AI session URL — paste into any AI agent!`);
+    showToast(`Copied ${state.roomCode} AI swarm URL — paste into 1 or more AI agents!`);
   });
   $('btn-copy-share').addEventListener('click', async () => {
     await copyToClipboard(getShareUrl('collective'));
@@ -2006,6 +2448,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       versions.push(savedVer);
       if (versions.length > 40) versions.splice(1, 1);
       currentVersion = nextVer;
+      currentFullVersion = nextVer;
       renderFullSeamless(safeHtml, nextVer);
       renderQueueAndHistory();
       await sendSigned('render_full', { meta: stripHtml(savedVer), html: safeHtml });
@@ -2118,16 +2561,42 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     });
   });
 
-  // Approve / Reject / Restore click delegation
-  document.addEventListener('click', (ev) => {
+  // Approve / Reject / Restore / Swarm click delegation
+  document.addEventListener('click', async (ev) => {
+    const mentionBtn = ev.target.closest?.('[data-mention-agent]');
+    if (mentionBtn) {
+      const targetName = mentionBtn.dataset.mentionAgent;
+      const prefix = state.commandPrefix === '*' ? '' : `${state.commandPrefix} `;
+      $('tab-chat')?.click();
+      $('chat-input').value = `${prefix}@${targetName} `;
+      $('chat-input').focus();
+      return;
+    }
+    const kickBtn = ev.target.closest?.('[data-kick-peer]');
+    if (kickBtn) {
+      const target = kickBtn.dataset.kickPeer;
+      if (state.coordCode && state.coordHostSecret && target) {
+        try {
+          await kickCoordPeer({ coordCode: state.coordCode, hostSecret: state.coordHostSecret, target });
+          for (const [k, v] of liveAgents.entries()) {
+            if (v.peerId === target || v.agentId === target || v.agentName === target) liveAgents.delete(k);
+          }
+          await refreshCoordState();
+          showToast('Removed agent from swarm');
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }
+      return;
+    }
     const appId = ev.target.getAttribute?.('data-approve');
     if (appId) {
       const idx = pendingApproval.findIndex((i) => i.id === Number(appId));
       if (idx !== -1) {
         const [item] = pendingApproval.splice(idx, 1);
         if (state.aiEngine === 'local') {
-          if (localAgentConnected) sendSigned('agent_prompt', item);
-          else pendingAgentPrompts.push(item);
+          const parsed = parsePromptTarget(item.prompt, getOnlineSwarmAgents().map((a) => a.name));
+          dispatchPromptToSwarm(item, parsed);
           emitQueue();
         } else {
           queue.push(item);
@@ -2153,10 +2622,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     }
   });
 
-  // Boot live Host room immediately!
+  // Boot live Host room immediately (zero DB calls until Connect AI is used, unless resuming a swarm tab)
   hydrateDrawer();
   resetToStarter(false);
   connectRelay();
+  if (state.coordCode && state.coordHostSecret) {
+    connectCoordWakeup();
+    refreshCoordState();
+  }
   if (state.twitchChannel) connectTwitch();
 
   appendChatRow({

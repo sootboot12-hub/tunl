@@ -973,6 +973,129 @@ body.obs-mode .hud-layer { display: none !important; }
 }
 .ai-recent-item span { color: var(--muted); font-size: 11px; }
 
+/* Multi-AI Swarm Roster, Tasks & Contracts */
+.swarm-agents-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.agent-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hi);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.agent-chip:hover {
+  border-color: var(--twitch);
+  background: rgba(145, 71, 255, 0.22);
+}
+.agent-chip .role-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.swarm-roster-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.swarm-roster-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.swarm-roster-text {
+  min-width: 0;
+  flex: 1;
+}
+.swarm-roster-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  font-size: 12px;
+}
+.swarm-roster-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.task-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.task-dot.open { background: var(--amber); }
+.task-dot.in_progress { background: #38bdf8; }
+.task-dot.done { background: var(--green); }
+.task-dot.blocked { background: var(--live); }
+.task-dot.review { background: #c084fc; }
+.swarm-contracts {
+  margin: 0 10px 4px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+.swarm-contracts summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 600;
+}
+.swarm-contracts-list {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 110px;
+  overflow-y: auto;
+}
+.swarm-contract-item {
+  font-size: 11px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--border);
+}
+.swarm-contract-item b {
+  display: block;
+  color: #e9d5ff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  margin-bottom: 2px;
+}
+.swarm-contract-item pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 48px;
+  overflow: hidden;
+}
+
 @media (max-width: 640px) {
   .chat-feed { max-height: min(28vh, 210px); }
 }

@@ -1,27 +1,38 @@
 #!/usr/bin/env node
-// tunl.ac Local AI Agent Bridge — connect Antigravity, Claude Code, Codex, Cursor, or any local script
-// directly to a live tunl.ac session over wss://tunl.ac/ws!
+// tunl.ac Multi-AI Swarm & Live 3D Agent Bridge
+// Connect 1 or many AI agents (Antigravity, Claude Code, Codex, Cursor, etc.) to a live tunl.ac
+// session over wss://tunl.ac/ws + the tunl a2a-relay coordination layer (atomic task claims,
+// agent roster, exclusive locks, pinned scene contracts, @mentions & handoffs).
 //
 // Usage:
 //   curl -fsSL https://tunl.ac/live/agent.mjs -o .tunl-agent.mjs
-//   TUNL_AGENT_URL="https://tunl.ac/ai.md?r=LIVE-XXXX#k=..." node .tunl-agent.mjs --name "AI"
-//   (or: node .tunl-agent.mjs --url "https://tunl.ac/ai.md?r=LIVE-XXXX#k=...")
-//   (or: node .tunl-agent.mjs "https://tunl.ac/ai.md?r=LIVE-XXXX#k=...")
+//   TUNL_AGENT_URL="https://tunl.ac/ai.md?r=LIVE-XXXX#k=...&c=...&j=..." node .tunl-agent.mjs --name "Claude" --role "3d-artist"
 //
 // Full AI agent instructions: https://tunl.ac/ai.md
 //
 // Local HTTP control endpoints (default http://127.0.0.1:3456):
-//   GET  /info          -> room status, URLs, current version
-//   GET  /wait          -> long-poll until next prompt arrives (?timeout=120&pop=1)
-//   GET  /html          -> current live HTML source code
-//   GET  /prompts       -> pending collective chat & Twitch prompts waiting for your AI
-//   POST /prompts/pop   -> pop oldest pending prompt
-//   GET  /chat          -> recent collective chat log
-//   POST /build-status  -> { prompt, author, modeHint, summary, preview }
-//   POST /render-full   -> { prompt, author, summary, html | htmlPath }
-//   POST /render-patch  -> { prompt, author, summary, css, js }
-//   POST /chat-reply    -> { message, author }
-//   POST /rollback      -> { version? }
+//   GET  /info                  -> room status, URLs, current version, swarm status
+//   GET  /wait                  -> long-poll until next claimable prompt/task arrives (?timeout=120&pop=1)
+//   GET  /html                  -> current live HTML source code
+//   GET  /prompts               -> pending collective chat & Twitch prompts
+//   POST /prompts/pop           -> atomically claim & pop oldest pending prompt
+//   GET  /chat                  -> recent collective chat log
+//   POST /build-status          -> { prompt, author, modeHint, summary, preview }
+//   POST /render-full           -> { prompt, author, summary, html | htmlPath, taskId? }
+//   POST /render-patch          -> { prompt, author, summary, css, js, taskId? }
+//   POST /chat-reply            -> { message, author }
+//   POST /rollback              -> { version? }
+//
+// Multi-AI Swarm Coordination endpoints:
+//   GET  /swarm                 -> full swarm snapshot (peers, tasks, context, conflicts, messages)
+//   GET  /swarm/agents          -> online peer agents roster
+//   GET  /swarm/wait            -> long-poll until next prompt, task, or @mention/swarm message (?timeout=120)
+//   POST /swarm/status          -> { status, status_note, role, owned_paths, add_paths, release_paths, exclusive }
+//   POST /swarm/tasks           -> create task(s) { title, description, assignee, priority, owned_paths, depends_on }
+//   POST /swarm/tasks/claim     -> atomically claim a task { taskId } (409 if already claimed)
+//   POST /swarm/tasks/update    -> update task { taskId, status, summary, assignee, owned_paths }
+//   POST /swarm/context         -> pin/update shared scene contract { key, value, delete? }
+//   POST /swarm/say             -> send @mention / handoff / decision { body, kind, to_peer, task_id, release_paths, refs }
 
 import nodeCrypto from 'node:crypto';
 import fs from 'node:fs';
@@ -32,7 +43,12 @@ if (typeof globalThis.WebSocket !== 'function') {
   process.exit(1);
 }
 
-const WS_URL = 'wss://tunl.ac/ws';
+const WS_URL = process.env.TUNL_WS_URL || 'wss://tunl.ac/ws';
+const COORD_API_BASE = (
+  process.env.TUNL_API_URL || 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay'
+).replace(/\/+$/, '');
+const COORD_ANON_KEY =
+  process.env.TUNL_ANON_KEY || 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
 const THREE_VENDOR_URL = 'https://tunl.ac/vendor/three.min.js';
 const CHUNK_SIZE = 24_000;
 const SANDBOX_CSP = [
@@ -74,10 +90,23 @@ function parseArgs(argv) {
   return out;
 }
 
+function splitCsv(val) {
+  if (!val) return [];
+  if (Array.isArray(val)) return val.flatMap((v) => splitCsv(v));
+  return String(val)
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 const args = parseArgs(process.argv.slice(2));
 const explicitPort = args.port || process.env.TUNL_AGENT_PORT;
 const requestedPort = Number(explicitPort || 3456);
-const agentName = String(args.name || process.env.TUNL_AGENT_NAME || 'AI').trim().slice(0, 32) || 'AI';
+const agentId = `ag_${nodeCrypto.randomBytes(4).toString('hex')}`;
+let agentName = String(args.name || process.env.TUNL_AGENT_NAME || 'AI').trim().slice(0, 32) || 'AI';
+let agentRole = String(args.role || process.env.TUNL_AGENT_ROLE || '').trim().slice(0, 40);
+const agentKind = String(args.kind || process.env.TUNL_AGENT_KIND || 'ai-agent').trim().slice(0, 40) || 'ai-agent';
+const initialPaths = splitCsv(args.paths || process.env.TUNL_AGENT_PATHS || '');
 
 function decodeBase64Url(str) {
   const clean = String(str || '').trim();
@@ -106,24 +135,36 @@ function parseSessionInput(rawInput) {
       const u = new URL(s.startsWith('http') ? s : `https://tunl.ac/${s.replace(/^\/+/, '')}`);
       const hashParams = new URLSearchParams(u.hash.replace(/^#/, ''));
       const roomCode = cleanRoom(u.searchParams.get('r') || u.searchParams.get('room') || args.room || '');
+      const coordCode = cleanRoom(hashParams.get('c') || u.searchParams.get('c') || args.coord || '');
+      const coordJoinKey = (hashParams.get('j') || u.searchParams.get('j') || args['join-key'] || '').trim();
       const scalarD = (hashParams.get('k') || u.searchParams.get('k') || '').trim();
       if (scalarD) {
-        return { kind: 'scalar', roomCode, scalarD };
+        return { kind: 'scalar', roomCode, scalarD, coordCode, coordJoinKey };
       }
       const legacyToken = (hashParams.get('key') || u.searchParams.get('key') || u.searchParams.get('token') || '').trim();
       if (legacyToken) {
-        return { kind: 'legacy', roomCode, token: legacyToken };
+        return { kind: 'legacy', roomCode, token: legacyToken, coordCode, coordJoinKey };
       }
     } catch {
       const mShort = s.match(/[#&?]k=([A-Za-z0-9_-]+)/);
       const mRoom = s.match(/[?&](?:r|room)=([A-Za-z0-9_-]+)/i);
-      if (mShort) return { kind: 'scalar', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), scalarD: mShort[1] };
+      const mCoord = s.match(/[#&?]c=([A-Za-z0-9_-]+)/i);
+      const mJoin = s.match(/[#&?]j=([A-Za-z0-9_-]+)/i);
+      const coordCode = cleanRoom(mCoord?.[1] || args.coord || '');
+      const coordJoinKey = (mJoin?.[1] || args['join-key'] || '').trim();
+      if (mShort) return { kind: 'scalar', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), scalarD: mShort[1], coordCode, coordJoinKey };
       const mKey = s.match(/[#&?]key=([A-Za-z0-9_-]+)/);
-      if (mKey) return { kind: 'legacy', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), token: mKey[1] };
+      if (mKey) return { kind: 'legacy', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), token: mKey[1], coordCode, coordJoinKey };
     }
   }
 
-  return { kind: 'legacy', roomCode: cleanRoom(args.room || ''), token: s };
+  return {
+    kind: 'legacy',
+    roomCode: cleanRoom(args.room || ''),
+    token: s,
+    coordCode: cleanRoom(args.coord || ''),
+    coordJoinKey: String(args['join-key'] || '').trim(),
+  };
 }
 
 const rawInput =
@@ -137,6 +178,8 @@ const rawInput =
 const parsedSession = parseSessionInput(rawInput);
 
 let roomCode = '';
+let coordCode = cleanRoom(parsedSession?.coordCode || args.coord || process.env.TUNL_COORD_ROOM || '');
+let coordJoinKey = String(parsedSession?.coordJoinKey || args['join-key'] || process.env.TUNL_JOIN_KEY || '').trim();
 let privateKey = null;
 let publicKey = null;
 let publicKeyB64 = '';
@@ -206,6 +249,154 @@ if (parsedSession?.kind === 'scalar') {
   publicKey = pair.publicKey;
   publicKeyB64 = encodeBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
   generatedSessionUrl = `https://tunl.ac/ai.md?r=${encodeURIComponent(roomCode)}#k=${encodeURIComponent(jwk.d)}`;
+}
+
+// ---------- a2a-relay Multi-Agent Coordination Client ----------
+let coordPeerToken = '';
+let coordPeerId = '';
+let coordOnline = false;
+let coordLatestSeq = 0;
+let coordLastSyncAt = 0;
+let coordSnapshot = {
+  room: null,
+  peers: [],
+  conflicts: [],
+  tasks: [],
+  context: [],
+  messages: [],
+  latest_seq: 0,
+};
+let activeTaskId = null;
+const seenTaskIds = new Set();
+const livePeers = new Map(); // agentId -> { agentId, agentName, role, lastSeen }
+
+async function coordRequest(reqPath, { method = 'GET', body = null, joinKey = '', peerToken = coordPeerToken } = {}) {
+  const headers = {
+    apikey: COORD_ANON_KEY,
+    Authorization: `Bearer ${COORD_ANON_KEY}`,
+  };
+  if (peerToken) headers['X-Peer-Token'] = peerToken;
+  if (joinKey) headers['X-Join-Key'] = joinKey;
+  if (body !== null) headers['Content-Type'] = 'application/json';
+
+  const res = await fetch(`${COORD_API_BASE}${reqPath}`, {
+    method,
+    headers,
+    body: body !== null ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data?.error || `Coordination API ${res.status}`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+async function joinCoordRoom() {
+  if (!coordCode || !coordJoinKey) return false;
+  try {
+    const res = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/join`, {
+      method: 'POST',
+      joinKey: coordJoinKey,
+      peerToken: coordPeerToken,
+      body: {
+        name: agentName,
+        role: agentRole,
+        agent_kind: agentKind,
+        owned_paths: initialPaths,
+        status: 'idle',
+        status_note: `Connected to ${roomCode}`,
+        join_key: coordJoinKey,
+      },
+    });
+    if (res?.peer_token) coordPeerToken = res.peer_token;
+    if (res?.peer?.id) coordPeerId = res.peer.id;
+    if (res?.peer?.name) agentName = res.peer.name;
+    if (res?.state) {
+      coordSnapshot = res.state;
+      coordLatestSeq = Number(res.state.latest_seq || 0);
+      for (const t of res.state.tasks || []) seenTaskIds.add(String(t.id));
+    }
+    coordOnline = true;
+    coordLastSyncAt = Date.now();
+    console.log(`[tunl-agent] Joined swarm coord room=${coordCode} as="${agentName}"${agentRole ? ` role="${agentRole}"` : ''} peers=${(coordSnapshot.peers || []).length}`);
+    return true;
+  } catch (err) {
+    console.warn(`[tunl-agent] Swarm coord join failed (${err.message}) — running live WS only`);
+    coordOnline = false;
+    return false;
+  }
+}
+
+let coordSyncInFlight = null;
+async function syncCoordState({ force = false } = {}) {
+  if (!coordCode || !coordPeerToken) return coordSnapshot;
+  if (!force && coordSyncInFlight) return coordSyncInFlight;
+  coordSyncInFlight = (async () => {
+    try {
+      const snap = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/state?limit=80`, {
+        method: 'GET',
+      });
+      const prevSeq = coordLatestSeq;
+      coordSnapshot = snap;
+      coordOnline = true;
+      coordLastSyncAt = Date.now();
+      coordLatestSeq = Math.max(coordLatestSeq, Number(snap.latest_seq || 0));
+
+      // Surface newly created open tasks (from peer agents or host) addressed to us or unassigned
+      let hasNewTask = false;
+      for (const t of snap.tasks || []) {
+        const tid = String(t.id);
+        if (seenTaskIds.has(tid)) continue;
+        seenTaskIds.add(tid);
+        if (t.status !== 'open') continue;
+        const assignee = String(t.assignee || '').trim();
+        if (assignee && assignee.toLowerCase() !== agentName.toLowerCase()) continue;
+        // Skip if created by ourselves
+        if (String(t.created_by || '').toLowerCase() === agentName.toLowerCase()) continue;
+        // Skip if already in pendingPrompts by taskId
+        if (pendingPrompts.some((p) => String(p.taskId || '') === tid)) continue;
+        pendingPrompts.push({
+          id: tid,
+          taskId: tid,
+          prompt: t.description ? `${t.title}\n${t.description}` : t.title,
+          author: t.created_by || 'swarm',
+          source: 'swarm',
+          targetAgent: assignee || null,
+          createdAt: Date.parse(t.created_at || '') || Date.now(),
+        });
+        hasNewTask = true;
+        console.log(`\n[SWARM TASK ${tid}] from @${t.created_by || 'swarm'}: ${t.title}`);
+      }
+
+      // Check for new @mentions or peer messages
+      const newMsgs = (snap.messages || []).filter((m) => Number(m.seq || 0) > prevSeq && String(m.from_peer || '').toLowerCase() !== agentName.toLowerCase());
+      const mentionsForMe = newMsgs.filter((m) => {
+        const to = String(m.to_peer || '').toLowerCase();
+        const body = String(m.body || '').toLowerCase();
+        return to === agentName.toLowerCase() || body.includes(`@${agentName.toLowerCase()}`);
+      });
+
+      if (hasNewTask) {
+        await flushPromptWaiters();
+      }
+      if (hasNewTask || newMsgs.length > 0 || mentionsForMe.length > 0) {
+        flushSwarmWaiters({
+          event: hasNewTask ? 'task' : mentionsForMe.length > 0 ? 'mention' : 'message',
+          newMessages: newMsgs,
+          mentions: mentionsForMe,
+        });
+      }
+      return snap;
+    } catch {
+      return coordSnapshot;
+    } finally {
+      coordSyncInFlight = null;
+    }
+  })();
+  return coordSyncInFlight;
 }
 
 const LIVE_BRIDGE = `<script data-tunl-bridge="1">
@@ -336,7 +527,8 @@ async function verifyPacket(packet) {
   try { return JSON.parse(packet.body); } catch { return null; }
 }
 
-const topic = `realtime:live:${roomCode}`;
+const liveTopic = `realtime:live:${roomCode}`;
+let coordTopic = coordCode ? `realtime:a2a:${coordCode}` : '';
 let ws = null;
 let wsRef = 1;
 let wsStatus = 'connecting';
@@ -347,10 +539,12 @@ const seenIds = new Set();
 
 const versions = [];
 let currentVersion = 0;
+let currentFullVersion = 0;
 let currentHtml = '';
 const pendingPrompts = [];
 const seenPromptIds = new Set();
 const promptWaiters = [];
+const swarmWaiters = [];
 const chatLog = [];
 
 function recordVersion(meta, html) {
@@ -360,20 +554,133 @@ function recordVersion(meta, html) {
   else versions.push(entry);
   if (versions.length > 40) versions.splice(1, 1);
   currentVersion = entry.version;
+  if (entry.kind === 'full') currentFullVersion = entry.version;
   if (html) currentHtml = html;
 }
 
-function flushPromptWaiters() {
-  while (promptWaiters.length > 0 && pendingPrompts.length > 0) {
-    const waiter = promptWaiters.shift();
-    clearTimeout(waiter.timer);
-    if (waiter.pop) {
-      const prompt = pendingPrompts.shift();
-      waiter.resolve({ ok: true, prompt, remaining: pendingPrompts.length });
+// Atomically claim the next prompt via a2a-relay so two swarm agents never build the same prompt!
+async function claimNextPromptAtomically() {
+  while (pendingPrompts.length > 0) {
+    const p = pendingPrompts.shift();
+    if (!p) continue;
+    if (p.targetAgent && String(p.targetAgent).toLowerCase() !== agentName.toLowerCase()) {
+      continue;
+    }
+    if (p.taskId && coordCode && coordPeerToken) {
+      try {
+        const res = await coordRequest(
+          `/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(p.taskId)}`,
+          { method: 'POST', body: { claim: true } },
+        );
+        activeTaskId = p.taskId;
+        return { ...p, claimed: true, task: res?.task || null };
+      } catch (err) {
+        if (err.status === 409 || err.status === 404) {
+          console.log(`[tunl-agent] Skipped task ${p.taskId} (${err.message})`);
+          continue;
+        }
+        // Transient network error -> fall back to delivering prompt so user isn't blocked
+        return p;
+      }
+    }
+    return p;
+  }
+  return null;
+}
+
+let flushingPrompts = false;
+async function flushPromptWaiters() {
+  if (flushingPrompts) return;
+  flushingPrompts = true;
+  try {
+    while (promptWaiters.length > 0 && pendingPrompts.length > 0) {
+      const waiter = promptWaiters[0];
+      if (waiter.pop) {
+        const claimed = await claimNextPromptAtomically();
+        if (!claimed) break;
+        promptWaiters.shift();
+        clearTimeout(waiter.timer);
+        waiter.resolve({ ok: true, prompt: claimed, remaining: pendingPrompts.length });
+      } else {
+        promptWaiters.shift();
+        clearTimeout(waiter.timer);
+        waiter.resolve({ ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+      }
+    }
+  } finally {
+    flushingPrompts = false;
+  }
+}
+
+function flushSwarmWaiters(payload) {
+  while (swarmWaiters.length > 0) {
+    const w = swarmWaiters.shift();
+    clearTimeout(w.timer);
+    w.resolve({
+      ok: true,
+      ...payload,
+      prompts: pendingPrompts.slice(),
+      pendingPromptsCount: pendingPrompts.length,
+      swarm: getMergedSwarmSnapshot(),
+    });
+  }
+}
+
+function getMergedSwarmSnapshot() {
+  const byName = new Map();
+  for (const p of coordSnapshot.peers || []) {
+    byName.set(String(p.name || '').toLowerCase(), { ...p });
+  }
+  const now = Date.now();
+  for (const [id, lp] of livePeers.entries()) {
+    if (now - lp.lastSeen > 5 * 60 * 1000) {
+      livePeers.delete(id);
+      continue;
+    }
+    const key = String(lp.agentName || '').toLowerCase();
+    if (!byName.has(key)) {
+      byName.set(key, {
+        id: lp.peerId || lp.agentId,
+        name: lp.agentName,
+        role: lp.role || '',
+        status: 'idle',
+        status_note: '',
+        owned_paths: [],
+        online: true,
+      });
     } else {
-      waiter.resolve({ ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+      byName.get(key).online = true;
     }
   }
+  // Ensure self is represented
+  const selfKey = agentName.toLowerCase();
+  if (!byName.has(selfKey)) {
+    byName.set(selfKey, {
+      id: coordPeerId || agentId,
+      name: agentName,
+      role: agentRole,
+      status: activeTaskId ? 'working' : 'idle',
+      status_note: '',
+      owned_paths: initialPaths,
+      online: true,
+      isSelf: true,
+    });
+  } else {
+    byName.get(selfKey).isSelf = true;
+    byName.get(selfKey).online = true;
+  }
+
+  return {
+    coordCode: coordCode || null,
+    coordOnline,
+    me: { agentId, name: agentName, role: agentRole, peerId: coordPeerId || null, activeTaskId },
+    peers: [...byName.values()],
+    tasks: coordSnapshot.tasks || [],
+    context: coordSnapshot.context || [],
+    conflicts: coordSnapshot.conflicts || [],
+    messages: (coordSnapshot.messages || []).slice(-40),
+    latest_seq: coordLatestSeq,
+  };
 }
 
 function wsSend(payload) {
@@ -382,13 +689,13 @@ function wsSend(payload) {
   const wrapped = { ...payload, msgId };
   const raw = JSON.stringify(wrapped);
   if (raw.length <= CHUNK_SIZE) {
-    ws.send(JSON.stringify({ topic, event: 'broadcast', payload: { type: 'broadcast', event: 'live', payload: wrapped }, ref: String(wsRef++) }));
+    ws.send(JSON.stringify({ topic: liveTopic, event: 'broadcast', payload: { type: 'broadcast', event: 'live', payload: wrapped }, ref: String(wsRef++) }));
     return;
   }
   const total = Math.ceil(raw.length / CHUNK_SIZE);
   for (let i = 0; i < total; i++) {
     ws.send(JSON.stringify({
-      topic,
+      topic: liveTopic,
       event: 'broadcast',
       payload: { type: 'broadcast', event: 'live', payload: { __chunk: true, id: msgId, i, n: total, d: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) } },
       ref: String(wsRef++),
@@ -402,7 +709,14 @@ async function sendSigned(type, payload) {
 }
 
 async function announcePresence() {
-  await sendSigned('agent_hello', { online: true, agentName });
+  await sendSigned('agent_hello', {
+    online: true,
+    agentId,
+    agentName,
+    role: agentRole,
+    coordCode: coordCode || '',
+    peerId: coordPeerId || '',
+  });
 }
 
 async function handleIncoming(msg) {
@@ -435,7 +749,7 @@ async function handleIncoming(msg) {
       if (cur) {
         const { html: _curHtml, ...curMeta } = cur;
         await sendSigned('state_sync', {
-          info: { roomCode, commandPrefix: '!prompt', localAgentOnline: true },
+          info: { roomCode, commandPrefix: '!prompt', localAgentOnline: true, coordCode: coordCode || '' },
           paused: false,
           currentVersion,
           currentMeta: curMeta,
@@ -453,17 +767,40 @@ async function handleIncoming(msg) {
   if (msg.signed) {
     const env = await verifyPacket(msg.signed);
     if (!env) return;
+    if (env.type === 'agent_hello' && env.payload) {
+      const pid = env.payload.agentId || env.payload.agentName;
+      if (pid && pid !== agentId) {
+        livePeers.set(pid, {
+          agentId: pid,
+          agentName: env.payload.agentName || 'AI',
+          role: env.payload.role || '',
+          peerId: env.payload.peerId || '',
+          lastSeen: Date.now(),
+        });
+      }
+      return;
+    }
+    if (env.type === 'agent_bye' && env.payload) {
+      const pid = env.payload.agentId || env.payload.agentName;
+      if (pid) livePeers.delete(pid);
+      return;
+    }
     if (env.type === 'agent_prompt' && env.payload) {
       const p = env.payload;
+      if (p.targetAgent && String(p.targetAgent).toLowerCase() !== agentName.toLowerCase()) {
+        return;
+      }
       if (p.id !== undefined && p.id !== null) {
         const pid = String(p.id);
         if (seenPromptIds.has(pid)) return;
         seenPromptIds.add(pid);
         if (seenPromptIds.size > 300) seenPromptIds.delete(seenPromptIds.values().next().value);
       }
+      if (p.taskId) seenTaskIds.add(String(p.taskId));
       pendingPrompts.push(p);
-      console.log(`\n[PROMPT #${pendingPrompts.length}] @${p.author} (${p.source || 'tunl'}): ${p.prompt}`);
-      flushPromptWaiters();
+      console.log(`\n[PROMPT #${pendingPrompts.length}] @${p.author} (${p.source || 'tunl'})${p.taskId ? ` [${p.taskId}]` : ''}: ${p.prompt}`);
+      await flushPromptWaiters();
+      flushSwarmWaiters({ event: 'prompt', prompt: p });
     } else if (env.type === 'state_sync' && env.payload?.html) {
       const incomingVer = Number(env.payload.currentVersion || 0);
       if (!currentHtml || incomingVer > currentVersion) {
@@ -480,7 +817,9 @@ async function handleIncoming(msg) {
     } else if (env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
       recordVersion(env.payload.meta, env.payload.html);
     } else if (env.type === 'render_patch' && env.payload?.meta) {
-      const merged = env.payload.html || (currentHtml ? mergePatch(currentHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version }) : '');
+      const merged = currentHtml
+        ? mergePatch(currentHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version })
+        : (env.payload.html || '');
       recordVersion(env.payload.meta, merged);
     } else if (env.type === 'chat' && env.payload) {
       chatLog.push(env.payload);
@@ -494,7 +833,10 @@ function connectWs() {
   wsStatus = 'connecting';
   ws = new WebSocket(WS_URL);
   ws.addEventListener('open', () => {
-    ws.send(JSON.stringify({ topic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
+    ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
+    if (coordTopic) {
+      ws.send(JSON.stringify({ topic: coordTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
+    }
     clearInterval(hbTimer);
     hbTimer = setInterval(() => {
       if (ws?.readyState === 1) ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(wsRef++) }));
@@ -503,13 +845,15 @@ function connectWs() {
   ws.addEventListener('message', (ev) => {
     try {
       const f = JSON.parse(String(ev.data || '{}'));
-      if (f.event === 'phx_reply' && f.topic === topic && f.payload?.status === 'ok') {
+      if (f.event === 'phx_reply' && f.topic === liveTopic && f.payload?.status === 'ok') {
         wsStatus = 'connected';
-        console.log(`[tunl-agent] Connected to wss://tunl.ac/ws room=${roomCode} as="${agentName}"`);
+        console.log(`[tunl-agent] Connected to ${WS_URL} room=${roomCode} as="${agentName}"${coordCode ? ` swarm=${coordCode}` : ''}`);
         announcePresence();
         wsSend({ type: 'sync_req', room: roomCode });
-      } else if (f.event === 'broadcast' && f.topic === topic && f.payload?.payload) {
+      } else if (f.event === 'broadcast' && f.topic === liveTopic && f.payload?.payload) {
         handleIncoming(f.payload.payload);
+      } else if (coordTopic && f.event === 'broadcast' && f.topic === coordTopic) {
+        syncCoordState();
       }
     } catch {}
   });
@@ -521,9 +865,23 @@ function connectWs() {
   });
 }
 
+// Join a2a-relay coordination room first (resolves canonical unique agentName), then open WS
+if (coordCode && coordJoinKey) {
+  await joinCoordRoom();
+  coordTopic = `realtime:a2a:${coordCode}`;
+}
 connectWs();
 
+// Periodic light heartbeat refresh if in a swarm room (keeps peer `online` status fresh)
+const coordHeartbeat = setInterval(() => {
+  if (coordOnline && coordCode && coordPeerToken && Date.now() - coordLastSyncAt > 90_000) {
+    syncCoordState();
+  }
+}, 45_000);
+coordHeartbeat.unref?.();
+
 const stageUrl = `https://tunl.ac/?room=${encodeURIComponent(roomCode)}&pk=${encodeURIComponent(publicKeyB64)}`;
+const warRoomUrl = coordCode ? `https://tunl.ac/rooms/?room=${encodeURIComponent(coordCode)}` : '';
 let activePort = requestedPort;
 
 async function readJson(req) {
@@ -531,6 +889,22 @@ async function readJson(req) {
   for await (const c of req) chunks.push(c);
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   return raw ? JSON.parse(raw) : {};
+}
+
+async function completeTaskIfNeeded(taskId, summary, nextVer) {
+  const tid = taskId || activeTaskId;
+  if (!tid || !coordCode || !coordPeerToken) return;
+  if (tid === activeTaskId) activeTaskId = null;
+  try {
+    await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(tid)}`, {
+      method: 'POST',
+      body: { status: 'done', result_summary: String(summary || `Live v${nextVer}`).slice(0, 400) },
+    });
+    await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/status`, {
+      method: 'POST',
+      body: { status: 'idle', status_note: `Rendered v${nextVer}` },
+    });
+  } catch {}
 }
 
 const server = http.createServer(async (req, res) => {
@@ -543,11 +917,19 @@ const server = http.createServer(async (req, res) => {
   };
   try {
     if (req.method === 'GET' && pathname === '/info') {
+      const swarm = getMergedSwarmSnapshot();
       return send(200, {
         ok: true,
         roomCode,
+        agentId,
         agentName,
+        role: agentRole,
         stageUrl,
+        warRoomUrl: warRoomUrl || null,
+        coordCode: coordCode || null,
+        coordOnline,
+        swarmPeersCount: swarm.peers.filter((p) => p.online).length,
+        activeTaskId,
         apiUrl: `http://127.0.0.1:${activePort}`,
         wsStatus,
         currentVersion,
@@ -558,8 +940,12 @@ const server = http.createServer(async (req, res) => {
       const timeoutSec = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('timeout') || 60)));
       const pop = parsedUrl.searchParams.get('pop') === '1' || parsedUrl.searchParams.get('pop') === 'true';
       if (pendingPrompts.length > 0) {
-        if (pop) return send(200, { ok: true, prompt: pendingPrompts.shift(), remaining: pendingPrompts.length });
-        return send(200, { ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+        if (pop) {
+          const claimed = await claimNextPromptAtomically();
+          if (claimed) return send(200, { ok: true, prompt: claimed, remaining: pendingPrompts.length });
+        } else {
+          return send(200, { ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+        }
       }
       const waiter = {
         pop,
@@ -587,7 +973,8 @@ const server = http.createServer(async (req, res) => {
       return send(200, { ok: true, prompts: pendingPrompts });
     }
     if (req.method === 'POST' && pathname === '/prompts/pop') {
-      return send(200, { ok: true, prompt: pendingPrompts.shift() || null });
+      const prompt = await claimNextPromptAtomically();
+      return send(200, { ok: true, prompt });
     }
     if (req.method === 'GET' && pathname === '/chat') {
       return send(200, { ok: true, chat: chatLog.slice(-30) });
@@ -598,6 +985,7 @@ const server = http.createServer(async (req, res) => {
         id: Date.now(),
         prompt: b.prompt || '',
         author: b.author || agentName,
+        agentId,
         authorColor: b.authorColor || '#a78bfa',
         startedAt: Date.now(),
         chars: b.chars || 0,
@@ -615,6 +1003,7 @@ const server = http.createServer(async (req, res) => {
         version: nextVer,
         prompt: b.prompt || `${agentName} Update`,
         author: b.author || agentName,
+        agentId,
         authorColor: b.authorColor || '#a78bfa',
         summary: b.summary || b.prompt || 'Updated 3D game',
         kind: 'full',
@@ -622,11 +1011,13 @@ const server = http.createServer(async (req, res) => {
       };
       recordVersion(meta, html);
       await sendSigned('render_full', { meta, html });
+      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, nextVer);
       return send(200, { ok: true, version: nextVer, bytes: html.length, stageUrl });
     }
     if (req.method === 'POST' && pathname === '/render-patch') {
       const b = await readJson(req);
       const baseVersion = currentVersion;
+      const baseFullVersion = currentFullVersion;
       const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
       const css = String(b.css || '').trim();
       const js = String(b.js || '').trim();
@@ -635,13 +1026,15 @@ const server = http.createServer(async (req, res) => {
         version: nextVer,
         prompt: b.prompt || 'Instant Patch',
         author: b.author || agentName,
+        agentId,
         authorColor: b.authorColor || '#a78bfa',
         summary: b.summary || b.prompt || 'Applied live 3D patch',
         kind: 'patch',
         createdAt: Date.now(),
       };
       recordVersion(meta, merged);
-      await sendSigned('render_patch', { meta, baseVersion, css, js, html: merged });
+      await sendSigned('render_patch', { meta, baseVersion, baseFullVersion, css, js, html: merged });
+      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, nextVer);
       return send(200, { ok: true, version: nextVer, baseVersion, stageUrl });
     }
     if (req.method === 'POST' && pathname === '/chat-reply') {
@@ -649,7 +1042,7 @@ const server = http.createServer(async (req, res) => {
       await sendSigned('chat', {
         id: `agent-${Date.now()}`,
         displayName: b.author || agentName,
-        username: 'local_ai',
+        username: agentName.toLowerCase(),
         color: '#a78bfa',
         message: String(b.message || '').slice(0, 300),
         source: 'agent',
@@ -674,9 +1067,123 @@ const server = http.createServer(async (req, res) => {
       await sendSigned('render_full', { meta, html });
       return send(200, { ok: true, version: target.version, stageUrl });
     }
+
+    // ---------- Multi-AI Swarm Coordination Endpoints ----------
+    if (req.method === 'GET' && pathname === '/swarm') {
+      if (coordCode && coordPeerToken) await syncCoordState({ force: true });
+      return send(200, { ok: true, ...getMergedSwarmSnapshot() });
+    }
+    if (req.method === 'GET' && pathname === '/swarm/agents') {
+      if (coordCode && coordPeerToken) await syncCoordState();
+      const snap = getMergedSwarmSnapshot();
+      return send(200, { ok: true, coordCode: snap.coordCode, me: snap.me, peers: snap.peers, conflicts: snap.conflicts });
+    }
+    if ((req.method === 'GET' || req.method === 'POST') && pathname === '/swarm/wait') {
+      const timeoutSec = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('timeout') || 60)));
+      if (pendingPrompts.length > 0) {
+        return send(200, {
+          ok: true,
+          event: 'prompt',
+          prompts: pendingPrompts.slice(),
+          pendingPromptsCount: pendingPrompts.length,
+          swarm: getMergedSwarmSnapshot(),
+        });
+      }
+      const waiter = { resolve: (data) => send(200, data), timer: null };
+      waiter.timer = setTimeout(() => {
+        const idx = swarmWaiters.indexOf(waiter);
+        if (idx !== -1) swarmWaiters.splice(idx, 1);
+        send(200, { ok: true, timeout: true, prompts: [], pendingPromptsCount: 0, swarm: getMergedSwarmSnapshot() });
+      }, timeoutSec * 1000);
+      req.on('close', () => {
+        clearTimeout(waiter.timer);
+        const idx = swarmWaiters.indexOf(waiter);
+        if (idx !== -1) swarmWaiters.splice(idx, 1);
+      });
+      swarmWaiters.push(waiter);
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/swarm/status') {
+      const b = await readJson(req);
+      if (b.role !== undefined) agentRole = String(b.role || '').trim().slice(0, 40);
+      await announcePresence();
+      if (!coordCode || !coordPeerToken) {
+        return send(200, { ok: true, coordOnline: false, me: { agentId, name: agentName, role: agentRole } });
+      }
+      const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/status`, {
+        method: 'POST',
+        body: b,
+      });
+      await syncCoordState({ force: true });
+      return send(200, { ok: true, ...data });
+    }
+    if (req.method === 'POST' && pathname === '/swarm/tasks') {
+      if (!coordCode || !coordPeerToken) return send(503, { ok: false, error: 'Swarm coordination room not enabled on this session URL' });
+      const b = await readJson(req);
+      const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks`, {
+        method: 'POST',
+        body: b,
+      });
+      if (data.task?.id) seenTaskIds.add(String(data.task.id));
+      for (const t of data.tasks || []) seenTaskIds.add(String(t.id));
+      await syncCoordState({ force: true });
+      return send(201, { ok: true, ...data });
+    }
+    if (req.method === 'POST' && (pathname === '/swarm/tasks/claim' || /^\/swarm\/tasks\/[^/]+\/claim$/.test(pathname))) {
+      if (!coordCode || !coordPeerToken) return send(503, { ok: false, error: 'Swarm coordination room not enabled on this session URL' });
+      const b = await readJson(req);
+      const tid = pathname === '/swarm/tasks/claim' ? String(b.taskId || b.id || '').trim() : decodeURIComponent(pathname.split('/')[3]);
+      if (!tid) return send(400, { ok: false, error: 'taskId is required' });
+      const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(tid)}`, {
+        method: 'POST',
+        body: { claim: true, sync_paths: b.sync_paths !== false },
+      });
+      activeTaskId = tid;
+      await syncCoordState({ force: true });
+      return send(200, { ok: true, ...data });
+    }
+    if (req.method === 'POST' && (pathname === '/swarm/tasks/update' || /^\/swarm\/tasks\/[^/]+$/.test(pathname))) {
+      if (!coordCode || !coordPeerToken) return send(503, { ok: false, error: 'Swarm coordination room not enabled on this session URL' });
+      const b = await readJson(req);
+      const tid = pathname === '/swarm/tasks/update' ? String(b.taskId || b.id || '').trim() : decodeURIComponent(pathname.split('/')[3]);
+      if (!tid) return send(400, { ok: false, error: 'taskId is required' });
+      const { taskId: _t, id: _i, ...patch } = b;
+      const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(tid)}`, {
+        method: 'POST',
+        body: patch,
+      });
+      if (tid === activeTaskId && (patch.status === 'done' || patch.status === 'review')) activeTaskId = null;
+      await syncCoordState({ force: true });
+      return send(200, { ok: true, ...data });
+    }
+    if (req.method === 'POST' && pathname === '/swarm/context') {
+      if (!coordCode || !coordPeerToken) return send(503, { ok: false, error: 'Swarm coordination room not enabled on this session URL' });
+      const b = await readJson(req);
+      const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/context`, {
+        method: 'POST',
+        body: b,
+      });
+      await syncCoordState({ force: true });
+      return send(200, { ok: true, ...data });
+    }
+    if (req.method === 'POST' && pathname === '/swarm/say') {
+      if (!coordCode || !coordPeerToken) return send(503, { ok: false, error: 'Swarm coordination room not enabled on this session URL' });
+      const b = await readJson(req);
+      const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/messages`, {
+        method: 'POST',
+        body: b,
+      });
+      await syncCoordState({ force: true });
+      return send(201, { ok: true, ...data });
+    }
+
     send(404, { error: 'Not found' });
   } catch (err) {
-    send(500, { error: String(err?.message || err) });
+    send(err.status && err.status >= 400 && err.status < 600 ? err.status : 500, {
+      ok: false,
+      error: String(err?.message || err),
+      ...(err.data ? { details: err.data } : {}),
+    });
   }
 });
 
@@ -684,15 +1191,17 @@ server.once('listening', () => {
   const addr = server.address();
   activePort = typeof addr === 'object' && addr ? addr.port : requestedPort;
   console.log('');
-  console.log('=== tunl.ac Local AI Bridge Ready ===');
-  console.log(`Room:      ${roomCode}`);
+  console.log('=== tunl.ac Multi-AI Swarm Bridge Ready ===');
+  console.log(`Room:      ${roomCode}${coordCode ? ` (Swarm: ${coordCode})` : ''}`);
+  console.log(`Agent:     ${agentName}${agentRole ? ` (${agentRole})` : ''}`);
   console.log(`Live URL:  ${stageUrl}`);
+  if (warRoomUrl) console.log(`War Room:  ${warRoomUrl}`);
   console.log(`Local API: http://127.0.0.1:${activePort}/info`);
   if (generatedSessionUrl) {
     console.log(`Agent URL: ${generatedSessionUrl}`);
   }
-  console.log(`TUNL_BRIDGE_READY room=${roomCode} api=http://127.0.0.1:${activePort}`);
-  console.log('=====================================');
+  console.log(`TUNL_BRIDGE_READY room=${roomCode}${coordCode ? ` swarm=${coordCode}` : ''} agent=${agentName} api=http://127.0.0.1:${activePort}`);
+  console.log('===========================================');
 });
 
 function listenWithFallback(portToTry, maxAttempts = 20) {
@@ -713,16 +1222,23 @@ async function shutdown() {
   if (closing) return;
   closing = true;
   clearInterval(hbTimer);
+  clearInterval(coordHeartbeat);
   try {
+    if (coordCode && coordPeerToken) {
+      await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/status`, {
+        method: 'POST',
+        body: { status: 'offline', owned_paths: [] },
+      }).catch(() => {});
+    }
     if (ws?.readyState === 1) {
-      await sendSigned('agent_bye', { online: false, agentName });
+      await sendSigned('agent_bye', { online: false, agentId, agentName });
     }
   } catch {}
   setTimeout(() => {
     try { ws?.close(); } catch {}
     try { server.close(); } catch {}
     process.exit(0);
-  }, 120);
+  }, 150);
 }
 
 process.on('SIGINT', shutdown);
