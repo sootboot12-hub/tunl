@@ -6,9 +6,16 @@
 export const TUNL_WS_URL = 'wss://tunl.ac/ws';
 export const CHUNK_SIZE = 24_000;
 
+const VENDOR_ORIGIN =
+  typeof location !== 'undefined' && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/.test(location.origin)
+    ? location.origin
+    : 'https://tunl.ac';
+
+export const THREE_VENDOR_URL = `${VENDOR_ORIGIN}/vendor/three.min.js`;
+
 export const SANDBOX_CSP = [
   "default-src 'none'",
-  "script-src 'unsafe-inline'",
+  `script-src 'unsafe-inline' ${VENDOR_ORIGIN}/vendor/ https://tunl.ac/vendor/`,
   "style-src 'unsafe-inline'",
   "img-src data: blob:",
   "font-src data:",
@@ -133,7 +140,10 @@ export function stripDangerousTags(raw) {
     .replace(/<iframe\b[\s\S]*?(?:<\/iframe>|\/>)/gi, '')
     .replace(/<object\b[\s\S]*?(?:<\/object>|\/>)/gi, '')
     .replace(/<embed\b[^>]*>/gi, '')
-    .replace(/<script\b[^>]*\bsrc\s*=\s*["']?\s*(?:https?:|\/\/)[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(
+      /<script\b[^>]*\bsrc\s*=\s*["']?\s*(?!(?:https:\/\/tunl\.ac|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?)\/vendor\/)(?:https?:|\/\/)[^>]*>[\s\S]*?<\/script>/gi,
+      '',
+    )
     .replace(/<link\b[^>]*\bhref\s*=\s*["']?\s*(?:https?:|\/\/)[^>]*>/gi, '');
 }
 
@@ -152,15 +162,18 @@ export function sanitizeGeneratedHtml(rawHtml) {
   let html = stripDangerousTags(String(rawHtml ?? '').trim());
   if (!html) throw new Error('Model returned empty HTML');
 
-  // Remove any previously injected bridge to avoid duplication across iterative builds
-  html = html.replace(/<script\s+data-tunl-bridge="1">[\s\S]*?<\/script>/gi, '');
+  // Remove any previously injected bridge or Three.js vendor tag to avoid duplication
+  html = html
+    .replace(/<script\s+data-tunl-bridge="1">[\s\S]*?<\/script>/gi, '')
+    .replace(/<script\s+data-tunl-three="1"[^>]*><\/script>/gi, '');
 
   if (!/<html\b/i.test(html)) {
     html = `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n</head>\n<body>\n${html}\n</body>\n</html>`;
   }
 
   const cspTag = `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`;
-  const headInjection = `${cspTag}\n${LIVE_BRIDGE_SCRIPT}`;
+  const threeTag = `<script data-tunl-three="1" src="${THREE_VENDOR_URL}"></script>`;
+  const headInjection = `${cspTag}\n${threeTag}\n${LIVE_BRIDGE_SCRIPT}`;
 
   if (/<head\b[^>]*>/i.test(html)) {
     html = html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${headInjection}`);
@@ -533,8 +546,8 @@ export function buildStarterHtml(commandPrefix = '!prompt') {
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>tunl.ac Live Stage</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>tunl.ac 3D Live Stage</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -542,95 +555,185 @@ export function buildStarterHtml(commandPrefix = '!prompt') {
     background: #09090b;
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
     color: #fafafa;
+    touch-action: none;
   }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
-  .center {
-    position: relative; z-index: 2; height: 100%;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; padding: 28px; pointer-events: none; gap: 14px;
+  canvas { display: block; width: 100%; height: 100%; }
+  .overlay {
+    position: fixed; left: 20px; bottom: 20px; z-index: 5;
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 12px 15px; border-radius: 10px;
+    background: rgba(17, 17, 20, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    backdrop-filter: blur(8px);
+    pointer-events: none; max-width: 420px;
   }
-  .pill {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 5px 12px; border-radius: 999px;
-    background: rgba(24, 24, 27, 0.88); border: 1px solid #27272a;
-    color: #a1a1aa; font-size: 12px; font-weight: 600;
-  }
+  .row { display: flex; align-items: center; gap: 8px; font-size: 11px; color: #a1a1aa; font-weight: 600; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
-  h1 {
-    font-size: clamp(26px, 4.4vw, 48px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.1;
-    color: #fafafa;
-  }
-  p { max-width: 480px; font-size: clamp(14px, 1.6vw, 17px); color: #a1a1aa; line-height: 1.5; }
+  .title { font-size: 15px; font-weight: 700; letter-spacing: -0.01em; color: #fafafa; }
   .cmd {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 11px 18px; border-radius: 10px;
-    background: #111114; border: 1px solid #27272a;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: clamp(13px, 1.5vw, 16px); color: #d4d4d8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; color: #d4d4d8;
   }
   .cmd b { color: #fafafa; }
 </style>
 </head>
 <body>
-<canvas id="bg"></canvas>
-<div class="center">
-  <div class="pill"><span class="dot"></span> Ready for prompts</div>
-  <h1>Waiting for Twitch chat</h1>
-  <p>Type a prompt in chat to build or modify this live screen.</p>
-  <div class="cmd"><b>${safePrefix}</b> make a 3d space shooter</div>
+<div class="overlay" id="stage-overlay">
+  <div class="row"><span class="dot"></span> 3D Three.js Stage Ready · Drag to orbit</div>
+  <div class="title" id="stage-title">Waiting for Twitch chat</div>
+  <div class="cmd">Type <b>${safePrefix}</b> make a 3d space shooter · or add a giant robot</div>
 </div>
 <script>
-window.__STAGE__ = { hueA: 215, hueB: 195, speed: 1, count: 60 };
-const canvas = document.getElementById('bg');
-const ctx = canvas.getContext('2d');
-let W = 0, H = 0;
-function resize() { W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
-resize(); addEventListener('resize', resize);
-
-const dots = Array.from({ length: 70 }, () => ({
-  x: Math.random() * W, y: Math.random() * H,
-  vx: (Math.random() - 0.5) * 0.45, vy: (Math.random() - 0.5) * 0.45,
-  r: 1 + Math.random() * 1.4,
-}));
-let mouse = { x: W / 2, y: H / 2 };
-addEventListener('pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
-
-function draw() {
-  const cfg = window.__STAGE__;
-  ctx.fillStyle = '#09090b';
-  ctx.fillRect(0, 0, W, H);
-
-  // Subtle crisp studio dot-grid
-  ctx.fillStyle = 'rgba(255,255,255,0.06)';
-  const step = 36;
-  for (let gx = 18; gx < W; gx += step) {
-    for (let gy = 18; gy < H; gy += step) {
-      ctx.fillRect(gx, gy, 1.5, 1.5);
-    }
+(function () {
+  if (typeof THREE === 'undefined') {
+    document.getElementById('stage-title').textContent = '3D engine loading...';
+    return;
   }
 
-  const n = Math.min(dots.length, cfg.count || 60);
-  const sp = cfg.speed || 1;
-  for (let i = 0; i < n; i++) {
-    const d = dots[i];
-    d.x += d.vx * sp; d.y += d.vy * sp;
-    if (d.x < 0) d.x = W; if (d.x > W) d.x = 0;
-    if (d.y < 0) d.y = H; if (d.y > H) d.y = 0;
-    ctx.beginPath();
-    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
-    ctx.fillStyle = 'hsla(' + cfg.hueA + ', 35%, 75%, 0.45)';
-    ctx.fill();
-    for (let j = i + 1; j < n; j++) {
-      const o = dots[j];
-      const dist = Math.hypot(d.x - o.x, d.y - o.y);
-      if (dist < 110) {
-        ctx.strokeStyle = 'hsla(' + cfg.hueA + ', 35%, 70%, ' + ((1 - dist / 110) * 0.14) + ')';
-        ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(o.x, o.y); ctx.stroke();
-      }
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x09090b);
+  scene.fog = new THREE.FogExp2(0x09090b, 0.022);
+
+  const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.1, 250);
+  camera.position.set(0, 6.5, 16);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+  document.body.appendChild(renderer.domElement);
+
+  const controls = new THREE.OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.06;
+  controls.maxPolarAngle = Math.PI * 0.49;
+  controls.minDistance = 4;
+  controls.maxDistance = 65;
+  controls.target.set(0, 2.2, 0);
+  controls.autoRotate = true;
+  controls.autoRotateSpeed = 0.7;
+
+  // Three-point PBR Studio Lighting
+  const hemi = new THREE.HemisphereLight(0xcbd5e1, 0x18181b, 0.85);
+  scene.add(hemi);
+
+  const key = new THREE.DirectionalLight(0xffffff, 2.1);
+  key.position.set(12, 22, 14);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.camera.near = 2;
+  key.shadow.camera.far = 70;
+  key.shadow.camera.left = -22;
+  key.shadow.camera.right = 22;
+  key.shadow.camera.top = 22;
+  key.shadow.camera.bottom = -22;
+  key.shadow.bias = -0.0005;
+  scene.add(key);
+
+  const rim = new THREE.DirectionalLight(0x38bdf8, 0.9);
+  rim.position.set(-14, 10, -14);
+  scene.add(rim);
+
+  // Ground + Architectural Grid
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(140, 140),
+    new THREE.MeshStandardMaterial({ color: 0x0e0e12, roughness: 0.78, metalness: 0.15 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  const grid = new THREE.GridHelper(90, 45, 0x3f3f46, 0x1f1f24);
+  grid.position.y = 0.01;
+  scene.add(grid);
+
+  // Clean Sculptural Starter Centerpiece (auto-hides when chat spawns entities!)
+  const centerpiece = new THREE.Group();
+  const coreGeo = THREE.RoundedBoxGeometry
+    ? new THREE.RoundedBoxGeometry(2.2, 2.2, 2.2, 4, 0.25)
+    : new THREE.BoxGeometry(2.2, 2.2, 2.2);
+  const coreMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.25, metalness: 0.75 });
+  const core = new THREE.Mesh(coreGeo, coreMat);
+  core.position.y = 2.6;
+  core.castShadow = true;
+  core.receiveShadow = true;
+  centerpiece.add(core);
+
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(2.4, 0.06, 16, 72),
+    new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.9, roughness: 0.2 }),
+  );
+  ring.position.y = 2.6;
+  ring.rotation.x = Math.PI * 0.35;
+  centerpiece.add(ring);
+  scene.add(centerpiece);
+
+  // Live Hot-Patch API for instant 0ms Three.js updates
+  const updates = new Map();
+  const entities = {};
+
+  function addUpdate(idOrFn, fn) {
+    if (typeof idOrFn === 'function') {
+      updates.set('fn_' + updates.size, idOrFn);
+    } else if (typeof fn === 'function') {
+      updates.set(String(idOrFn), fn);
     }
   }
-  requestAnimationFrame(draw);
-}
-draw();
+  function removeUpdate(id) { updates.delete(String(id)); }
+  function addEntity(id, obj) {
+    const keyId = String(id);
+    if (entities[keyId]) scene.remove(entities[keyId]);
+    entities[keyId] = obj;
+    scene.add(obj);
+    return obj;
+  }
+  function clearCenterpiece() { centerpiece.visible = false; }
+  function setSky(hex) {
+    scene.background = new THREE.Color(hex);
+    if (scene.fog) scene.fog.color.setHex(hex);
+  }
+
+  window.__STAGE__ = {
+    THREE, scene, camera, renderer, controls,
+    lights: { hemi, key, rim },
+    ground, grid, centerpiece, entities,
+    speed: 1, hueA: 205, hueB: 345,
+    addUpdate, removeUpdate, addEntity, clearCenterpiece, setSky,
+  };
+
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  const clock = new THREE.Clock();
+  let elapsed = 0;
+  function animate() {
+    requestAnimationFrame(animate);
+    const dt = Math.min(clock.getDelta(), 0.05) * (window.__STAGE__.speed || 1);
+    elapsed += dt;
+
+    if (centerpiece.visible) {
+      core.rotation.y += dt * 0.45;
+      core.rotation.x = Math.sin(elapsed * 0.7) * 0.22;
+      core.position.y = 2.6 + Math.sin(elapsed * 1.4) * 0.25;
+      ring.rotation.z -= dt * 0.6;
+      ring.position.y = core.position.y;
+    }
+
+    for (const fn of updates.values()) {
+      try { fn(dt, elapsed); } catch (_) {}
+    }
+
+    controls.update();
+    renderer.render(scene, camera);
+  }
+  animate();
+})();
 </script>
 </body>
 </html>`);

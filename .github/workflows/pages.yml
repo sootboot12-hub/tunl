@@ -27,8 +27,8 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install Supabase JS client
-        run: npm ci --omit=dev
+      - name: Install dependencies
+        run: npm ci
 
       - name: Assemble static site bundle
         run: |
@@ -39,6 +39,7 @@ jobs:
           cp skills/tunl-coordinate/SKILL.md _site/SKILL.md
           cp skills/tunl-coordinate/scripts/tunl.mjs _site/tunl.mjs
           cp node_modules/@supabase/supabase-js/dist/umd/supabase.js _site/vendor/supabase.js
+          node scripts/build-three-vendor.mjs _site/vendor/three.min.js
           VER="${GITHUB_SHA:0:7}"
           BUILD_VER="v2.0.${GITHUB_RUN_NUMBER}"
           sed -i "s|landing\.css?v=1|landing.css?v=${VER}|g; s|landing\.js?v=1|landing.js?v=${VER}|g" _site/index.html
