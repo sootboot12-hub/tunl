@@ -1,18 +1,12 @@
 // tunl Relay Edge Router — Cloudflare Worker
-// Supports 3 deployment modes with ZERO changes to shipped games:
+// Supports 2 deployment modes with ZERO changes to shipped games:
 //   1. RELAY_MODE="proxy" (default, CF Free $0/mo):
-//        - Proxies wss://tunl.ac/ws -> UPSTREAM_WS_URL (standalone Rust VPS relay) or Supabase Realtime
-//        - Proxies https://tunl.ac/mp/* -> UPSTREAM_GATE_URL (standalone Rust VPS relay) or Supabase mp-gate
-//   2. RELAY_MODE="durable-object" (CF Workers Paid $5/mo, zero Supabase Realtime):
-//        - Routes wss://tunl.ac/ws?room=mp:<game>:<room> directly to per-room TunlRoom Durable Objects
-//          using the WebSocket Hibernation API (20:1 WS message ratio, $0 outbound fan-out)
-//   3. Hybrid VPS Direct Cutover:
-//        - Set TUNL_MP_WS_URL="wss://ws.tunl.ac/ws" so /mp/v1/connect directs clients straight to a
-//          DNS-only $5/mo regional Rust VPS (~35ms Mumbai / local ping, zero CF Free detour).
-
-import { TunlRoom } from './room-do.js';
-
-export { TunlRoom };
+//        - Proxies wss://tunl.ac/ws -> Supabase Realtime (or UPSTREAM_WS_URL Rust VPS)
+//        - Proxies https://tunl.ac/mp/* -> Supabase mp-gate (or UPSTREAM_GATE_URL Rust VPS)
+//        - Proxies https://tunl.ac/a2a/* -> Supabase a2a-relay (or UPSTREAM_COORD_URL Rust VPS)
+//   2. VPS Direct Cutover (`node deploy.mjs --vps`):
+//        - Advertises direct ws.tunl.ac endpoints on /mp/health so all browsers, games, and AI agents
+//          connect straight to your standalone Rust VPS with zero Cloudflare proxy hop.
 
 const DEFAULT_SUPABASE_HOST = 'pqrrgnvjocofeazswerw.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
@@ -98,14 +92,6 @@ function buildUpstreamHeaders(requestHeaders, { isWebSocket = false, apiKey = ''
   return headers;
 }
 
-function cleanRoomKey(raw) {
-  const s = String(raw || '')
-    .trim()
-    .replace(/[^a-zA-Z0-9:_-]/g, '')
-    .slice(0, 80);
-  return s || 'global-shard-0';
-}
-
 async function handleWebSocket(request, url, env, config, fetchImpl) {
   const upgrade = request.headers.get('Upgrade');
   if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
@@ -123,13 +109,6 @@ async function handleWebSocket(request, url, env, config, fetchImpl) {
         },
       },
     );
-  }
-
-  // Mode 2: Native Cloudflare Durable Object room shard (zero Supabase Realtime!)
-  if (config.relayMode === 'durable-object' && env?.TUNL_ROOM) {
-    const roomKey = cleanRoomKey(url.searchParams.get('room'));
-    const stub = env.TUNL_ROOM.get(env.TUNL_ROOM.idFromName(roomKey));
-    return stub.fetch(request);
   }
 
   // Mode 1A: Proxy to standalone Rust relay (e.g. UPSTREAM_WS_URL=https://ws.tunl.ac/ws)

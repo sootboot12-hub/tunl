@@ -90,7 +90,7 @@ Environment=PORT=8080
 Environment=TUNL_REGION=${REGION}
 Environment=TUNL_PUBLIC_WEB_URL=${PUBLIC_WEB_URL}
 Environment=TUNL_PUBLIC_WS_URL=wss://${DOMAIN}/ws
-Environment=TUNL_COORD_STORE_PATH=${DATA_DIR}/coord-state.json
+Environment=TUNL_COORD_STORE_PATH=${DATA_DIR}/coord.db
 Environment=TUNL_DEFAULT_MAX_CCU=${MAX_CCU}
 Environment=TUNL_MAX_MSG_BYTES=${MAX_MSG_BYTES}
 Environment=TUNL_RATE_PER_SEC=${RATE_PER_SEC}
@@ -129,7 +129,7 @@ echo "  Health:    https://${DOMAIN}/health"
 echo "  Stats:     https://${DOMAIN}/mp/v1/stats"
 echo "  WS:        wss://${DOMAIN}/ws"
 echo "  Swarm API: https://${DOMAIN}/v1/health"
-echo "  State:     ${DATA_DIR}/coord-state.json"
+echo "  State:     ${DATA_DIR}/coord.db (SQLite WAL)"
 echo ""
 echo "Final step — cut over ALL tunl.ac browsers, games & AI agents (zero Pages rebuild!):"
 echo "  cd ~/tunl/worker && CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --vps"

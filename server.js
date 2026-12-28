@@ -5,15 +5,6 @@ const path = require('node:path');
 const ROOT_DIR = __dirname;
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const SKILLS_DIR = path.join(ROOT_DIR, 'skills');
-const SUPABASE_UMD_PATH = path.join(
-  ROOT_DIR,
-  'node_modules',
-  '@supabase',
-  'supabase-js',
-  'dist',
-  'umd',
-  'supabase.js'
-);
 
 function loadDotEnv(filePath) {
   if (!fs.existsSync(filePath)) return;
@@ -93,38 +84,12 @@ function serveFile(res, filePath, contentTypeOverride) {
   });
 }
 
-function getSupabaseEnvConfig() {
-  const rawUrl = (process.env.SUPABASE_URL || '').trim();
-  const rawKey = (process.env.SUPABASE_ANON_KEY || '').trim();
-  const isPlaceholder =
-    !rawUrl ||
-    !rawKey ||
-    rawUrl.includes('YOUR_PROJECT_REF') ||
-    rawKey.includes('YOUR_SUPABASE_ANON_KEY');
-  return {
-    supabaseUrl: isPlaceholder ? '' : rawUrl,
-    supabaseAnonKey: isPlaceholder ? '' : rawKey,
-    configured: !isPlaceholder,
-  };
-}
-
 const server = http.createServer((req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(parsedUrl.pathname);
 
   if (req.method === 'GET' && pathname === '/api/health') {
-    return sendJson(res, 200, {
-      ok: true,
-      supabaseConfigured: getSupabaseEnvConfig().configured,
-    });
-  }
-
-  if (req.method === 'GET' && pathname === '/api/config') {
-    return sendJson(res, 200, getSupabaseEnvConfig());
-  }
-
-  if (req.method === 'GET' && pathname === '/vendor/supabase.js') {
-    return serveFile(res, SUPABASE_UMD_PATH, 'application/javascript; charset=utf-8');
+    return sendJson(res, 200, { ok: true });
   }
 
   // Mirror GitHub Pages root copies of SKILL.md, tunl.mjs, and /skills/*
@@ -193,4 +158,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, getSupabaseEnvConfig };
+module.exports = { server };

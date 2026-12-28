@@ -1578,15 +1578,6 @@ function initWarRoomHandlers() {
 // ---------------------------------------------------------------------------
 
 async function boot() {
-  try {
-    const res = await fetch('../config.json', { cache: 'no-store' });
-    if (res.ok) {
-      const cfg = await res.json();
-      if (cfg.supabaseUrl) state.apiBase = `${cfg.supabaseUrl.replace(/\/+$/, '')}/functions/v1/a2a-relay`;
-      if (cfg.supabaseAnonKey) state.anonKey = cfg.supabaseAnonKey;
-    }
-  } catch {}
-
   // Auto-discover standalone Rust VPS relay when active on /mp/health
   if (!/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(location.origin)) {
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;

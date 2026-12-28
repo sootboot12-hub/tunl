@@ -80,6 +80,11 @@ export class TunlMpBridge {
     this._lastSharedSentAt = 0;
     this._pendingShared = false;
 
+    // Per-frame iframe player-state batching (collapses 20-player bursts to 1 postMessage/frame)
+    this._playersRaf = null;
+    this._playersTimer = null;
+    this._playersDirty = false;
+
     // Event burst limiter & cross-transport deduplication (BroadcastChannel + WebSocket)
     this._eventTokens = EVENT_BURST_CAP;
     this._eventLastRefill = Date.now();
@@ -151,7 +156,37 @@ export class TunlMpBridge {
     }
   }
 
+  _cancelPlayersBatch() {
+    if (this._playersRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this._playersRaf);
+      this._playersRaf = null;
+    }
+    if (this._playersTimer !== null) {
+      clearTimeout(this._playersTimer);
+      this._playersTimer = null;
+    }
+    this._playersDirty = false;
+  }
+
+  _schedulePlayersPush() {
+    this._playersDirty = true;
+    if (this._playersRaf !== null || this._playersTimer !== null) return;
+    const flush = () => {
+      this._playersRaf = null;
+      this._playersTimer = null;
+      if (!this._playersDirty || this.closed) return;
+      this._playersDirty = false;
+      this._pushPlayers();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      this._playersRaf = requestAnimationFrame(flush);
+    } else {
+      this._playersTimer = setTimeout(flush, 16);
+    }
+  }
+
   _pushPlayers(meta = {}) {
+    this._cancelPlayersBatch();
     this.onDispatch({
       type: 'tunl_mp_players',
       connected: this.connected,
@@ -200,9 +235,26 @@ export class TunlMpBridge {
     this._connect();
   }
 
-  switchRoom(nextRoomCode) {
+  switchRoom(nextRoomCode, nextWsUrl = '') {
     const clean = cleanRoomCode(nextRoomCode);
-    if (!clean || clean === this.roomCode) return;
+    if (!clean) return;
+    const prevWsUrl = this.wsUrl;
+    if (nextWsUrl) {
+      this.wsUrl = nextWsUrl;
+    } else if (this.wsUrl && /[?&]room=/i.test(this.wsUrl)) {
+      // Never retain the previous room's ?room= shard query param across switches
+      try {
+        const u = new URL(this.wsUrl);
+        u.searchParams.delete('room');
+        this.wsUrl = u.toString();
+      } catch {}
+    }
+    if (clean === this.roomCode) {
+      if (this.active && this.wsUrl !== prevWsUrl) {
+        this._openWs();
+      }
+      return;
+    }
     const wasActive = this.active;
     this.disconnect();
     this.roomCode = clean;
@@ -229,6 +281,7 @@ export class TunlMpBridge {
     this.closed = true;
     this.active = false;
     this.connected = false;
+    this._cancelPlayersBatch();
     clearInterval(this.keepaliveTimer);
     clearTimeout(this._stateTimer);
     clearTimeout(this._sharedTimer);
@@ -512,7 +565,7 @@ export class TunlMpBridge {
         });
         this._recomputeHost(false);
       }
-      this._pushPlayers();
+      this._schedulePlayersPush();
       return;
     }
 

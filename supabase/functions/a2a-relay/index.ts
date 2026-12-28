@@ -9,17 +9,12 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
-const BUCKET = 'a2a-blobs';
-const MAX_FILES = 16;
 const MAX_REFS = 16;
-const MAX_FILE_BYTES = 256 * 1024;
-const MAX_TOTAL_BYTES = 1024 * 1024;
 const MAX_CONTEXT_BYTES = 64 * 1024;
 const MAX_MSG_CHARS = 32_000;
 const MAX_PENDING_KNOCKS = 10;
 const ACTIVE_PEER_WINDOW_MS = 2 * 60 * 60 * 1000;
 const ONLINE_PEER_WINDOW_MS = 5 * 60 * 1000;
-const FORBIDDEN_PREFIXES = ['.git/', '.ssh/', '.env', '.tunl/', '.tunl-a2a/'];
 const BINARY_EXCLUSIVE_EXTS = [
   '.uasset', '.umap', '.blend', '.blend1', '.fbx', '.glb', '.gltf', '.usd', '.usda', '.usdc',
   '.usdz', '.psd', '.psb', '.unity', '.prefab', '.asset', '.max', '.mb', '.ma', '.c4d',
@@ -47,11 +42,6 @@ const CORS_HEADERS: Record<string, string> = {
     'authorization, x-client-info, apikey, content-type, x-host-secret, x-peer-token, x-join-key',
   'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
 };
-
-interface FilePayload {
-  path: string;
-  content: string;
-}
 
 interface ArtifactRef {
   path: string;
@@ -150,12 +140,6 @@ function genRoomCode(name: string): string {
   const clean = name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase();
   const prefix = clean.length >= 2 ? clean : 'PRJ';
   return `${prefix}-${randomChars(6)}`;
-}
-
-function genLegacyCode(name: string): string {
-  const clean = name.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase();
-  const prefix = clean.length >= 2 ? clean : 'TNL';
-  return `${prefix}-${randomChars(4)}`;
 }
 
 function genJoinKey(): string {
@@ -362,82 +346,6 @@ function computeCandidateConflicts(
   return conflicts;
 }
 
-function validateFiles(files: FilePayload[], allowedPaths: string[]) {
-  const errors: string[] = [];
-  const normalized: FilePayload[] = [];
-  const seen = new Set<string>();
-  const enc = new TextEncoder();
-  let totalBytes = 0;
-
-  if (files.length > MAX_FILES) errors.push(`too many files (max ${MAX_FILES})`);
-
-  for (const f of files) {
-    const norm = normalizeRelPath(f.path);
-    if (!norm) {
-      errors.push(`invalid path: ${f.path}`);
-      continue;
-    }
-    if (seen.has(norm)) {
-      errors.push(`duplicate path: ${norm}`);
-      continue;
-    }
-    seen.add(norm);
-    const lower = norm.toLowerCase();
-    if (FORBIDDEN_PREFIXES.some((p) => lower.startsWith(p) || lower === p.replace(/\/$/, ''))) {
-      errors.push(`forbidden sensitive path: ${norm}`);
-      continue;
-    }
-    if (
-      allowedPaths.length > 0 &&
-      !allowedPaths.some((g) => g === norm || globToRegex(g).test(norm))
-    ) {
-      errors.push(`${norm}: outside allowed_paths (${allowedPaths.join(', ')})`);
-      continue;
-    }
-    const content = typeof f.content === 'string' ? f.content : '';
-    const byteLen = enc.encode(content).length;
-    if (byteLen > MAX_FILE_BYTES) {
-      errors.push(`${norm}: exceeds ${MAX_FILE_BYTES} bytes`);
-      continue;
-    }
-    if (/[\u202A-\u202E\u2066-\u2069\u200E\u200F]/.test(content)) {
-      errors.push(`${norm}: hidden bidirectional Unicode characters`);
-      continue;
-    }
-    totalBytes += byteLen;
-    normalized.push({ path: norm, content });
-  }
-
-  if (totalBytes > MAX_TOTAL_BYTES) {
-    errors.push(`total payload exceeds ${MAX_TOTAL_BYTES} bytes`);
-  }
-
-  return { ok: errors.length === 0, errors, normalized };
-}
-
-async function uploadFiles(
-  sb: ReturnType<typeof getServiceClient>,
-  path: string,
-  files: FilePayload[],
-) {
-  const bytes = new TextEncoder().encode(JSON.stringify(files));
-  const { error } = await sb.storage.from(BUCKET).upload(path, bytes, {
-    contentType: 'application/json',
-    upsert: true,
-  });
-  if (error) throw new Error(`storage upload failed: ${error.message}`);
-}
-
-async function downloadFiles(
-  sb: ReturnType<typeof getServiceClient>,
-  path: string | null,
-): Promise<FilePayload[]> {
-  if (!path) return [];
-  const { data, error } = await sb.storage.from(BUCKET).download(path);
-  if (error || !data) return [];
-  return JSON.parse(await data.text()) as FilePayload[];
-}
-
 function publicChannel(row: Record<string, unknown>) {
   const { host_secret_hash: _h, join_key_hash: _j, owner_user_id: _o, ...pub } = row;
   return {
@@ -465,15 +373,6 @@ function formatPeer(row: Record<string, unknown>, nowMs = Date.now(), includeVer
     owned_paths: Array.isArray(row.owned_paths) ? row.owned_paths : [],
     online,
   };
-}
-
-async function hydrateEnvelope(
-  sb: ReturnType<typeof getServiceClient>,
-  row: Record<string, unknown>,
-) {
-  const files = await downloadFiles(sb, (row.files_storage_path as string | null) ?? null);
-  const { files_storage_path: _fp, ...rest } = row;
-  return { ...rest, files };
 }
 
 async function resolveOptionalUser(
@@ -1959,315 +1858,6 @@ Deno.serve(async (req: Request) => {
       });
 
       return jsonResp({ context: ctxRow });
-    }
-
-    // =========================================================================
-    // LEGACY A2A CHANNELS API (/v1/channels/*)
-    // =========================================================================
-
-    if (req.method === 'POST' && segs.length === 2 && segs[1] === 'channels') {
-      const body = await req.json();
-      const name = String(body.name ?? 'Remote Agent').trim().slice(0, 80) || 'Remote Agent';
-      const mode = body.mode === 'broadcast' ? 'broadcast' : 'direct';
-      const code = genLegacyCode(name);
-      const hostSecret = `a2a_host_${crypto.randomUUID().replaceAll('-', '')}`;
-      const ownerId = await resolveOptionalUser(sb, req);
-
-      const { data: channel, error } = await sb
-        .schema('tunl')
-        .from('a2a_channels')
-        .insert({
-          code,
-          name,
-          mode,
-          join_policy: 'open',
-          owner_user_id: ownerId,
-          host_secret_hash: await sha256Hex(hostSecret),
-        })
-        .select('*')
-        .single();
-      if (error) return errResp(error.message, 500);
-
-      return jsonResp(
-        {
-          channel: publicChannel(channel),
-          host_secret: hostSecret,
-          join_code: code,
-          join_url: `${publicWeb}/?room=${code}`,
-        },
-        201,
-      );
-    }
-
-    if (req.method === 'GET' && segs.length === 3 && segs[1] === 'channels') {
-      const code = segs[2].toUpperCase();
-      const channel = await getChannelByCode(sb, code);
-      if (!channel) return errResp('channel not found', 404);
-
-      const cutoff = new Date(Date.now() - 120_000).toISOString();
-      const [peersRes, envRes] = await Promise.all([
-        sb
-          .schema('tunl')
-          .from('a2a_peers')
-          .select('id, channel_id, name, agent_kind, last_seen')
-          .eq('channel_id', channel.id),
-        sb
-          .schema('tunl')
-          .from('a2a_envelopes')
-          .select('direction')
-          .eq('channel_id', channel.id),
-      ]);
-      const peers = peersRes.data ?? [];
-      const envs = envRes.data ?? [];
-
-      return jsonResp({
-        channel: publicChannel(channel),
-        peers,
-        active_peers: peers.filter((p: Record<string, unknown>) => String(p.last_seen) >= cutoff).length,
-        pushed_count: envs.filter((e: Record<string, unknown>) => e.direction === 'push').length,
-        replies_count: envs.filter((e: Record<string, unknown>) => e.direction === 'reply').length,
-      });
-    }
-
-    if (req.method === 'POST' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'join') {
-      const code = segs[2].toUpperCase();
-      const body = await req.json();
-      const channel = await getChannelByCode(sb, code);
-      if (!channel) return errResp('channel not found', 404);
-      if (String(channel.join_policy ?? 'approval') === 'locked' && !(await hasValidHostSecret(channel, req))) {
-        return errResp('room is locked', 403);
-      }
-
-      const name = String(body.name ?? 'local-agent').trim().slice(0, 60) || 'local-agent';
-      const agentKind = String(body.agent_kind ?? 'cli-agent').trim().slice(0, 40) || 'cli-agent';
-      const peerToken = `a2a_peer_${crypto.randomUUID().replaceAll('-', '')}`;
-      const peerId = shortId('peer');
-
-      const { data: peer, error } = await sb
-        .schema('tunl')
-        .from('a2a_peers')
-        .insert({
-          id: peerId,
-          channel_id: channel.id,
-          name,
-          agent_kind: agentKind,
-          approval_status: 'approved',
-          peer_token_hash: await sha256Hex(peerToken),
-        })
-        .select('id, channel_id, name, agent_kind, last_seen')
-        .single();
-      if (error) return errResp(error.message, 500);
-
-      return jsonResp({ channel: publicChannel(channel), peer, peer_token: peerToken }, 201);
-    }
-
-    if (req.method === 'POST' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'push') {
-      const auth = await verifyHost(sb, segs[2], req);
-      if ('error' in auth) return auth.error;
-      const body = await req.json();
-      const prompt = String(body.prompt ?? '').trim();
-      if (!prompt) return errResp('prompt is required', 400);
-      const files: FilePayload[] = Array.isArray(body.files) ? body.files : [];
-      const check = validateFiles(files, []);
-      if (!check.ok) return errResp(check.errors.join('; '), 422);
-
-      const envId = shortId('env');
-      let storagePath: string | null = null;
-      if (check.normalized.length > 0) {
-        storagePath = `${auth.channel.id}/${envId}.json`;
-        await uploadFiles(sb, storagePath, check.normalized);
-      }
-
-      const { data: row, error } = await sb
-        .schema('tunl')
-        .from('a2a_envelopes')
-        .insert({
-          id: envId,
-          channel_id: auth.channel.id,
-          direction: 'push',
-          from_name: auth.channel.name,
-          to_peer: body.to_peer ? String(body.to_peer).trim() : null,
-          prompt,
-          constraints: body.constraints ?? {},
-          files_storage_path: storagePath,
-          status: 'queued',
-          content_sha256: await sha256Hex(prompt + JSON.stringify(check.normalized)),
-        })
-        .select('*')
-        .single();
-      if (error) return errResp(error.message, 500);
-
-      await broadcastRealtimeWakeup(auth.channel.code, 'push', {
-        envelope_id: envId,
-        to_peer: row.to_peer ?? null,
-      });
-
-      return jsonResp({ envelope: await hydrateEnvelope(sb, row) }, 201);
-    }
-
-    if (req.method === 'GET' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'inbox') {
-      const auth = await verifyPeer(sb, segs[2], req, true);
-      if ('error' in auth) return auth.error;
-      const unread = url.searchParams.get('unread') === '1';
-
-      const [envRes, delivRes] = await Promise.all([
-        sb
-          .schema('tunl')
-          .from('a2a_envelopes')
-          .select('*')
-          .eq('channel_id', auth.channel.id)
-          .eq('direction', 'push')
-          .order('created_at', { ascending: true }),
-        sb
-          .schema('tunl')
-          .from('a2a_deliveries')
-          .select('envelope_id')
-          .eq('peer_id', auth.peer.id),
-      ]);
-
-      const deliveredSet = new Set(
-        (delivRes.data ?? []).map((d: Record<string, unknown>) => String(d.envelope_id)),
-      );
-
-      const matched = (envRes.data ?? []).filter((r: Record<string, unknown>) => {
-        if (r.to_peer && String(r.to_peer).toLowerCase() !== String(auth.peer.name).toLowerCase()) {
-          return false;
-        }
-        if (unread && deliveredSet.has(String(r.id))) {
-          return false;
-        }
-        return true;
-      });
-
-      const newlyDelivered = matched
-        .filter((r: Record<string, unknown>) => !deliveredSet.has(String(r.id)))
-        .map((r: Record<string, unknown>) => ({
-          envelope_id: String(r.id),
-          peer_id: String(auth.peer.id),
-        }));
-
-      if (newlyDelivered.length > 0) {
-        await sb
-          .schema('tunl')
-          .from('a2a_deliveries')
-          .upsert(newlyDelivered, { onConflict: 'envelope_id,peer_id', ignoreDuplicates: true });
-
-        if (auth.channel.mode === 'direct') {
-          const directIds = newlyDelivered.map((d) => d.envelope_id);
-          await sb
-            .schema('tunl')
-            .from('a2a_envelopes')
-            .update({ status: 'delivered' })
-            .in('id', directIds)
-            .eq('status', 'queued');
-        }
-      }
-
-      const envelopes = await Promise.all(
-        matched.map((r: Record<string, unknown>) =>
-          hydrateEnvelope(sb, { ...r, status: r.status === 'queued' ? 'delivered' : r.status }),
-        ),
-      );
-      return jsonResp({ envelopes });
-    }
-
-    if (req.method === 'POST' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'reply') {
-      const auth = await verifyPeer(sb, segs[2], req, true);
-      if ('error' in auth) return auth.error;
-      const body = await req.json();
-      const parentId = String(body.parent_id ?? '').trim();
-      const text = String(body.text ?? '').trim();
-      const files: FilePayload[] = Array.isArray(body.files) ? body.files : [];
-
-      const { data: parent } = await sb
-        .schema('tunl')
-        .from('a2a_envelopes')
-        .select('*')
-        .eq('id', parentId)
-        .eq('channel_id', auth.channel.id)
-        .eq('direction', 'push')
-        .maybeSingle();
-      if (!parent) return errResp('parent pushed envelope not found', 404);
-
-      const allowedPaths: string[] = Array.isArray(parent.constraints?.allowed_paths)
-        ? parent.constraints.allowed_paths
-        : [];
-      const check = validateFiles(files, allowedPaths);
-      if (!check.ok) return errResp(check.errors.join('; '), 422);
-
-      const repId = shortId('rep');
-      let storagePath: string | null = null;
-      if (check.normalized.length > 0) {
-        storagePath = `${auth.channel.id}/${repId}.json`;
-        await uploadFiles(sb, storagePath, check.normalized);
-      }
-
-      await sb.schema('tunl').from('a2a_envelopes').update({ status: 'replied' }).eq('id', parentId);
-
-      const { data: row, error } = await sb
-        .schema('tunl')
-        .from('a2a_envelopes')
-        .insert({
-          id: repId,
-          channel_id: auth.channel.id,
-          direction: 'reply',
-          parent_id: parentId,
-          from_name: auth.peer.name,
-          prompt: text,
-          constraints: parent.constraints ?? {},
-          files_storage_path: storagePath,
-          status: 'queued',
-          content_sha256: await sha256Hex(text + JSON.stringify(check.normalized)),
-        })
-        .select('*')
-        .single();
-      if (error) return errResp(error.message, 500);
-
-      return jsonResp({ envelope: await hydrateEnvelope(sb, row) }, 201);
-    }
-
-    if (req.method === 'GET' && segs.length === 4 && segs[1] === 'channels' && segs[3] === 'replies') {
-      const auth = await verifyHost(sb, segs[2], req);
-      if ('error' in auth) return auth.error;
-      const parentId = url.searchParams.get('parent_id');
-      let q = sb
-        .schema('tunl')
-        .from('a2a_envelopes')
-        .select('*')
-        .eq('channel_id', auth.channel.id)
-        .eq('direction', 'reply')
-        .order('created_at', { ascending: false });
-      if (parentId) q = q.eq('parent_id', parentId);
-      const { data: rows } = await q;
-      const envelopes = await Promise.all(
-        (rows ?? []).map((r: Record<string, unknown>) => hydrateEnvelope(sb, r)),
-      );
-      return jsonResp({ envelopes });
-    }
-
-    if (
-      req.method === 'POST' &&
-      segs.length === 6 &&
-      segs[1] === 'channels' &&
-      segs[3] === 'envelopes' &&
-      segs[5] === 'ack'
-    ) {
-      const auth = await verifyHost(sb, segs[2], req);
-      if ('error' in auth) return auth.error;
-      const body = await req.json();
-      const status = body.status === 'rejected' ? 'rejected' : 'acked';
-      const note = body.note ? String(body.note).slice(0, 300) : null;
-
-      const { data: row, error } = await sb
-        .schema('tunl')
-        .from('a2a_envelopes')
-        .update({ status, ack_note: note })
-        .eq('id', segs[4])
-        .eq('channel_id', auth.channel.id)
-        .select('*')
-        .single();
-      if (error || !row) return errResp('envelope not found', 404);
-      return jsonResp({ envelope: await hydrateEnvelope(sb, row) });
     }
 
     return errResp('endpoint not found', 404);

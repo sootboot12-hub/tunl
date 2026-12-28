@@ -16,6 +16,7 @@ const targets = [
   'live/coord.js',
   'live/mp-bridge.js',
   'live/plugins.js',
+  'live/sculta-worker.js',
 ];
 
 let totalBefore = 0;

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const BIN_PATH = path.join(__dirname, 'target', 'release', 'tunl-relay');
+const BIN_PATH = process.env.TUNL_RELAY_BIN || path.join(__dirname, 'target', 'release', 'tunl-relay');
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -73,6 +74,9 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${port}`;
   const wsBaseUrl = `ws://127.0.0.1:${port}/ws`;
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tunl-relay-test-'));
+  const coordDbPath = path.join(tmpDir, 'coord.db');
+
   const proc = spawn(BIN_PATH, ['--web-dir', path.join(__dirname, '..', 'public')], {
     env: {
       ...process.env,
@@ -81,6 +85,7 @@ async function main() {
       TUNL_REGION: 'test-local',
       TUNL_DEFAULT_MAX_CCU: '3',
       TUNL_GAME_LIMITS: JSON.stringify({ 'bench-game': 100 }),
+      TUNL_COORD_STORE_PATH: coordDbPath,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -602,6 +607,7 @@ async function main() {
     console.log(`\nAll ${passed} Rust relay tests passed!`);
   } finally {
     proc.kill('SIGTERM');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     if (stderr.trim()) console.error('Relay stderr:', stderr);
   }
 }

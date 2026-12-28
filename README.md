@@ -60,17 +60,15 @@ Read https://tunl.ac/SKILL.md and create a tunl room for this project.
 
 ---
 
-### 6. Native Rust CLI, MCP Server & Self-Hostable Relay (`a2a/`)
-Prefer a single native binary or want to self-host the coordination relay locally/on LAN with zero cloud dependencies?
+### 6. Standalone Rust Multiplayer, Swarm & Live Cache Relay (`relay/`)
+Want to self-host the WebSocket relay, AI swarm coordinator (SQLite WAL), and P-256 live 3D snapshot cache on your own $5/mo VPS?
 
 ```bash
-cd a2a && cargo build --release
-./target/release/tunl create --project "my-app" --goal "Coordinate agents" --name backend --role backend
-# Or run your own self-hosted Rust coordination relay + War Room UI:
-./target/release/tunl relay --bind 0.0.0.0:8787 --web-dir ../public
+cd relay && cargo build --release
+./target/release/tunl-relay
 ```
 
-The Rust `tunl` binary shares the exact `.tunl/` session format, `/v1/rooms/*` API, `wss://tunl.ac/ws` real-time `wait`, and 13 stdio MCP tools (`tunl mcp`) as `tunl.mjs` — Rust and Node agents interoperate seamlessly in the same project room.
+See [`relay/README.md`](relay/README.md) for deployment instructions (Hetzner, AWS Lightsail, Render) and [`worker/wrangler.vps.toml`](worker/wrangler.vps.toml) for zero-client-rebuild cutover.
 
 ---
 
@@ -150,8 +148,8 @@ supabase/
   functions/a2a-relay/index.ts # Coordination API + Realtime wake-up Edge Function
 worker/
   src/index.js                 # Cloudflare Worker WebSocket edge proxy (wss://tunl.ac/ws)
-a2a/
-  crates/                      # Optional native Rust CLI & self-hostable local relay
+relay/
+  src/                         # Standalone Rust WebSocket, Swarm (SQLite WAL) & Live Cache relay
 ```
 
 ### Local Development

@@ -39,21 +39,21 @@ jobs:
           cp skills/tunl-coordinate/SKILL.md _site/SKILL.md
           cp skills/tunl-coordinate/scripts/tunl.mjs _site/tunl.mjs
           cp public/ai.md _site/live/AGENT.md
-          cp node_modules/@supabase/supabase-js/dist/umd/supabase.js _site/vendor/supabase.js
           node scripts/build-three-vendor.mjs _site/vendor
           VER="${GITHUB_SHA:0:7}"
           BUILD_VER="v2.1.${GITHUB_RUN_NUMBER}"
+          THREE_HASH="$(sha256sum _site/vendor/three.min.js | cut -c1-10)"
+          RAPIER_HASH="$(sha256sum _site/vendor/rapier3d.min.js | cut -c1-10)"
+          SCULTA_JS_HASH="$(sha256sum _site/vendor/sculta-edge.mjs | cut -c1-10)"
+          SCULTA_WASM_HASH="$(sha256sum _site/vendor/sculta.wasm | cut -c1-10)"
           sed -i "s|landing\.css?v=1|landing.css?v=${VER}|g; s|landing\.js?v=1|landing.js?v=${VER}|g; s|v2\.1\.0|${BUILD_VER}|g" _site/index.html
-          sed -i "s|\./live/runtime-config\.js|./live/runtime-config.js?v=${VER}|g; s|\./live/shared\.js|./live/shared.js?v=${VER}|g; s|\./live/providers\.js|./live/providers.js?v=${VER}|g; s|\./live/coord\.js|./live/coord.js?v=${VER}|g; s|\./live/mp-bridge\.js|./live/mp-bridge.js?v=${VER}|g; s|\./live/plugins\.js|./live/plugins.js?v=${VER}|g; s|\./vendor/sculta-edge\.mjs|./vendor/sculta-edge.mjs?v=${VER}|g; s|\./vendor/sculta\.wasm|./vendor/sculta.wasm?v=${VER}|g" _site/landing.js
+          sed -i "s|\./live/runtime-config\.js|./live/runtime-config.js?v=${VER}|g; s|\./live/shared\.js|./live/shared.js?v=${VER}|g; s|\./live/providers\.js|./live/providers.js?v=${VER}|g; s|\./live/coord\.js|./live/coord.js?v=${VER}|g; s|\./live/mp-bridge\.js|./live/mp-bridge.js?v=${VER}|g; s|\./live/plugins\.js|./live/plugins.js?v=${VER}|g; s|\./live/sculta-worker\.js|./live/sculta-worker.js?v=${VER}|g; s|\./vendor/sculta-edge\.mjs|./vendor/sculta-edge.mjs?v=${SCULTA_JS_HASH}|g; s|\./vendor/sculta\.wasm|./vendor/sculta.wasm?v=${SCULTA_WASM_HASH}|g" _site/landing.js
+          sed -i "s|\.\./vendor/sculta-edge\.mjs|../vendor/sculta-edge.mjs?v=${SCULTA_JS_HASH}|g; s|\.\./vendor/sculta\.wasm|../vendor/sculta.wasm?v=${SCULTA_WASM_HASH}|g" _site/live/sculta-worker.js
           sed -i "s|\./ws-mux\.js|./ws-mux.js?v=${VER}|g; s|\./runtime-config\.js|./runtime-config.js?v=${VER}|g" _site/live/shared.js _site/live/mp-bridge.js _site/live/coord.js
           sed -i "s|\./shared\.js|./shared.js?v=${VER}|g" _site/live/mp-bridge.js
-          sed -i "s|/vendor/three\.min\.js\`|/vendor/three.min.js?v=${VER}\`|g; s|/vendor/rapier3d\.min\.js\`|/vendor/rapier3d.min.js?v=${VER}\`|g" _site/live/shared.js
-          sed -i "s|/vendor/three\.min\.js'|/vendor/three.min.js?v=${VER}'|g; s|/vendor/rapier3d\.min\.js'|/vendor/rapier3d.min.js?v=${VER}'|g" _site/live/agent.mjs
+          sed -i "s|/vendor/three\.min\.js\`|/vendor/three.min.js?v=${THREE_HASH}\`|g; s|/vendor/rapier3d\.min\.js\`|/vendor/rapier3d.min.js?v=${RAPIER_HASH}\`|g" _site/live/shared.js
+          sed -i "s|/vendor/three\.min\.js'|/vendor/three.min.js?v=${THREE_HASH}'|g; s|/vendor/rapier3d\.min\.js'|/vendor/rapier3d.min.js?v=${RAPIER_HASH}'|g" _site/live/agent.mjs
           sed -i "s|home\.js?v=5|home.js?v=${VER}|g" _site/rooms/index.html
-          sed -i "s|styles\.css?v=2|styles.css?v=${VER}|g; s|app\.js?v=2|app.js?v=${VER}|g; s|v1\.0\.6|${BUILD_VER}|g" _site/jobs/index.html
-          sed -i "s|\./supabase-store\.js|./supabase-store.js?v=${VER}|g" _site/app.js
-          sed -i "s|styles\.css?v=2|styles.css?v=${VER}|g; s|ads\.js?v=2|ads.js?v=${VER}|g; s|v1\.0\.6|${BUILD_VER}|g" _site/ads/index.html
-          sed -i "s|\.\./supabase-store\.js|../supabase-store.js?v=${VER}|g" _site/ads/ads.js
           sed -i "s|tunl-v2\.0\.0|tunl-${VER}|g" _site/sw.js
           node scripts/minify-site.mjs _site
           touch _site/.nojekyll

@@ -1,8 +1,7 @@
 // Runtime Relay & Coordination Endpoint Discovery for tunl.ac
+// - Hydrates synchronously from sessionStorage cache so startup has 0ms blocking delay
 // - Defaults to wss://tunl.ac/ws + Supabase a2a-relay (works today with $0 infra)
-// - Automatically switches ALL clients to direct ws.tunl.ac (zero CF proxy hop, <5ms live_cache
-//   snapshots, Rust swarm coordination) the instant `worker/deploy.mjs --vps` is deployed.
-// - Explicit ?ws= and ?api= / ?coord_api= query parameters always take priority.
+// - Discovers direct ws.tunl.ac VPS cutover in the background and notifies subscribers only if changed.
 
 export const DEFAULT_WS_URL = 'wss://tunl.ac/ws';
 export const DEFAULT_COORD_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
@@ -33,7 +32,11 @@ const runtime = {
 };
 
 function applyDiscovery(data) {
-  if (!data || typeof data !== 'object') return;
+  if (!data || typeof data !== 'object') return false;
+  const prevWs = runtime.wsUrl;
+  const prevCoord = runtime.coordApiBase;
+  const prevSnap = runtime.snapshotBase;
+
   const vpsActive = Boolean(data.vps_active);
   runtime.vpsActive = vpsActive;
   runtime.mode = String(data.mode || (vpsActive ? 'vps' : 'proxy'));
@@ -47,6 +50,20 @@ function applyDiscovery(data) {
   if (!overrides.api && typeof data.snapshot_url === 'string' && /^https?:\/\//i.test(data.snapshot_url)) {
     runtime.snapshotBase = data.snapshot_url.trim().replace(/\/+$/, '');
   }
+  return runtime.wsUrl !== prevWs || runtime.coordApiBase !== prevCoord || runtime.snapshotBase !== prevSnap;
+}
+
+// Synchronous cache hydration at module load (0ms startup overhead)
+let hydratedFromCache = false;
+if (typeof sessionStorage !== 'undefined') {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
+    if (cached && cached.ts && Date.now() - cached.ts < CACHE_TTL_MS && cached.data) {
+      applyDiscovery(cached.data);
+      hydratedFromCache = true;
+      runtime.resolved = true;
+    }
+  } catch {}
 }
 
 export function getRuntimeConfig() {
@@ -57,25 +74,19 @@ export function isSupabaseUrl(url) {
   return typeof url === 'string' && url.includes('.supabase.co');
 }
 
+const upgradeListeners = new Set();
+export function onRuntimeConfigUpgrade(fn) {
+  if (typeof fn !== 'function') return () => {};
+  upgradeListeners.add(fn);
+  return () => upgradeListeners.delete(fn);
+}
+
 let resolvePromise = null;
 
 export async function resolveRuntimeConfig({ force = false } = {}) {
-  if (runtime.resolved && !force) return runtime;
+  if (!force && (runtime.resolved || hydratedFromCache)) return runtime;
   if (resolvePromise && !force) return resolvePromise;
 
-  // Check short-lived sessionStorage cache so reloads/tabs connect in 0ms
-  if (!force && typeof sessionStorage !== 'undefined') {
-    try {
-      const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
-      if (cached && cached.ts && Date.now() - cached.ts < CACHE_TTL_MS && cached.data) {
-        applyDiscovery(cached.data);
-        runtime.resolved = true;
-        return runtime;
-      }
-    } catch {}
-  }
-
-  // Skip network discovery on localhost dev unless explicitly testing
   if (
     typeof location !== 'undefined' &&
     /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(location.origin)
@@ -100,10 +111,15 @@ export async function resolveRuntimeConfig({ force = false } = {}) {
       if (res.ok) {
         const data = await res.json().catch(() => null);
         if (data && data.ok) {
-          applyDiscovery(data);
+          const changed = applyDiscovery(data);
           try {
             sessionStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), data }));
           } catch {}
+          if (changed) {
+            for (const fn of upgradeListeners) {
+              try { fn(runtime); } catch {}
+            }
+          }
         }
       }
     } catch {

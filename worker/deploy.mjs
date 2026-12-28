@@ -1,9 +1,7 @@
 // Zero-dependency Cloudflare Workers REST API deployer (works on Termux ARM64 without wrangler)
-// Usage (Cloudflare Free proxy mode):
+// Usage (Cloudflare Free Supabase proxy mode):
 //   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs
-// Usage (Cloudflare Paid Durable Objects native relay mode):
-//   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --do
-// Usage (Point at your $5/mo standalone Rust VPS relay at ws.tunl.ac):
+// Usage (Point at your $5-6/mo standalone Rust VPS relay at ws.tunl.ac):
 //   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... node deploy.mjs --vps
 // Optional custom VPS host:
 //   CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... VPS_HOST=ws.tunl.ac node deploy.mjs --vps
@@ -13,7 +11,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ENABLE_DO = process.argv.includes('--do') || process.env.RELAY_MODE === 'durable-object';
 const ENABLE_VPS = process.argv.includes('--vps');
 const VPS_HOST = (process.env.VPS_HOST || 'ws.tunl.ac').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
 
@@ -30,7 +27,6 @@ const TUNL_MP_WS_URL = (process.env.TUNL_MP_WS_URL || (ENABLE_VPS ? `wss://${VPS
 const UPSTREAM_WS_URL = (process.env.UPSTREAM_WS_URL || (ENABLE_VPS ? `https://${VPS_HOST}/ws` : '')).trim();
 const UPSTREAM_GATE_URL = (process.env.UPSTREAM_GATE_URL || (ENABLE_VPS ? `https://${VPS_HOST}/mp` : '')).trim();
 const UPSTREAM_COORD_URL = (process.env.UPSTREAM_COORD_URL || (ENABLE_VPS ? `https://${VPS_HOST}` : '')).trim();
-const TUNL_DO_MAX_ROOM_CCU = (process.env.TUNL_DO_MAX_ROOM_CCU || '20').trim();
 
 const ROUTE_PATTERNS = [`${ZONE_NAME}/ws*`, `${ZONE_NAME}/mp/*`, `${ZONE_NAME}/a2a/*`];
 
@@ -52,10 +48,9 @@ async function cfFetch(endpoint, init = {}) {
 
 async function uploadWorker() {
   const indexSource = fs.readFileSync(path.join(__dirname, 'src', 'index.js'), 'utf8');
-  const roomDoSource = fs.readFileSync(path.join(__dirname, 'src', 'room-do.js'), 'utf8');
 
   const bindings = [
-    { type: 'plain_text', name: 'RELAY_MODE', text: ENABLE_DO ? 'durable-object' : 'proxy' },
+    { type: 'plain_text', name: 'RELAY_MODE', text: 'proxy' },
     { type: 'plain_text', name: 'SUPABASE_HOST', text: SUPABASE_HOST },
     { type: 'plain_text', name: 'SUPABASE_ANON_KEY', text: SUPABASE_ANON_KEY },
   ];
@@ -71,19 +66,6 @@ async function uploadWorker() {
     bindings,
   };
 
-  if (ENABLE_DO) {
-    bindings.push({ type: 'plain_text', name: 'TUNL_DO_MAX_ROOM_CCU', text: TUNL_DO_MAX_ROOM_CCU });
-    bindings.push({
-      type: 'durable_object_namespace',
-      name: 'TUNL_ROOM',
-      class_name: 'TunlRoom',
-    });
-    metadata.migrations = {
-      new_tag: 'v1',
-      new_sqlite_classes: ['TunlRoom'],
-    };
-  }
-
   const form = new FormData();
   form.append(
     'metadata',
@@ -94,17 +76,12 @@ async function uploadWorker() {
     new Blob([indexSource], { type: 'application/javascript+module' }),
     'index.js',
   );
-  form.append(
-    'room-do.js',
-    new Blob([roomDoSource], { type: 'application/javascript+module' }),
-    'room-do.js',
-  );
 
   const result = await cfFetch(`/accounts/${ACCOUNT_ID}/workers/scripts/${SCRIPT_NAME}`, {
     method: 'PUT',
     body: form,
   });
-  const modeLabel = ENABLE_DO ? 'durable-object' : (ENABLE_VPS || UPSTREAM_WS_URL || UPSTREAM_COORD_URL ? `vps (${VPS_HOST})` : 'proxy');
+  const modeLabel = ENABLE_VPS || UPSTREAM_WS_URL || UPSTREAM_COORD_URL ? `vps (${VPS_HOST})` : 'proxy';
   console.log(
     `Uploaded Worker "${SCRIPT_NAME}" (mode=${modeLabel}, etag=${result?.etag || 'ok'})`,
   );

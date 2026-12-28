@@ -1,5 +1,8 @@
 const CACHE_NAME = 'tunl-v2.0.0';
-// Keep install precache minimal (avoid double-fetching ?v= versioned bundles or unused /rooms/ scripts)
+// Persistent content-addressed vendor cache: survives app deploys so unchanged engine bundles
+// (three.min.js, sculta.wasm, rapier3d.min.js) are never re-downloaded when only UI JS changes.
+const VENDOR_CACHE_NAME = 'tunl-vendor-v1';
+
 const APP_SHELL = [
   './',
   './index.html',
@@ -22,7 +25,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== CACHE_NAME && k !== VENDOR_CACHE_NAME)
+          .map((k) => caches.delete(k))
+      )
     )
   );
   self.clients.claim();
@@ -39,24 +46,26 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/mp/') ||
     url.pathname.startsWith('/a2a/') ||
     url.pathname === '/ws' ||
-    url.pathname.startsWith('/ws/') ||
-    url.pathname.endsWith('/config.json')
+    url.pathname.startsWith('/ws/')
   ) return;
 
-  // Cache-first for icons and content-versioned (?v=<sha>) static assets (three.min.js, sculta.wasm, bundles)
-  const isVersionedImmutable = Boolean(url.searchParams.get('v')) && IMMUTABLE_EXT_RE.test(url.pathname);
-  if (url.pathname.includes('/icons/') || isVersionedImmutable) {
+  const isVendorVersioned = url.pathname.startsWith('/vendor/') && Boolean(url.searchParams.get('v'));
+  const isAppImmutable = Boolean(url.searchParams.get('v')) && IMMUTABLE_EXT_RE.test(url.pathname);
+
+  if (isVendorVersioned || url.pathname.includes('/icons/') || isAppImmutable) {
+    const targetCache = isVendorVersioned ? VENDOR_CACHE_NAME : CACHE_NAME;
     event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res && res.ok && res.type === 'basic') {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy));
-          }
-          return res;
-        });
-      })
+      caches.open(targetCache).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res && res.ok && res.type === 'basic') {
+              cache.put(req, res.clone());
+            }
+            return res;
+          });
+        })
+      )
     );
     return;
   }

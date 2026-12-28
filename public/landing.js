@@ -6,6 +6,7 @@
 import {
   resolveRuntimeConfig,
   getRuntimeConfig,
+  onRuntimeConfigUpgrade,
 } from './live/runtime-config.js';
 import {
   TUNL_WS_URL,
@@ -135,9 +136,8 @@ const paramRoom = cleanRoomCode(params.get('room') || params.get('r'));
 const paramPk = (params.get('pk') || '').trim();
 const paramMode = (params.get('mode') || '').trim().toLowerCase();
 const hashShortScalar = (hashParams.get('k') || params.get('k') || '').trim();
-const hashKeyToken = (hashParams.get('key') || params.get('key') || '').trim();
 
-if (paramRoom && !paramPk && !hashKeyToken && !hashShortScalar && !paramRoom.startsWith('LIVE-')) {
+if (paramRoom && !paramPk && !hashShortScalar && !paramRoom.startsWith('LIVE-')) {
   location.replace(`./rooms/${location.search}${location.hash}`);
 }
 
@@ -145,35 +145,13 @@ if (params.get('hud') === '0') {
   document.body.classList.add('obs-mode');
 }
 
-function decodeBase64UrlText(str) {
-  const padded = String(str || '').replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((String(str || '').length + 3) % 4);
-  const bin = atob(padded);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
-}
-
-// Parse optional #k= (short 32-byte P-256 scalar) or legacy #key= secret co-dev token
+// Parse optional #k= (short 32-byte P-256 scalar) secret co-dev token
 // Strip fragment from URL immediately so secrets never appear in the address bar on stream!
 let invitedCoDev = null;
 if (hashShortScalar && paramRoom) {
   invitedCoDev = { roomCode: paramRoom, scalarD: hashShortScalar };
   try {
     history.replaceState(null, '', `${location.pathname}${location.search}`);
-  } catch {}
-} else if (hashKeyToken) {
-  try {
-    const parsed = JSON.parse(decodeBase64UrlText(hashKeyToken));
-    if (parsed?.roomCode && parsed?.privateJwk && parsed?.publicKeyB64) {
-      invitedCoDev = {
-        roomCode: cleanRoomCode(parsed.roomCode),
-        privateJwk: parsed.privateJwk,
-        publicKeyB64: parsed.publicKeyB64,
-      };
-      try {
-        history.replaceState(null, '', `${location.pathname}${location.search}`);
-      } catch {}
-    }
   } catch {}
 }
 
@@ -273,8 +251,7 @@ function initMpBridge(roomCode) {
   if (!clean) return;
   const sharedWsUrl = buildRoomWsUrl(getRuntimeConfig().wsUrl || TUNL_WS_URL, `live:${clean}`);
   if (mpBridge) {
-    mpBridge.wsUrl = sharedWsUrl;
-    mpBridge.switchRoom(clean);
+    mpBridge.switchRoom(clean, sharedWsUrl);
     return;
   }
   mpBridge = new TunlMpBridge({
@@ -734,10 +711,12 @@ async function bootViewerMode() {
     if (type === 'render_patch') {
       renderBuildOverlay(null);
       const applied = applyHotPatch({ css: payload.css, js: payload.js, version: payload.meta.version, baseVersion: payload.baseVersion, fallbackHtml: payload.html });
-      if (!applied) {
+      if (applied) {
+        showToast(`v${payload.meta.version} patched — @${payload.meta.author}`);
+      } else {
         transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
+        showToast('Syncing latest 3D version...');
       }
-      showToast(`v${payload.meta.version} patched — @${payload.meta.author}`);
       return;
     }
     if (type === 'render_full') {
@@ -852,6 +831,16 @@ async function bootViewerMode() {
 
   transport.connect();
   tryFetchCachedSnapshot();
+  onRuntimeConfigUpgrade(() => {
+    if (!hasSynced) tryFetchCachedSnapshot();
+    const nextUrl = buildRoomWsUrl(getRuntimeConfig().wsUrl || TUNL_WS_URL, `live:${paramRoom}`);
+    if (transport.wsUrl !== nextUrl) {
+      transport.disconnect();
+      transport.wsUrl = nextUrl;
+      transport.connect();
+    }
+    initMpBridge(paramRoom);
+  });
   let syncAttempts = 0;
   const SYNC_RETRY_DELAYS = [2500, 4500, 8000, 12000, 15000];
   function scheduleViewerSyncRetry() {
@@ -1002,7 +991,6 @@ async function bootHostMode() {
   let localAgentConnected = false;
   let localAgentName = 'AI';
   let aiUrlRevealed = false;
-  let localUrlRevealed = false;
   const liveAgents = new Map(); // agentId -> { agentId, agentName, role, peerId, lastSeen }
   let coordState = { peers: [], tasks: [], context: [], conflicts: [], messages: [], latest_seq: 0 };
 
@@ -1392,11 +1380,6 @@ async function bootHostMode() {
           ? `Swarm ${state.coordCode} ready — waiting for AI agents...`
           : 'Waiting for AI agent to connect...';
     const dotClass = `dot ${onlineAgents.length > 0 ? 'connected' : 'warn'}`;
-
-    $('local-agent-dot').className = dotClass;
-    $('local-agent-status').textContent = statusText;
-    $('local-cmd-preview').value = localUrlRevealed ? getAgentSessionUrl() : getMaskedAgentSessionUrl();
-    if ($('btn-toggle-local-url')) $('btn-toggle-local-url').textContent = localUrlRevealed ? 'Hide' : 'Show';
 
     if ($('ai-modal-dot')) $('ai-modal-dot').className = dotClass;
     if ($('ai-modal-status')) $('ai-modal-status').textContent = statusText;
@@ -2389,23 +2372,28 @@ async function bootHostMode() {
   }
 
   async function dispatchPromptToSwarm(item, parsed) {
+    const targetRoom = state.roomCode;
+    const targetCoord = state.coordCode;
+    const targetSecret = state.coordHostSecret;
     let taskId = null;
-    if (state.coordCode && state.coordHostSecret) {
+    if (targetCoord && targetSecret) {
       try {
         const task = await createCoordTask({
-          coordCode: state.coordCode,
-          hostSecret: state.coordHostSecret,
+          coordCode: targetCoord,
+          hostSecret: targetSecret,
           title: parsed.cleanPrompt,
           description: `Requested by @${item.author} via ${item.source || 'tunl'}`,
           assignee: parsed.targetAgent,
           priority: 'high',
         });
+        if (state.roomCode !== targetRoom || state.coordCode !== targetCoord) return;
         if (task?.id) {
           taskId = task.id;
           refreshCoordState();
         }
       } catch {}
     }
+    if (state.roomCode !== targetRoom || state.coordCode !== targetCoord) return;
     const payload = {
       ...item,
       prompt: parsed.cleanPrompt,
@@ -2423,25 +2411,14 @@ async function bootHostMode() {
   }
 
   // ---------- AI Build Engine (Three.js Demo + Multi-Provider Streaming) ----------
-  function abortableDelay(ms, signal) {
-    return new Promise((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(new DOMException('Build skipped', 'AbortError'));
-        return;
-      }
-      const onAbort = () => {
-        clearTimeout(timer);
-        reject(new DOMException('Build skipped', 'AbortError'));
-      };
-      const timer = setTimeout(() => {
-        signal?.removeEventListener?.('abort', onAbort);
-        resolve();
-      }, ms);
-      signal?.addEventListener?.('abort', onAbort, { once: true });
-    });
+  function checkAborted(signal) {
+    if (signal?.aborted) {
+      throw new DOMException('Build skipped', 'AbortError');
+    }
   }
 
   async function runThreeDemo({ prompt, author, curObj, signal, onProgress }) {
+    checkAborted(signal);
     const lower = prompt.toLowerCase();
     const isPatch = state.renderStrategy === 'auto' && curObj &&
       /(robot|mecha|sunset|red|green|emerald|gold|blue|faster|slower|speed|lighting|sky)/i.test(lower) &&
@@ -2449,7 +2426,7 @@ async function bootHostMode() {
 
     if (isPatch && /robot|mecha/i.test(lower)) {
       onProgress({ chars: 1850, modeHint: 'patch', summary: 'Sculpting Sculta WASM 3D Mecha Robot...', preview: 'const mech = await window.SCULTA.mesh(pipe);' });
-      await abortableDelay(150, signal);
+      checkAborted(signal);
       return {
         kind: 'patch',
         summary: 'Sculpted beveled 3D Mecha Robot with Sculta WASM',
@@ -2513,7 +2490,7 @@ async function bootHostMode() {
       const keyHex = /red|sunset/.test(lower) ? '0xff8866' : /green|emerald/.test(lower) ? '0x6ee7b7' : '0x7dd3fc';
       const spd = /faster|2x|speed/.test(lower) ? 2.4 : /slower|slow/.test(lower) ? 0.45 : 1.3;
       onProgress({ chars: 260, modeHint: 'patch', summary: `3D sky & speed (${spd}x)`, preview: `window.__STAGE__.setSky(${skyHex});` });
-      await abortableDelay(140, signal);
+      checkAborted(signal);
       return {
         kind: 'patch',
         summary: `Updated 3D sky, lighting & speed (${spd}x)`,
@@ -2550,7 +2527,7 @@ for(let i=foes.length-1;i>=0;i--){const f=foes[i];f.position.z+=16*dt;f.rotation
 for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene,camera);}loop();
 </script></body></html>`;
     onProgress({ chars: html.length, modeHint: 'full', summary: 'Building playable 3D Space Shooter...', preview: 'new THREE.WebGLRenderer({ antialias: true })' });
-    await abortableDelay(200, signal);
+    checkAborted(signal);
     return { kind: 'full', summary: `Playable 3D Space Shooter for "${prompt.slice(0, 44)}"`, html };
   }
 
@@ -2814,6 +2791,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     clearTimeout(coordRefreshTimer);
     clearTimeout(syncDebounce);
     syncDebounce = null;
+    coordProvisionPromise = null;
     if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
     state.coordCode = '';
     state.coordHostSecret = '';
@@ -2823,7 +2801,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     localAgentConnected = false;
     localAgentName = 'AI';
     aiUrlRevealed = false;
-    localUrlRevealed = false;
     paused = false;
     queue.length = 0;
     pendingApproval.length = 0;
@@ -2852,10 +2829,18 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     hydrateDrawer();
     renderRecentSessionsList();
     connectRelay();
-    mpBridge?.switchRoom(state.roomCode);
+    initMpBridge(state.roomCode);
     pluginHost?.updateContext();
-    if (!$('ai-modal')?.classList.contains('hidden')) await ensureCoordRoom();
-    showToast(`New session ${state.roomCode} ready — copy the new URL for your AI swarm`);
+    if (!$('ai-modal')?.classList.contains('hidden')) {
+      const swarmOk = await ensureCoordRoom();
+      if (swarmOk) {
+        showToast(`New session ${state.roomCode} + AI swarm ready`);
+      } else {
+        showToast(`New session ${state.roomCode} created (AI swarm offline — retry Copy URL)`, true);
+      }
+      return;
+    }
+    showToast(`New session ${state.roomCode} ready`);
   }
 
   async function resumeRecentSession(entry) {
@@ -2874,7 +2859,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       hydrateDrawer();
       renderRecentSessionsList();
       connectRelay();
-      mpBridge?.switchRoom(state.roomCode);
+      initMpBridge(state.roomCode);
       pluginHost?.updateContext();
       if (state.coordCode && state.coordHostSecret) {
         connectCoordWakeup();
@@ -2922,9 +2907,9 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     aiUrlRevealed = !aiUrlRevealed;
     renderHeaderState();
   });
-  $('btn-toggle-local-url')?.addEventListener('click', () => {
-    localUrlRevealed = !localUrlRevealed;
-    renderHeaderState();
+  $('btn-settings-open-agent')?.addEventListener('click', () => {
+    closeDrawer();
+    openAiModal();
   });
   $('btn-ai-new-session')?.addEventListener('click', startNewSession);
   $('btn-ai-copy-cli')?.addEventListener('click', async () => {
@@ -3023,24 +3008,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     hydrateDrawer();
     showToast(`Cleared saved ${getProviderMeta(selectedProv).shortName} API key`);
   });
-
-  $('btn-copy-agent-url')?.addEventListener('click', (ev) => {
-    state.aiEngine = 'local';
-    persist();
-    renderHeaderState();
-    copySessionUrlWithFeedback(ev.currentTarget);
-  });
-
-  $('btn-copy-agent-cmd')?.addEventListener('click', async () => {
-    state.aiEngine = 'local';
-    persist();
-    renderHeaderState();
-    if (!state.coordCode || !state.coordJoinKey) await ensureCoordRoom();
-    const ok = await copyToClipboard(buildLocalAgentCmd());
-    showToast(ok ? 'Copied terminal bridge command (keep private)' : 'Could not copy to clipboard', !ok);
-  });
-
-  $('btn-rotate-key')?.addEventListener('click', startNewSession);
 
   $('btn-plugin-fetch')?.addEventListener('click', async () => {
     const raw = $('plugin-import-url')?.value.trim();
@@ -3231,7 +3198,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     hydrateDrawer();
     renderRecentSessionsList();
     connectRelay();
-    mpBridge?.switchRoom(next);
+    initMpBridge(next);
     pluginHost?.updateContext();
     showToast(`Switched to room ${next}`);
   });
@@ -3460,6 +3427,11 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   hydrateDrawer();
   resetToStarter(false);
   connectRelay();
+  onRuntimeConfigUpgrade(() => {
+    connectRelay();
+    initMpBridge(state.roomCode);
+    if (state.coordCode && state.coordHostSecret) connectCoordWakeup();
+  });
   if (state.coordCode && state.coordHostSecret) {
     connectCoordWakeup();
     refreshCoordState();
@@ -3475,12 +3447,45 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 }
 
-// Lazy-loaded Sculta WASM CAD/3D engine bridged safely to sandboxed iframes (keeps iframe connect-src 'none')
+// Lazy-loaded Sculta WASM CAD/3D engine — runs off-main-thread in a Web Worker (fallback to main thread if unavailable)
+let scultaWorker = null;
+let scultaWorkerFailed = false;
+let scultaWorkerSeq = 0;
+const scultaWorkerPending = new Map();
 let scultaEnginePromise = null;
 let scultaQueue = Promise.resolve();
 const scultaGlbCache = new Map();
 
-async function getScultaEngine() {
+function getScultaWorker() {
+  if (scultaWorkerFailed || typeof Worker === 'undefined') return null;
+  if (scultaWorker) return scultaWorker;
+  try {
+    const w = new Worker('./live/sculta-worker.js', { type: 'module' });
+    w.addEventListener('message', (ev) => {
+      const { id, glbBuffer, error } = ev.data || {};
+      const entry = scultaWorkerPending.get(id);
+      if (!entry) return;
+      scultaWorkerPending.delete(id);
+      if (error) entry.reject(new Error(error));
+      else entry.resolve(new Uint8Array(glbBuffer));
+    });
+    w.addEventListener('error', () => {
+      scultaWorkerFailed = true;
+      scultaWorker = null;
+      for (const [, entry] of scultaWorkerPending) {
+        entry.reject(new Error('Sculta worker unavailable'));
+      }
+      scultaWorkerPending.clear();
+    });
+    scultaWorker = w;
+    return w;
+  } catch {
+    scultaWorkerFailed = true;
+    return null;
+  }
+}
+
+async function getScultaEngineMainThread() {
   if (!scultaEnginePromise) {
     scultaEnginePromise = (async () => {
       const mod = await import('./vendor/sculta-edge.mjs');
@@ -3496,7 +3501,7 @@ async function getScultaEngine() {
   const engine = await scultaEnginePromise;
   if (engine._trapped) {
     scultaEnginePromise = null;
-    return getScultaEngine();
+    return getScultaEngineMainThread();
   }
   return engine;
 }
@@ -3511,10 +3516,35 @@ function compileScultaGlb(code, opts = {}) {
   const cached = scultaGlbCache.get(cacheKey);
   if (cached) return Promise.resolve(cached);
 
+  const worker = getScultaWorker();
+  if (worker) {
+    return new Promise((resolve, reject) => {
+      const id = ++scultaWorkerSeq;
+      scultaWorkerPending.set(id, {
+        resolve(bytes) {
+          scultaGlbCache.set(cacheKey, bytes);
+          if (scultaGlbCache.size > 32) scultaGlbCache.delete(scultaGlbCache.keys().next().value);
+          resolve(bytes);
+        },
+        reject(err) {
+          if (scultaWorkerFailed) {
+            compileScultaGlbMainThread(src, opts, part, unit, cacheKey).then(resolve, reject);
+          } else {
+            reject(err);
+          }
+        },
+      });
+      worker.postMessage({ id, code: src, opts });
+    });
+  }
+  return compileScultaGlbMainThread(src, opts, part, unit, cacheKey);
+}
+
+function compileScultaGlbMainThread(src, opts, part, unit, cacheKey) {
   const job = scultaQueue.then(async () => {
     const hit = scultaGlbCache.get(cacheKey);
     if (hit) return hit;
-    const engine = await getScultaEngine();
+    const engine = await getScultaEngineMainThread();
     const session = engine.createSession();
     try {
       session.eval(src, { strict: false, ...(unit ? { unit } : {}) });
@@ -3561,11 +3591,10 @@ window.addEventListener('message', (ev) => {
 });
 
 wireCommonUi();
-(async () => {
-  await resolveRuntimeConfig();
-  if (isViewerMode) {
-    bootViewerMode();
-  } else {
-    bootHostMode();
-  }
-})();
+// Boot immediately (0ms delay using synchronous cache/defaults); discover VPS upgrades in background
+resolveRuntimeConfig();
+if (isViewerMode) {
+  bootViewerMode();
+} else {
+  bootHostMode();
+}

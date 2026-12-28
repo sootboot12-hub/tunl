@@ -30,7 +30,7 @@ const MAX_CHUNKS_PER_MSG: usize = 64;
 const MAX_CHUNK_BYTES: usize = 1_500_000;
 const MAX_INFLIGHT_CHUNKS: usize = 64;
 const CHUNK_TTL_MS: u64 = 20_000;
-const MAX_PATCHES_SINCE_FULL: usize = 24;
+const MAX_PATCHES_SINCE_FULL: usize = 256;
 const MAX_ROOM_SNAPSHOT_BYTES: usize = 1_600_000;
 
 fn now_ms() -> u64 {
@@ -496,4 +496,56 @@ pub async fn get_live_snapshot_handler(
         "packets": packets,
     }))
     .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::{
+        rand::SystemRandom,
+        signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+    };
+
+    #[test]
+    fn replays_more_than_24_consecutive_thin_patches() {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let pk_b64 = URL_SAFE_NO_PAD.encode(kp.public_key().as_ref());
+
+        let sign_msg = |msg_type: &str, payload: Value| -> Value {
+            let body = json!({ "type": msg_type, "payload": payload, "ts": now_ms() }).to_string();
+            let sig = kp.sign(&rng, body.as_bytes()).unwrap();
+            json!({
+                "pk": pk_b64,
+                "signed": {
+                    "body": body,
+                    "sig": URL_SAFE_NO_PAD.encode(sig.as_ref()),
+                }
+            })
+        };
+
+        let cache = LiveRoomCache::new(50, 3600);
+        // Full v0
+        cache.ingest_broadcast(
+            "LIVE-TEST30",
+            &sign_msg("render_full", json!({ "meta": { "version": 0 }, "html": "<html>v0</html>" })),
+        );
+        // 30 consecutive thin patches without html (previously broke after v24!)
+        for v in 1..=30 {
+            cache.ingest_broadcast(
+                "LIVE-TEST30",
+                &sign_msg("render_patch", json!({
+                    "meta": { "version": v },
+                    "baseVersion": v - 1,
+                    "css": "",
+                    "js": format!("window.__V = {v};")
+                })),
+            );
+        }
+
+        let snap = cache.get_snapshot("LIVE-TEST30", Some(&pk_b64)).expect("snapshot cached");
+        assert_eq!(snap.version, 30, "must replay all 30 thin patches without stopping at 24");
+        assert_eq!(snap.patches.len(), 30);
+    }
 }

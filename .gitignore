@@ -1,7 +1,10 @@
 node_modules/
 .env
 *.log
-a2a/target/
+relay/target/
+*.db
+*.db-wal
+*.db-shm
 .tunl/
 .tunl-relay.json
 .tunl-a2a/
