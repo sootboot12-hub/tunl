@@ -588,7 +588,7 @@ async function bootViewerMode() {
         dot.className = `dot ${st}`;
         dot.title = `${paramRoom} · ${st}`;
       }
-      if (st === 'connected') transport.send({ type: 'sync_req', room: paramRoom });
+      if (st === 'connected') transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
     },
     onMessage(msg) {
       if (msg?.signed) handleSigned(msg.signed);
@@ -596,7 +596,7 @@ async function bootViewerMode() {
   });
 
   $('btn-resync').addEventListener('click', () => {
-    transport.send({ type: 'sync_req', room: paramRoom });
+    transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
     showToast('Requested live snapshot...');
   });
 
@@ -653,9 +653,9 @@ async function bootViewerMode() {
   });
 
   transport.connect();
-  transport.send({ type: 'sync_req', room: paramRoom });
+  transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
   syncRetry = setInterval(() => {
-    if (!hasSynced) transport.send({ type: 'sync_req', room: paramRoom });
+    if (!hasSynced) transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
     else clearInterval(syncRetry);
   }, 2500);
 }
@@ -980,7 +980,7 @@ async function bootHostMode() {
   async function sendSigned(type, payload) {
     if (!transport || !state.identity?.privateKey) return;
     const signed = await signHostPacket(state.identity.privateKey, type, payload);
-    transport.send({ signed });
+    transport.send({ signed, pk: state.identity.publicKeyB64 });
   }
 
   function pushChat(entry) {
@@ -1575,7 +1575,7 @@ async function bootHostMode() {
         if (st === 'connected') {
           transport.send({ type: 'agent_ping', room: state.roomCode });
           if (currentVersion === 0) {
-            transport.send({ type: 'sync_req', room: state.roomCode });
+            transport.send({ type: 'sync_req', room: state.roomCode, pk: state.identity?.publicKeyB64 || '' });
           } else {
             scheduleSyncReply();
           }

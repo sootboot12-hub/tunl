@@ -3,6 +3,7 @@
 // Handles 10,000+ concurrent players in <50 MB RAM on a single $5/mo VPS.
 
 mod coord;
+mod live_cache;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -31,7 +32,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::{
+    cors::{Any, CorsLayer},
+    services::ServeDir,
+};
 
 const HTTP_SESSION_TTL_MS: u64 = 90_000;
 const OUTBOUND_QUEUE_CAP: usize = 128;
@@ -50,15 +54,53 @@ struct Config {
     idle_timeout: Duration,
     public_web_url: String,
     coord_store_path: Option<PathBuf>,
+    web_dir: Option<PathBuf>,
+    live_cache_max_rooms: usize,
+    live_cache_ttl_secs: u64,
 }
 
 impl Config {
     fn from_env() -> Self {
-        let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
-        let port = env::var("PORT")
+        let mut cli_bind: Option<String> = None;
+        let mut cli_web_dir: Option<String> = None;
+        let args: Vec<String> = env::args().skip(1).collect();
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "--bind" if i + 1 < args.len() => {
+                    cli_bind = Some(args[i + 1].clone());
+                    i += 2;
+                }
+                "--web-dir" if i + 1 < args.len() => {
+                    cli_web_dir = Some(args[i + 1].clone());
+                    i += 2;
+                }
+                _ => {
+                    if let Some(v) = args[i].strip_prefix("--bind=") {
+                        cli_bind = Some(v.to_string());
+                    } else if let Some(v) = args[i].strip_prefix("--web-dir=") {
+                        cli_web_dir = Some(v.to_string());
+                    }
+                    i += 1;
+                }
+            }
+        }
+
+        let mut host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
+        let mut port = env::var("PORT")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(8080);
+        if let Some(bind) = cli_bind {
+            if let Some((h, p)) = bind.rsplit_once(':') {
+                if !h.is_empty() {
+                    host = h.to_string();
+                }
+                if let Ok(parsed) = p.parse::<u16>() {
+                    port = parsed;
+                }
+            }
+        }
         let region = env::var("TUNL_REGION")
             .or_else(|_| env::var("FLY_REGION"))
             .unwrap_or_else(|_| "local".to_string());
@@ -100,6 +142,19 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
+        let web_dir = cli_web_dir
+            .or_else(|| env::var("TUNL_WEB_DIR").ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let live_cache_max_rooms = env::var("TUNL_LIVE_CACHE_MAX_ROOMS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(500);
+        let live_cache_ttl_secs = env::var("TUNL_LIVE_CACHE_TTL_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(86_400);
 
         Self {
             host,
@@ -114,6 +169,9 @@ impl Config {
             idle_timeout: Duration::from_secs(idle_timeout_secs),
             public_web_url,
             coord_store_path,
+            web_dir,
+            live_cache_max_rooms,
+            live_cache_ttl_secs,
         }
     }
 
@@ -191,6 +249,7 @@ pub(crate) struct AppState {
     rooms: DashMap<String, RoomState>,
     games: DashMap<String, GameState>,
     pub(crate) coord: coord::CoordStore,
+    pub(crate) live_cache: live_cache::LiveRoomCache,
     next_conn_id: AtomicU64,
     started_at: Instant,
     total_messages: AtomicU64,
@@ -199,11 +258,16 @@ pub(crate) struct AppState {
 impl AppState {
     fn new(config: Config) -> Self {
         let coord = coord::CoordStore::new(config.public_web_url.clone(), config.coord_store_path.clone());
+        let live_cache = live_cache::LiveRoomCache::new(
+            config.live_cache_max_rooms,
+            config.live_cache_ttl_secs,
+        );
         Self {
             config,
             rooms: DashMap::new(),
             games: DashMap::new(),
             coord,
+            live_cache,
             next_conn_id: AtomicU64::new(1),
             started_at: Instant::now(),
             total_messages: AtomicU64::new(0),
@@ -407,6 +471,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<Value> {
         "active_players": active_players,
         "active_rooms": state.rooms.len(),
         "coord_rooms": state.coord.rooms.len(),
+        "cached_live_rooms": state.live_cache.len(),
         "games_count": state.games.len(),
         "total_messages": state.total_messages.load(Ordering::Relaxed),
         "uptime_s": state.started_at.elapsed().as_secs(),
@@ -899,9 +964,28 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                     continue;
                 }
 
-                // 5. Broadcast fan-out (zero-copy Utf8Bytes clone per peer)
+                // 5. Broadcast fan-out (zero-copy Utf8Bytes clone per peer) + Live 3D Snapshot Cache
                 if frame.event == "broadcast" {
                     state.total_messages.fetch_add(1, Ordering::Relaxed);
+
+                    if let Some(live_room) = frame.topic.strip_prefix("realtime:live:") {
+                        if let Some(inner) = frame.payload.get("payload") {
+                            let inner_type = inner.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                            if inner_type == "sync_req" {
+                                let pk_opt = inner.get("pk").and_then(|v| v.as_str());
+                                let cached_packets = state.live_cache.replay_packets(live_room, pk_opt);
+                                for (idx, pkt) in cached_packets.iter().enumerate() {
+                                    let msg_id = format!("rc_{}_{}_{}", now_ms(), conn_id, idx);
+                                    for chunk_frame in live_cache::build_live_broadcast_frames(&frame.topic, pkt, &msg_id) {
+                                        let _ = out_tx.try_send(make_text_msg(&chunk_frame));
+                                    }
+                                }
+                            } else {
+                                state.live_cache.ingest_broadcast(live_room, inner);
+                            }
+                        }
+                    }
+
                     let out_msg = make_text_msg(&json!({
                         "topic": frame.topic,
                         "event": "broadcast",
@@ -951,6 +1035,7 @@ async fn main() {
                 entry.value_mut().prune_expired(ts);
             }
             reaper_state.coord.prune_expired();
+            reaper_state.live_cache.prune_expired();
         }
     });
 
@@ -959,7 +1044,7 @@ async fn main() {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    let app = Router::new()
+    let mut app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/ws/", get(ws_handler))
         .route("/realtime/v1/websocket", get(ws_handler))
@@ -968,18 +1053,27 @@ async fn main() {
         .route("/mp/v1/stats", get(stats_handler))
         .route("/mp/v1/connect", post(connect_handler))
         .route("/mp/v1/heartbeat", post(heartbeat_handler))
+        .route("/v1/live/{room}/snapshot", get(live_cache::get_live_snapshot_handler))
+        .route("/a2a/v1/live/{room}/snapshot", get(live_cache::get_live_snapshot_handler))
         .nest("/v1", coord::coord_routes())
         .nest("/a2a/v1", coord::coord_routes())
         .layer(cors)
         .with_state(state.clone());
+
+    if let Some(ref web_dir) = config.web_dir {
+        app = app.fallback_service(ServeDir::new(web_dir));
+    }
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .expect("failed to bind TCP listener");
 
     println!(
-        "tunl-relay listening on http://{} (ws: /ws, mp: /mp/v1/*, swarm coord: /v1/* & /a2a/v1/*, region: {}, default max CCU: {})",
-        addr, config.region, config.default_max_ccu
+        "tunl-relay listening on http://{} (ws: /ws, mp: /mp/v1/*, swarm coord: /v1/*, live cache: /v1/live/{{room}}/snapshot{}{}, region: {})",
+        addr,
+        if config.web_dir.is_some() { ", static web: " } else { "" },
+        config.web_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+        config.region,
     );
 
     axum::serve(listener, app)

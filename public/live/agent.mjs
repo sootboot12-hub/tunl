@@ -705,7 +705,7 @@ function wsSend(payload) {
 
 async function sendSigned(type, payload) {
   const signed = await signPacket(type, payload);
-  wsSend({ signed });
+  wsSend({ signed, pk: publicKeyB64 });
 }
 
 async function announcePresence() {
@@ -849,7 +849,7 @@ function connectWs() {
         wsStatus = 'connected';
         console.log(`[tunl-agent] Connected to ${WS_URL} room=${roomCode} as="${agentName}"${coordCode ? ` swarm=${coordCode}` : ''}`);
         announcePresence();
-        wsSend({ type: 'sync_req', room: roomCode });
+        wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
       } else if (f.event === 'broadcast' && f.topic === liveTopic && f.payload?.payload) {
         handleIncoming(f.payload.payload);
       } else if (coordTopic && f.event === 'broadcast' && f.topic === coordTopic) {

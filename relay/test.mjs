@@ -73,7 +73,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${port}`;
   const wsBaseUrl = `ws://127.0.0.1:${port}/ws`;
 
-  const proc = spawn(BIN_PATH, [], {
+  const proc = spawn(BIN_PATH, ['--web-dir', path.join(__dirname, '..', 'public')], {
     env: {
       ...process.env,
       HOST: '127.0.0.1',
@@ -484,6 +484,119 @@ async function main() {
       assert.ok(medCoord < 25, `Expected sub-25ms coord state, got ${medCoord}ms`);
 
       ws.close();
+    });
+
+    await test('P-256 verified Live 3D Snapshot Cache replays >24KB chunked game after host leaves + blocks forged packets + serves --web-dir', async () => {
+      // 1. Static --web-dir serves tunl.ac frontend directly from Rust!
+      const webRes = await fetch(`${baseUrl}/`);
+      assert.equal(webRes.status, 200);
+      const webHtml = await webRes.text();
+      assert.ok(webHtml.includes('tunl'), 'Expected index.html served via --web-dir');
+
+      // 2. Real WebCrypto ECDSA P-256 host identity
+      const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const rawPub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+      const toB64Url = (u8) => Buffer.from(u8).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      const pkB64 = toB64Url(rawPub);
+      const sign = async (type, payload) => {
+        const body = JSON.stringify({ type, payload, ts: Date.now() });
+        const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, new TextEncoder().encode(body)));
+        return { body, sig: toB64Url(sig) };
+      };
+
+      const topic = 'realtime:live:LIVE-SNAP1';
+      const host = await connectWs(wsBaseUrl);
+      host.sendJson({ topic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: '1' });
+      await host.nextMsg((m) => m.event === 'phx_reply' && m.ref === '1');
+
+      // 3. Host sends >28KB chunked render_full (v1) + render_patch (v2)
+      const bigHtml = `<!DOCTYPE html><html><body><!-- ${'X'.repeat(29000)} --><div>3D Game v1</div></body></html>`;
+      const fullSigned = await sign('render_full', { meta: { version: 1, prompt: 'Castle', author: 'Host', summary: 'v1', kind: 'full' }, html: bigHtml });
+      const rawMsg = JSON.stringify({ signed: fullSigned, pk: pkB64, msgId: 'full-1' });
+      const chunkSize = 24000;
+      const totalChunks = Math.ceil(rawMsg.length / chunkSize);
+      assert.ok(totalChunks >= 2, 'Expected multi-chunk live game');
+      for (let i = 0; i < totalChunks; i++) {
+        host.sendJson({
+          topic,
+          event: 'broadcast',
+          payload: { type: 'broadcast', event: 'live', payload: { __chunk: true, id: 'full-1', i, n: totalChunks, d: rawMsg.slice(i * chunkSize, (i + 1) * chunkSize) } },
+          ref: String(10 + i),
+        });
+      }
+
+      const patchSigned = await sign('render_patch', { meta: { version: 2, prompt: 'Add snow', author: 'Claude', summary: 'v2 snow', kind: 'patch' }, baseVersion: 1, css: '', js: 'window.__SNOW__=1;' });
+      host.sendJson({
+        topic,
+        event: 'broadcast',
+        payload: { type: 'broadcast', event: 'live', payload: { signed: patchSigned, pk: pkB64, msgId: 'patch-2' } },
+        ref: '20',
+      });
+
+      // 4. Attacker sends a FORGED render_full (v99) claiming host's pk -> Rust MUST reject it!
+      const forgedBody = JSON.stringify({ type: 'render_full', payload: { meta: { version: 99 }, html: '<h1>HACKED</h1>' }, ts: Date.now() });
+      host.sendJson({
+        topic,
+        event: 'broadcast',
+        payload: { type: 'broadcast', event: 'live', payload: { signed: { body: forgedBody, sig: toB64Url(new Uint8Array(64)) }, pk: pkB64, msgId: 'forged-99' } },
+        ref: '21',
+      });
+      await new Promise((r) => setTimeout(r, 80));
+
+      // 5. Host DISCONNECTS completely (simulates closing laptop / tab!)
+      host.close();
+      await new Promise((r) => setTimeout(r, 60));
+
+      // 6. Verify HTTP snapshot endpoint returns authentic v2 (NOT forged v99!)
+      const httpSnap = await (await fetch(`${baseUrl}/v1/live/LIVE-SNAP1/snapshot?pk=${encodeURIComponent(pkB64)}`)).json();
+      assert.equal(httpSnap.ok, true);
+      assert.equal(httpSnap.version, 2);
+      assert.equal(httpSnap.packets.length, 2);
+
+      // 7. New Playable viewer connects AFTER host is gone -> sends sync_req -> receives chunked v1 + v2 in <10ms!
+      const viewer = await connectWs(wsBaseUrl);
+      viewer.sendJson({ topic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: '1' });
+      await viewer.nextMsg((m) => m.event === 'phx_reply' && m.ref === '1');
+
+      const t0 = performance.now();
+      viewer.sendJson({
+        topic,
+        event: 'broadcast',
+        payload: { type: 'broadcast', event: 'live', payload: { type: 'sync_req', room: 'LIVE-SNAP1', pk: pkB64 } },
+        ref: '2',
+      });
+
+      // Reassemble replayed chunks + patch on viewer side
+      const chunkMap = new Map();
+      const receivedEnvs = [];
+      for (let k = 0; k < 5 && receivedEnvs.length < 2; k++) {
+        const frame = await viewer.nextMsg((m) => m.event === 'broadcast' && m.topic === topic);
+        const inner = frame.payload.payload;
+        let assembled = inner;
+        if (inner.__chunk) {
+          let buf = chunkMap.get(inner.id);
+          if (!buf) { buf = new Array(inner.n).fill(undefined); chunkMap.set(inner.id, buf); }
+          buf[inner.i] = inner.d;
+          if (buf.every((x) => x !== undefined)) {
+            assembled = JSON.parse(buf.join(''));
+          } else {
+            continue;
+          }
+        }
+        assert.ok(assembled.signed, 'Expected signed packet replay');
+        // Cryptographically verify host signature on viewer side!
+        const sigBytes = Buffer.from(assembled.signed.sig.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+        const valid = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, pair.publicKey, sigBytes, new TextEncoder().encode(assembled.signed.body));
+        assert.equal(valid, true, 'Viewer WebCrypto signature verification failed');
+        receivedEnvs.push(JSON.parse(assembled.signed.body));
+      }
+      const replayMs = performance.now() - t0;
+      assert.equal(receivedEnvs[0].type, 'render_full');
+      assert.equal(receivedEnvs[0].payload.meta.version, 1);
+      assert.equal(receivedEnvs[1].type, 'render_patch');
+      assert.equal(receivedEnvs[1].payload.meta.version, 2);
+      console.log(`  -> Live 3D Snapshot replay (host offline, >28KB chunked + P-256 verified): ${replayMs.toFixed(2)}ms`);
+      viewer.close();
     });
 
     console.log(`\nAll ${passed} Rust relay tests passed!`);
