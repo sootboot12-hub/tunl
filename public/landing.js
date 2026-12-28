@@ -55,8 +55,8 @@ const ROLE_ORDER = { everyone: 0, subscriber: 1, vip: 2, mod: 3 };
 const DEFAULT_CMD_PREFIX = '@ai';
 
 function extractPromptBody(text, prefix = DEFAULT_CMD_PREFIX) {
-  const raw = String(text || '').trim();
-  const pfx = String(prefix || DEFAULT_CMD_PREFIX).trim() || DEFAULT_CMD_PREFIX;
+  const raw = String(text || '').replace(/^[\u200B-\u200D\uFEFF\u034F\s]+/, '').trim();
+  const pfx = String(prefix || DEFAULT_CMD_PREFIX).replace(/[\u200B-\u200D\uFEFF\u034F]/g, '').trim() || DEFAULT_CMD_PREFIX;
   if (!raw) return null;
   if (pfx === '*') return raw.startsWith('!') ? null : raw;
   if (pfx.startsWith('@')) {
@@ -2955,7 +2955,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     }
   });
 
-  $('btn-save-rules')?.addEventListener('click', () => {
+  function applyRulesFromInputs({ notify = false } = {}) {
     state.commandPrefix = $('cmd-prefix').value.trim() || DEFAULT_CMD_PREFIX;
     state.cooldownSeconds = Math.max(0, Math.min(600, Number($('cooldown').value) || 0));
     state.allowedRole = $('allowed-role').value;
@@ -2968,8 +2968,26 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     renderHeaderState();
     pluginHost?.updateContext();
     scheduleSyncReply();
-    showToast('Saved chat rules');
+    if (notify) {
+      showToast(`Saved chat rules (${state.commandPrefix})`);
+    }
+  }
+
+  $('btn-save-rules')?.addEventListener('click', () => {
+    applyRulesFromInputs({ notify: true });
+    openSettingsPill(null);
   });
+
+  // Auto-save Chat Rules live as you type/toggle so you never have to scroll to Save
+  for (const id of ['cmd-prefix', 'cooldown', 'blocked-words', 'banned-users']) {
+    $(id)?.addEventListener('input', () => applyRulesFromInputs());
+    $(id)?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); applyRulesFromInputs({ notify: true }); openSettingsPill(null); }
+    });
+  }
+  for (const id of ['allowed-role', 'render-strategy', 'approval-mode']) {
+    $(id)?.addEventListener('change', () => applyRulesFromInputs());
+  }
 
   $('btn-switch-room').addEventListener('click', () => {
     const next = cleanRoomCode($('room-code-input').value);
