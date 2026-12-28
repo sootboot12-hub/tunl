@@ -1,16 +1,18 @@
 #!/usr/bin/env node
 // tunl.ac Local AI Agent Bridge — connect Antigravity, Claude Code, Codex, Cursor, or any local script
-// directly to a live tunl.ac room over wss://tunl.ac/ws!
+// directly to a live tunl.ac session over wss://tunl.ac/ws!
 //
 // Usage:
-//   curl -fsSL https://tunl.ac/live/agent.mjs -o tunl-agent.mjs
-//   node tunl-agent.mjs --url "https://tunl.ac/?room=LIVE-XXXX&pk=...#key=..."
-//   (or: node tunl-agent.mjs --token "<HOST_TOKEN>")
+//   curl -fsSL https://tunl.ac/live/agent.mjs -o .tunl-agent.mjs
+//   TUNL_AGENT_URL="https://tunl.ac/ai.md?r=LIVE-XXXX#k=..." node .tunl-agent.mjs --name "AI"
+//   (or: node .tunl-agent.mjs --url "https://tunl.ac/ai.md?r=LIVE-XXXX#k=...")
+//   (or: node .tunl-agent.mjs "https://tunl.ac/ai.md?r=LIVE-XXXX#k=...")
 //
-// Full AI agent instructions: https://tunl.ac/live/AGENT.md
+// Full AI agent instructions: https://tunl.ac/ai.md
 //
-// Local HTTP control endpoints (127.0.0.1:3456):
+// Local HTTP control endpoints (default http://127.0.0.1:3456):
 //   GET  /info          -> room status, URLs, current version
+//   GET  /wait          -> long-poll until next prompt arrives (?timeout=120&pop=1)
 //   GET  /html          -> current live HTML source code
 //   GET  /prompts       -> pending collective chat & Twitch prompts waiting for your AI
 //   POST /prompts/pop   -> pop oldest pending prompt
@@ -21,8 +23,14 @@
 //   POST /chat-reply    -> { message, author }
 //   POST /rollback      -> { version? }
 
+import nodeCrypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+
+if (typeof globalThis.WebSocket !== 'function') {
+  console.error('[tunl-agent] Node.js >= 22 is required (built-in WebSocket missing).');
+  process.exit(1);
+}
 
 const WS_URL = 'wss://tunl.ac/ws';
 const THREE_VENDOR_URL = 'https://tunl.ac/vendor/three.min.js';
@@ -42,48 +50,38 @@ const SANDBOX_CSP = [
 ].join('; ');
 
 function parseArgs(argv) {
-  const out = {};
+  const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
-      const key = a.slice(2);
-      const next = argv[i + 1];
-      if (next && !next.startsWith('--')) {
-        out[key] = next;
-        i++;
+      const eq = a.indexOf('=');
+      if (eq !== -1) {
+        out[a.slice(2, eq)] = a.slice(eq + 1);
       } else {
-        out[key] = true;
+        const key = a.slice(2);
+        const next = argv[i + 1];
+        if (next && !next.startsWith('--')) {
+          out[key] = next;
+          i++;
+        } else {
+          out[key] = true;
+        }
       }
+    } else {
+      out._.push(a);
     }
   }
   return out;
 }
 
 const args = parseArgs(process.argv.slice(2));
-const port = Number(args.port || process.env.TUNL_AGENT_PORT || 3456);
-
-function extractTokenFromInput(urlOrToken) {
-  const s = String(urlOrToken || '').trim();
-  if (!s) return '';
-  if (s.includes('://') || s.includes('#key=') || s.includes('key=')) {
-    try {
-      const u = new URL(s.startsWith('http') ? s : `https://tunl.ac/${s.replace(/^\/+/, '')}`);
-      const hashParams = new URLSearchParams(u.hash.replace(/^#/, ''));
-      return hashParams.get('key') || u.searchParams.get('key') || u.searchParams.get('token') || '';
-    } catch {
-      const m = s.match(/[#&?]key=([A-Za-z0-9_-]+)/);
-      if (m) return m[1];
-    }
-  }
-  return s;
-}
-
-const rawToken = extractTokenFromInput(
-  args.url || args.token || process.env.TUNL_AGENT_URL || process.env.TUNL_AGENT_TOKEN || '',
-);
+const explicitPort = args.port || process.env.TUNL_AGENT_PORT;
+const requestedPort = Number(explicitPort || 3456);
+const agentName = String(args.name || process.env.TUNL_AGENT_NAME || 'AI').trim().slice(0, 32) || 'AI';
 
 function decodeBase64Url(str) {
-  const padded = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  const clean = String(str || '').trim();
+  const padded = clean.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((clean.length + 3) % 4);
   return Buffer.from(padded, 'base64');
 }
 
@@ -91,20 +89,93 @@ function encodeBase64Url(bytes) {
   return Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+function cleanRoom(raw) {
+  return String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 28);
+}
+
+function parseSessionInput(rawInput) {
+  let s = String(rawInput || '').trim().replace(/^['"`]+|['"`]+$/g, '');
+  if (!s) return null;
+
+  // Extract embedded tunl.ac URL if pasted alongside surrounding text
+  const embeddedUrl = s.match(/https?:\/\/[^\s"'<>]+/i);
+  if (embeddedUrl) s = embeddedUrl[0].replace(/[),.;]+$/, '');
+
+  if (s.includes('://') || s.includes('#k=') || s.includes('#key=') || s.includes('?r=') || s.includes('?room=')) {
+    try {
+      const u = new URL(s.startsWith('http') ? s : `https://tunl.ac/${s.replace(/^\/+/, '')}`);
+      const hashParams = new URLSearchParams(u.hash.replace(/^#/, ''));
+      const roomCode = cleanRoom(u.searchParams.get('r') || u.searchParams.get('room') || args.room || '');
+      const scalarD = (hashParams.get('k') || u.searchParams.get('k') || '').trim();
+      if (scalarD) {
+        return { kind: 'scalar', roomCode, scalarD };
+      }
+      const legacyToken = (hashParams.get('key') || u.searchParams.get('key') || u.searchParams.get('token') || '').trim();
+      if (legacyToken) {
+        return { kind: 'legacy', roomCode, token: legacyToken };
+      }
+    } catch {
+      const mShort = s.match(/[#&?]k=([A-Za-z0-9_-]+)/);
+      const mRoom = s.match(/[?&](?:r|room)=([A-Za-z0-9_-]+)/i);
+      if (mShort) return { kind: 'scalar', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), scalarD: mShort[1] };
+      const mKey = s.match(/[#&?]key=([A-Za-z0-9_-]+)/);
+      if (mKey) return { kind: 'legacy', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), token: mKey[1] };
+    }
+  }
+
+  return { kind: 'legacy', roomCode: cleanRoom(args.room || ''), token: s };
+}
+
+const rawInput =
+  args.url ||
+  args.token ||
+  args._[0] ||
+  process.env.TUNL_AGENT_URL ||
+  process.env.TUNL_AGENT_TOKEN ||
+  '';
+
+const parsedSession = parseSessionInput(rawInput);
+
 let roomCode = '';
 let privateKey = null;
 let publicKey = null;
 let publicKeyB64 = '';
+let generatedSessionUrl = '';
 
-if (rawToken) {
-  let decoded;
-  try {
-    decoded = JSON.parse(decodeBase64Url(rawToken).toString('utf8'));
-  } catch (err) {
-    console.error('Invalid --token value:', err.message);
+if (parsedSession?.kind === 'scalar') {
+  roomCode = parsedSession.roomCode;
+  if (!roomCode) {
+    console.error('Session URL is missing room code (?r=LIVE-XXXXXX).');
     process.exit(1);
   }
-  roomCode = String(decoded.roomCode || '').trim().toUpperCase();
+  let dBytes;
+  let pubRaw;
+  try {
+    dBytes = decodeBase64Url(parsedSession.scalarD);
+    if (dBytes.length !== 32) throw new Error('Expected 32-byte P-256 key');
+    const ecdh = nodeCrypto.createECDH('prime256v1');
+    ecdh.setPrivateKey(dBytes);
+    pubRaw = ecdh.getPublicKey();
+  } catch (err) {
+    console.error('Invalid session #k= key:', err.message);
+    process.exit(1);
+  }
+  const xB64 = encodeBase64Url(pubRaw.subarray(1, 33));
+  const yB64 = encodeBase64Url(pubRaw.subarray(33, 65));
+  const dB64 = encodeBase64Url(dBytes);
+  publicKeyB64 = encodeBase64Url(pubRaw);
+  const privateJwk = { kty: 'EC', crv: 'P-256', x: xB64, y: yB64, d: dB64, ext: true, key_ops: ['sign'] };
+  privateKey = await crypto.subtle.importKey('jwk', privateJwk, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+  publicKey = await crypto.subtle.importKey('raw', pubRaw, { name: 'ECDSA', namedCurve: 'P-256' }, true, ['verify']);
+} else if (parsedSession?.kind === 'legacy') {
+  let decoded;
+  try {
+    decoded = JSON.parse(decodeBase64Url(parsedSession.token).toString('utf8'));
+  } catch (err) {
+    console.error('Invalid session URL or token:', err.message);
+    process.exit(1);
+  }
+  roomCode = cleanRoom(decoded.roomCode || parsedSession.roomCode || '');
   publicKeyB64 = String(decoded.publicKeyB64 || '').trim();
   if (!roomCode || !decoded.privateJwk || !publicKeyB64) {
     console.error('Token is missing roomCode, privateJwk, or publicKeyB64');
@@ -128,11 +199,13 @@ if (rawToken) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const b = new Uint8Array(6);
   crypto.getRandomValues(b);
-  roomCode = String(args.room || ('LIVE-' + Array.from(b, (x) => alphabet[x % alphabet.length]).join(''))).toUpperCase();
+  roomCode = cleanRoom(args.room || ('LIVE-' + Array.from(b, (x) => alphabet[x % alphabet.length]).join('')));
   const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const jwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
   privateKey = pair.privateKey;
   publicKey = pair.publicKey;
   publicKeyB64 = encodeBase64Url(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+  generatedSessionUrl = `https://tunl.ac/ai.md?r=${encodeURIComponent(roomCode)}#k=${encodeURIComponent(jwk.d)}`;
 }
 
 const LIVE_BRIDGE = `<script data-tunl-bridge="1">
@@ -268,6 +341,7 @@ let ws = null;
 let wsRef = 1;
 let wsStatus = 'connecting';
 let hbTimer = null;
+let closing = false;
 const chunkBuffers = new Map();
 const seenIds = new Set();
 
@@ -275,7 +349,32 @@ const versions = [];
 let currentVersion = 0;
 let currentHtml = '';
 const pendingPrompts = [];
+const seenPromptIds = new Set();
+const promptWaiters = [];
 const chatLog = [];
+
+function recordVersion(meta, html) {
+  const entry = { ...meta, html };
+  const idx = versions.findIndex((v) => v.version === entry.version);
+  if (idx !== -1) versions[idx] = entry;
+  else versions.push(entry);
+  if (versions.length > 40) versions.splice(1, 1);
+  currentVersion = entry.version;
+  if (html) currentHtml = html;
+}
+
+function flushPromptWaiters() {
+  while (promptWaiters.length > 0 && pendingPrompts.length > 0) {
+    const waiter = promptWaiters.shift();
+    clearTimeout(waiter.timer);
+    if (waiter.pop) {
+      const prompt = pendingPrompts.shift();
+      waiter.resolve({ ok: true, prompt, remaining: pendingPrompts.length });
+    } else {
+      waiter.resolve({ ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+    }
+  }
+}
 
 function wsSend(payload) {
   if (!ws || ws.readyState !== 1) return;
@@ -302,6 +401,10 @@ async function sendSigned(type, payload) {
   wsSend({ signed });
 }
 
+async function announcePresence() {
+  await sendSigned('agent_hello', { online: true, agentName });
+}
+
 async function handleIncoming(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.__chunk) {
@@ -320,19 +423,29 @@ async function handleIncoming(msg) {
     if (seenIds.size > 300) seenIds.delete(seenIds.values().next().value);
   }
 
-  if (msg.type === 'sync_req' && currentHtml) {
-    const cur = versions.find((v) => v.version === currentVersion);
-    if (cur) {
-      await sendSigned('state_sync', {
-        info: { roomCode, commandPrefix: '!prompt', localAgentOnline: true },
-        paused: false,
-        currentVersion,
-        currentMeta: cur,
-        html: currentHtml,
-        queue: pendingPrompts.slice(0, 15),
-        pendingCount: 0,
-        chat: chatLog.slice(-30),
-      });
+  if (msg.type === 'agent_ping') {
+    await announcePresence();
+    return;
+  }
+
+  if (msg.type === 'sync_req') {
+    await announcePresence();
+    if (currentHtml) {
+      const cur = versions.find((v) => v.version === currentVersion);
+      if (cur) {
+        const { html: _curHtml, ...curMeta } = cur;
+        await sendSigned('state_sync', {
+          info: { roomCode, commandPrefix: '!prompt', localAgentOnline: true },
+          paused: false,
+          currentVersion,
+          currentMeta: curMeta,
+          versions: versions.slice(-20).reverse().map(({ html: _h, ...m }) => m),
+          html: currentHtml,
+          queue: pendingPrompts.slice(0, 15),
+          pendingCount: 0,
+          chat: chatLog.slice(-30),
+        });
+      }
     }
     return;
   }
@@ -340,14 +453,35 @@ async function handleIncoming(msg) {
   if (msg.signed) {
     const env = await verifyPacket(msg.signed);
     if (!env) return;
-    if (env.type === 'agent_prompt') {
+    if (env.type === 'agent_prompt' && env.payload) {
       const p = env.payload;
+      if (p.id !== undefined && p.id !== null) {
+        const pid = String(p.id);
+        if (seenPromptIds.has(pid)) return;
+        seenPromptIds.add(pid);
+        if (seenPromptIds.size > 300) seenPromptIds.delete(seenPromptIds.values().next().value);
+      }
       pendingPrompts.push(p);
       console.log(`\n[PROMPT #${pendingPrompts.length}] @${p.author} (${p.source || 'tunl'}): ${p.prompt}`);
-    } else if (env.type === 'state_sync' && env.payload?.html && !currentHtml) {
-      currentHtml = env.payload.html;
-      currentVersion = env.payload.currentVersion || 0;
-      if (env.payload.currentMeta) versions.push(env.payload.currentMeta);
+      flushPromptWaiters();
+    } else if (env.type === 'state_sync' && env.payload?.html) {
+      const incomingVer = Number(env.payload.currentVersion || 0);
+      if (!currentHtml || incomingVer > currentVersion) {
+        const meta = env.payload.currentMeta || {
+          version: incomingVer,
+          prompt: 'Synced Stage',
+          author: 'tunl',
+          summary: 'Synced from room',
+          kind: 'full',
+          createdAt: Date.now(),
+        };
+        recordVersion(meta, env.payload.html);
+      }
+    } else if (env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
+      recordVersion(env.payload.meta, env.payload.html);
+    } else if (env.type === 'render_patch' && env.payload?.meta) {
+      const merged = env.payload.html || (currentHtml ? mergePatch(currentHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version }) : '');
+      recordVersion(env.payload.meta, merged);
     } else if (env.type === 'chat' && env.payload) {
       chatLog.push(env.payload);
       if (chatLog.length > 50) chatLog.shift();
@@ -356,6 +490,7 @@ async function handleIncoming(msg) {
 }
 
 function connectWs() {
+  if (closing) return;
   wsStatus = 'connecting';
   ws = new WebSocket(WS_URL);
   ws.addEventListener('open', () => {
@@ -370,8 +505,8 @@ function connectWs() {
       const f = JSON.parse(String(ev.data || '{}'));
       if (f.event === 'phx_reply' && f.topic === topic && f.payload?.status === 'ok') {
         wsStatus = 'connected';
-        console.log(`[tunl-agent] Connected to wss://tunl.ac/ws room=${roomCode}`);
-        sendSigned('agent_hello', { online: true, agentName: args.name || 'Local AI' });
+        console.log(`[tunl-agent] Connected to wss://tunl.ac/ws room=${roomCode} as="${agentName}"`);
+        announcePresence();
         wsSend({ type: 'sync_req', room: roomCode });
       } else if (f.event === 'broadcast' && f.topic === topic && f.payload?.payload) {
         handleIncoming(f.payload.payload);
@@ -380,6 +515,7 @@ function connectWs() {
   });
   ws.addEventListener('close', () => {
     clearInterval(hbTimer);
+    if (closing) return;
     wsStatus = 'reconnecting';
     setTimeout(connectWs, 2500);
   });
@@ -388,6 +524,7 @@ function connectWs() {
 connectWs();
 
 const stageUrl = `https://tunl.ac/?room=${encodeURIComponent(roomCode)}&pk=${encodeURIComponent(publicKeyB64)}`;
+let activePort = requestedPort;
 
 async function readJson(req) {
   const chunks = [];
@@ -397,88 +534,121 @@ async function readJson(req) {
 }
 
 const server = http.createServer(async (req, res) => {
+  const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+  const pathname = parsedUrl.pathname;
   const send = (code, data) => {
+    if (res.writableEnded) return;
     res.writeHead(code, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(data));
   };
   try {
-    if (req.method === 'GET' && req.url === '/info') {
-      return send(200, { ok: true, roomCode, stageUrl, wsStatus, currentVersion, pendingPromptsCount: pendingPrompts.length });
+    if (req.method === 'GET' && pathname === '/info') {
+      return send(200, {
+        ok: true,
+        roomCode,
+        agentName,
+        stageUrl,
+        apiUrl: `http://127.0.0.1:${activePort}`,
+        wsStatus,
+        currentVersion,
+        pendingPromptsCount: pendingPrompts.length,
+      });
     }
-    if (req.method === 'GET' && req.url === '/html') {
+    if ((req.method === 'GET' || req.method === 'POST') && pathname === '/wait') {
+      const timeoutSec = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('timeout') || 60)));
+      const pop = parsedUrl.searchParams.get('pop') === '1' || parsedUrl.searchParams.get('pop') === 'true';
+      if (pendingPrompts.length > 0) {
+        if (pop) return send(200, { ok: true, prompt: pendingPrompts.shift(), remaining: pendingPrompts.length });
+        return send(200, { ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+      }
+      const waiter = {
+        pop,
+        resolve: (data) => send(200, data),
+        timer: null,
+      };
+      waiter.timer = setTimeout(() => {
+        const idx = promptWaiters.indexOf(waiter);
+        if (idx !== -1) promptWaiters.splice(idx, 1);
+        send(200, { ok: true, timeout: true, prompt: null, prompts: [], count: 0 });
+      }, timeoutSec * 1000);
+      req.on('close', () => {
+        clearTimeout(waiter.timer);
+        const idx = promptWaiters.indexOf(waiter);
+        if (idx !== -1) promptWaiters.splice(idx, 1);
+      });
+      promptWaiters.push(waiter);
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(currentHtml || '');
     }
-    if (req.method === 'GET' && req.url === '/prompts') {
+    if (req.method === 'GET' && pathname === '/prompts') {
       return send(200, { ok: true, prompts: pendingPrompts });
     }
-    if (req.method === 'POST' && req.url === '/prompts/pop') {
+    if (req.method === 'POST' && pathname === '/prompts/pop') {
       return send(200, { ok: true, prompt: pendingPrompts.shift() || null });
     }
-    if (req.method === 'GET' && req.url === '/chat') {
+    if (req.method === 'GET' && pathname === '/chat') {
       return send(200, { ok: true, chat: chatLog.slice(-30) });
     }
-    if (req.method === 'POST' && req.url === '/build-status') {
+    if (req.method === 'POST' && pathname === '/build-status') {
       const b = await readJson(req);
       await sendSigned('build_start', {
         id: Date.now(),
         prompt: b.prompt || '',
-        author: b.author || 'Local AI',
+        author: b.author || agentName,
         authorColor: b.authorColor || '#a78bfa',
         startedAt: Date.now(),
         chars: b.chars || 0,
         modeHint: b.modeHint || 'full',
-        summary: b.summary || 'Local AI is coding live...',
+        summary: b.summary || `${agentName} is coding live...`,
         preview: b.preview || '',
       });
       return send(200, { ok: true });
     }
-    if (req.method === 'POST' && req.url === '/render-full') {
+    if (req.method === 'POST' && pathname === '/render-full') {
       const b = await readJson(req);
       const html = sanitizeHtml(b.htmlPath ? fs.readFileSync(b.htmlPath, 'utf8') : b.html);
-      const nextVer = currentVersion + 1;
+      const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
       const meta = {
         version: nextVer,
-        prompt: b.prompt || 'Local AI Update',
-        author: b.author || 'Local AI',
+        prompt: b.prompt || `${agentName} Update`,
+        author: b.author || agentName,
         authorColor: b.authorColor || '#a78bfa',
         summary: b.summary || b.prompt || 'Updated 3D game',
         kind: 'full',
         createdAt: Date.now(),
       };
-      currentVersion = nextVer;
-      currentHtml = html;
-      versions.push({ ...meta, html });
+      recordVersion(meta, html);
       await sendSigned('render_full', { meta, html });
       return send(200, { ok: true, version: nextVer, bytes: html.length, stageUrl });
     }
-    if (req.method === 'POST' && req.url === '/render-patch') {
+    if (req.method === 'POST' && pathname === '/render-patch') {
       const b = await readJson(req);
       const baseVersion = currentVersion;
-      const nextVer = currentVersion + 1;
+      const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
       const css = String(b.css || '').trim();
       const js = String(b.js || '').trim();
       const merged = currentHtml ? mergePatch(currentHtml, { css, js, version: nextVer }) : '';
       const meta = {
         version: nextVer,
         prompt: b.prompt || 'Instant Patch',
-        author: b.author || 'Local AI',
+        author: b.author || agentName,
         authorColor: b.authorColor || '#a78bfa',
         summary: b.summary || b.prompt || 'Applied live 3D patch',
         kind: 'patch',
         createdAt: Date.now(),
       };
-      currentVersion = nextVer;
-      if (merged) currentHtml = merged;
-      versions.push({ ...meta, html: merged });
+      recordVersion(meta, merged);
       await sendSigned('render_patch', { meta, baseVersion, css, js, html: merged });
       return send(200, { ok: true, version: nextVer, baseVersion, stageUrl });
     }
-    if (req.method === 'POST' && req.url === '/chat-reply') {
+    if (req.method === 'POST' && pathname === '/chat-reply') {
       const b = await readJson(req);
       await sendSigned('chat', {
         id: `agent-${Date.now()}`,
-        displayName: b.author || 'Local AI',
+        displayName: b.author || agentName,
         username: 'local_ai',
         color: '#a78bfa',
         message: String(b.message || '').slice(0, 300),
@@ -488,7 +658,7 @@ const server = http.createServer(async (req, res) => {
       });
       return send(200, { ok: true });
     }
-    if (req.method === 'POST' && req.url === '/rollback') {
+    if (req.method === 'POST' && pathname === '/rollback') {
       const b = await readJson(req);
       let target = null;
       if (b.version !== undefined && b.version !== null) {
@@ -510,11 +680,50 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(port, '127.0.0.1', () => {
+server.once('listening', () => {
+  const addr = server.address();
+  activePort = typeof addr === 'object' && addr ? addr.port : requestedPort;
   console.log('');
   console.log('=== tunl.ac Local AI Bridge Ready ===');
   console.log(`Room:      ${roomCode}`);
   console.log(`Live URL:  ${stageUrl}`);
-  console.log(`Local API: http://127.0.0.1:${port}/info`);
+  console.log(`Local API: http://127.0.0.1:${activePort}/info`);
+  if (generatedSessionUrl) {
+    console.log(`Agent URL: ${generatedSessionUrl}`);
+  }
+  console.log(`TUNL_BRIDGE_READY room=${roomCode} api=http://127.0.0.1:${activePort}`);
   console.log('=====================================');
 });
+
+function listenWithFallback(portToTry, maxAttempts = 20) {
+  server.once('error', (err) => {
+    if (err?.code === 'EADDRINUSE' && !explicitPort && maxAttempts > 1) {
+      listenWithFallback(portToTry + 1, maxAttempts - 1);
+      return;
+    }
+    console.error(`[tunl-agent] Failed to bind 127.0.0.1:${portToTry}: ${err.message}`);
+    process.exit(1);
+  });
+  server.listen(portToTry, '127.0.0.1');
+}
+
+listenWithFallback(requestedPort);
+
+async function shutdown() {
+  if (closing) return;
+  closing = true;
+  clearInterval(hbTimer);
+  try {
+    if (ws?.readyState === 1) {
+      await sendSigned('agent_bye', { online: false, agentName });
+    }
+  } catch {}
+  setTimeout(() => {
+    try { ws?.close(); } catch {}
+    try { server.close(); } catch {}
+    process.exit(0);
+  }, 120);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

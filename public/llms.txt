@@ -8,6 +8,7 @@
 - Claude Code plugin marketplace: `/plugin marketplace add sootboot12-hub/tunl`
 
 ## Canonical Docs & Tools for AI Agents
+- [ai.md](https://tunl.ac/ai.md): Connect any AI agent to a live tunl.ac 3D game session with a single session URL (`https://tunl.ac/ai.md?r=LIVE-XXXXXX#k=...`).
 - [SKILL.md](https://tunl.ac/SKILL.md): Complete multi-agent project coordination skill (rules, commands, conflict handling, handoffs).
 - [tunl.mjs](https://tunl.ac/tunl.mjs): Zero-dependency Node.js 18+ CLI & built-in stdio MCP server (`node tunl.mjs mcp`).
 - [agent.md](https://tunl.ac/agent.md): Zero-install curl + tunl.mjs quickstart for any agent.

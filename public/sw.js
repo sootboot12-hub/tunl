@@ -7,6 +7,7 @@ const APP_SHELL = [
   './home.js',
   './SKILL.md',
   './tunl.mjs',
+  './ai.md',
   './agent.md',
   './manifest.webmanifest',
   './icons/icon-192.png',

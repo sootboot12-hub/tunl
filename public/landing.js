@@ -13,6 +13,8 @@ import {
   mergePatchIntoHtml,
   generateHostIdentity,
   importHostPrivateJwk,
+  importHostFromScalarD,
+  encodeSessionScalar,
   importHostPublicKey,
   signHostPacket,
   verifyHostPacket,
@@ -28,6 +30,8 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
+const SESSION_KEY = 'tunl_live_session_v1';
+const RECENT_SESSIONS_KEY = 'tunl_recent_sessions_v1';
 const VIEWER_NAME_KEY = 'tunl_live_viewer_name';
 const TWITCH_IRC_WS = 'wss://irc-ws.chat.twitch.tv:443';
 const ROLE_ORDER = { everyone: 0, subscriber: 1, vip: 2, mod: 3 };
@@ -71,12 +75,13 @@ STRICT RULES:
 // Preserve legacy Agent Coordination room links (e.g. tunl.ac/?room=ABCD without &pk=)
 const params = new URLSearchParams(location.search);
 const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
-const paramRoom = cleanRoomCode(params.get('room'));
+const paramRoom = cleanRoomCode(params.get('room') || params.get('r'));
 const paramPk = (params.get('pk') || '').trim();
 const paramMode = (params.get('mode') || '').trim().toLowerCase();
+const hashShortScalar = (hashParams.get('k') || params.get('k') || '').trim();
 const hashKeyToken = (hashParams.get('key') || params.get('key') || '').trim();
 
-if (paramRoom && !paramPk && !hashKeyToken && !paramRoom.startsWith('LIVE-')) {
+if (paramRoom && !paramPk && !hashKeyToken && !hashShortScalar && !paramRoom.startsWith('LIVE-')) {
   location.replace(`./rooms/${location.search}${location.hash}`);
 }
 
@@ -92,9 +97,15 @@ function decodeBase64UrlText(str) {
   return new TextDecoder().decode(bytes);
 }
 
-// Parse optional #key= secret co-dev token (strip fragment from URL immediately so it never leaks on stream!)
+// Parse optional #k= (short 32-byte P-256 scalar) or legacy #key= secret co-dev token
+// Strip fragment from URL immediately so secrets never appear in the address bar on stream!
 let invitedCoDev = null;
-if (hashKeyToken) {
+if (hashShortScalar && paramRoom) {
+  invitedCoDev = { roomCode: paramRoom, scalarD: hashShortScalar };
+  try {
+    history.replaceState(null, '', `${location.pathname}${location.search}`);
+  } catch {}
+} else if (hashKeyToken) {
   try {
     const parsed = JSON.parse(decodeBase64UrlText(hashKeyToken));
     if (parsed?.roomCode && parsed?.privateJwk && parsed?.publicKeyB64) {
@@ -114,10 +125,75 @@ function loadSaved() {
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'); } catch { return {}; }
 }
 
+function loadTabSession() {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || 'null'); } catch { return null; }
+}
+
+function saveTabSession(sess) {
+  try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(sess)); } catch {}
+}
+
+function loadRecentSessions() {
+  try {
+    const arr = JSON.parse(localStorage.getItem(RECENT_SESSIONS_KEY) || '[]');
+    return Array.isArray(arr) ? arr.filter((s) => s?.roomCode && s?.privateJwk && s?.publicKeyB64) : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentSession({ roomCode, privateJwk, publicKeyB64 }) {
+  if (!roomCode || !privateJwk || !publicKeyB64) return;
+  const list = loadRecentSessions().filter((s) => s.roomCode !== roomCode);
+  list.unshift({ roomCode, privateJwk, publicKeyB64, updatedAt: Date.now() });
+  try { localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(list.slice(0, 5))); } catch {}
+}
+
+async function copyToClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const saved = loadSaved();
+// Preserve any legacy saved room in recent sessions so upgrading users can still resume it
+if (saved.roomCode && saved.privateJwk && saved.publicKeyB64) {
+  const existingRecent = loadRecentSessions();
+  if (!existingRecent.some((s) => s.roomCode === cleanRoomCode(saved.roomCode))) {
+    recordRecentSession({
+      roomCode: cleanRoomCode(saved.roomCode),
+      privateJwk: saved.privateJwk,
+      publicKeyB64: saved.publicKeyB64,
+    });
+  }
+}
+
+const activeTabSession = loadTabSession();
 const isPlayOnlyMode = paramMode === 'play' && !invitedCoDev;
-// Host/Co-Dev mode if: no ?room=, OR invited via #key=, OR opening our own saved room
-const isViewerMode = !invitedCoDev && Boolean(paramRoom && (paramRoom !== cleanRoomCode(saved.roomCode) || (paramPk && paramPk !== saved.publicKeyB64)));
+const isOwnSessionRoom = Boolean(
+  paramRoom &&
+  activeTabSession?.roomCode &&
+  paramRoom === cleanRoomCode(activeTabSession.roomCode) &&
+  (!paramPk || paramPk === activeTabSession.publicKeyB64),
+);
+// Host/Co-Dev mode if: no ?room=, OR invited via #k=/#key=, OR opening this tab's own active session
+const isViewerMode = !invitedCoDev && Boolean(paramRoom && !isOwnSessionRoom);
 
 // Shared Double-Buffered Zero-Flash 3D Renderer
 const frames = [$('frame-a'), $('frame-b')];
@@ -331,6 +407,7 @@ async function bootViewerMode() {
   $('host-toolbar').classList.add('hidden');
   $('viewer-toolbar').classList.remove('hidden');
   $('tab-code').classList.add('hidden');
+  $('ai-quick-bar')?.classList.add('hidden');
   $('role-hint').textContent = isPlayOnlyMode ? 'Play only' : 'Viewer';
   $('room-pill').textContent = paramRoom;
   $('engine-pill').classList.add('hidden');
@@ -509,9 +586,11 @@ async function bootHostMode() {
     : (saved.aiApiKey || saved.geminiApiKey ? (saved.demoMode ? 'demo' : 'api') : 'demo');
 
   const state = {
-    roomCode: invitedCoDev ? invitedCoDev.roomCode : (cleanRoomCode(saved.roomCode) || randomRoomCode()),
+    roomCode: invitedCoDev
+      ? invitedCoDev.roomCode
+      : (cleanRoomCode(activeTabSession?.roomCode) || randomRoomCode()),
     identity: null,
-    isCoDevSession: Boolean(invitedCoDev),
+    isCoDevSession: Boolean(invitedCoDev || activeTabSession?.isCoDev),
     aiEngine: initEngine, // 'demo' | 'api' | 'local'
     aiProvider: initProvider,
     aiApiKey: String(saved.aiApiKey ?? saved.geminiApiKey ?? ''),
@@ -530,14 +609,29 @@ async function bootHostMode() {
     bannedUsers: Array.isArray(saved.bannedUsers) ? saved.bannedUsers : [],
   };
 
+  function persistSession() {
+    if (!state.identity?.privateJwk || !state.identity?.publicKeyB64) return;
+    saveTabSession({
+      roomCode: state.roomCode,
+      privateJwk: state.identity.privateJwk,
+      publicKeyB64: state.identity.publicKeyB64,
+      isCoDev: state.isCoDevSession,
+    });
+    if (!state.isCoDevSession) {
+      recordRecentSession({
+        roomCode: state.roomCode,
+        privateJwk: state.identity.privateJwk,
+        publicKeyB64: state.identity.publicKeyB64,
+      });
+    }
+  }
+
   function persist() {
-    if (state.isCoDevSession) return; // Don't overwrite co-dev's own personal room in localStorage
+    persistSession();
+    if (state.isCoDevSession) return;
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
-        roomCode: state.roomCode,
-        privateJwk: state.identity?.privateJwk || null,
-        publicKeyB64: state.identity?.publicKeyB64 || '',
         aiEngine: state.aiEngine,
         aiProvider: state.aiProvider,
         aiApiKey: state.aiApiKey,
@@ -561,12 +655,27 @@ async function bootHostMode() {
     );
   }
 
+  // Resolve per-tab session identity: invited co-dev -> current tab sessionStorage -> fresh unique session
   if (invitedCoDev) {
-    state.identity = await importHostPrivateJwk(invitedCoDev.privateJwk, invitedCoDev.publicKeyB64);
-    $('role-hint').textContent = 'Co-Dev';
-  } else if (saved.privateJwk && saved.publicKeyB64) {
-    try { state.identity = await importHostPrivateJwk(saved.privateJwk, saved.publicKeyB64); }
-    catch { state.identity = await generateHostIdentity(); }
+    try {
+      state.identity = invitedCoDev.scalarD
+        ? await importHostFromScalarD(invitedCoDev.scalarD)
+        : await importHostPrivateJwk(invitedCoDev.privateJwk, invitedCoDev.publicKeyB64);
+    } catch {
+      state.identity = await generateHostIdentity();
+      state.roomCode = randomRoomCode();
+      state.isCoDevSession = false;
+    }
+    if (state.isCoDevSession) $('role-hint').textContent = 'Co-Dev';
+  } else if (activeTabSession?.privateJwk && activeTabSession?.publicKeyB64) {
+    try {
+      state.identity = await importHostPrivateJwk(activeTabSession.privateJwk, activeTabSession.publicKeyB64);
+    } catch {
+      state.identity = await generateHostIdentity();
+      state.roomCode = randomRoomCode();
+      state.isCoDevSession = false;
+    }
+    if (state.isCoDevSession) $('role-hint').textContent = 'Co-Dev';
   } else {
     state.identity = await generateHostIdentity();
   }
@@ -579,7 +688,9 @@ async function bootHostMode() {
   let twitchStatus = 'disconnected';
   let lastReplyAt = 0;
   let localAgentConnected = false;
-  let localAgentName = 'Local AI';
+  let localAgentName = 'AI';
+  let aiUrlRevealed = false;
+  let localUrlRevealed = false;
 
   let paused = false;
   let activeBuild = null;
@@ -587,36 +698,36 @@ async function bootHostMode() {
   let nextItemId = 1;
   const queue = [];
   const pendingApproval = [];
+  const pendingAgentPrompts = [];
   const chatLog = [];
   const cooldowns = new Map();
   const versions = [];
   let currentVersion = 0;
+
+  function getAgentSessionUrl() {
+    const base = new URL('./ai.md', location.href).href;
+    return `${base}?r=${encodeURIComponent(state.roomCode)}#k=${encodeURIComponent(encodeSessionScalar(state.identity))}`;
+  }
+
+  function getMaskedAgentSessionUrl() {
+    const base = new URL('./ai.md', location.href).href;
+    return `${base}?r=${encodeURIComponent(state.roomCode)}#k=••••••••••••••••`;
+  }
 
   function getShareUrl(mode = 'collective') {
     const base = new URL('./', location.href).href;
     const common = `${base}?room=${encodeURIComponent(state.roomCode)}&pk=${encodeURIComponent(state.identity.publicKeyB64)}`;
     if (mode === 'playable') return `${common}&mode=play`;
     if (mode === 'obs') return `${common}&hud=0`;
-    if (mode === 'editable') return `${common}#key=${encodeURIComponent(buildLocalAgentToken())}`;
+    if (mode === 'editable') {
+      return `${base}?room=${encodeURIComponent(state.roomCode)}#k=${encodeURIComponent(encodeSessionScalar(state.identity))}`;
+    }
     return common;
   }
 
-  function buildLocalAgentToken() {
-    return encodeBase64UrlText(JSON.stringify({
-      roomCode: state.roomCode,
-      publicKeyB64: state.identity.publicKeyB64,
-      privateJwk: state.identity.privateJwk,
-    }));
-  }
-
   function buildLocalAgentCmd() {
-    const secretUrl = getShareUrl('editable');
-    return `curl -fsSL https://tunl.ac/live/agent.mjs -o tunl-agent.mjs && node tunl-agent.mjs --url "${secretUrl}"`;
-  }
-
-  function buildLocalAgentPrompt() {
-    const secretUrl = getShareUrl('editable');
-    return `Read https://tunl.ac/live/AGENT.md and connect to my live 3D game room (${state.roomCode}):\n${secretUrl}`;
+    const sessionUrl = getAgentSessionUrl();
+    return `curl -fsSL https://tunl.ac/live/agent.mjs -o .tunl-agent.mjs && TUNL_AGENT_URL="${sessionUrl}" node .tunl-agent.mjs --name "AI"`;
   }
 
   function getCurVer() {
@@ -673,15 +784,71 @@ async function bootHostMode() {
     }, 160);
   }
 
+  function renderChatBanner() {
+    const banner = $('chat-banner');
+    if (!banner) return;
+    const prefix = state.commandPrefix === '*' ? '(any chat)' : state.commandPrefix;
+    banner.textContent = '';
+    if (localAgentConnected) {
+      const strong = document.createElement('strong');
+      strong.textContent = localAgentName;
+      const code = document.createElement('code');
+      code.id = 'cmd-hint';
+      code.textContent = prefix;
+      const span = document.createElement('span');
+      span.textContent = '<idea>';
+      banner.append(strong, ' connected · Type ', code, ' ', span);
+    } else {
+      const code = document.createElement('code');
+      code.id = 'cmd-hint';
+      code.textContent = prefix;
+      const span = document.createElement('span');
+      span.textContent = '<idea>';
+      banner.append('Type ', code, ' ', span, ' to build live in 3D');
+    }
+  }
+
+  function renderRecentSessionsList() {
+    const wrap = $('ai-recent-wrap');
+    const listEl = $('ai-recent-list');
+    if (!wrap || !listEl) return;
+    const others = loadRecentSessions().filter((s) => s.roomCode !== state.roomCode);
+    if (others.length === 0) {
+      wrap.classList.add('hidden');
+      return;
+    }
+    wrap.classList.remove('hidden');
+    listEl.innerHTML = '';
+    for (const s of others.slice(0, 4)) {
+      const row = document.createElement('div');
+      row.className = 'ai-recent-item';
+      const left = document.createElement('div');
+      const codeEl = document.createElement('strong');
+      codeEl.className = 'mono';
+      codeEl.textContent = s.roomCode;
+      const ageEl = document.createElement('span');
+      const mins = Math.max(0, Math.round((Date.now() - (s.updatedAt || 0)) / 60000));
+      ageEl.textContent = mins < 1 ? ' · just now' : mins < 60 ? ` · ${mins}m ago` : ` · ${Math.round(mins / 60)}h ago`;
+      left.append(codeEl, ageEl);
+      const btn = document.createElement('button');
+      btn.className = 'btn secondary xs';
+      btn.type = 'button';
+      btn.textContent = 'Resume';
+      btn.addEventListener('click', () => resumeRecentSession(s));
+      row.append(left, btn);
+      listEl.appendChild(row);
+    }
+  }
+
   function renderHeaderState() {
     $('room-pill').textContent = state.roomCode;
-    $('cmd-hint').textContent = state.commandPrefix === '*' ? '(any chat)' : state.commandPrefix;
+    renderChatBanner();
     $('btn-pause').textContent = paused ? 'Resume' : 'Pause';
     $('btn-clear-queue').classList.toggle('hidden', queue.length === 0);
 
     const ep = $('engine-pill');
     if (state.aiEngine === 'local') {
-      ep.textContent = localAgentConnected ? `${localAgentName} connected` : 'Local AI (waiting)';
+      ep.textContent = localAgentConnected ? `${localAgentName} live` : 'AI Agent (waiting)';
       ep.className = `meta-pill hide-sm ${localAgentConnected ? 'ok-pill' : ''}`;
     } else if (state.aiEngine === 'api' && state.aiApiKey) {
       ep.textContent = `${getProviderMeta(state.aiProvider).name}`;
@@ -699,11 +866,35 @@ async function bootHostMode() {
       tp.classList.add('hidden');
     }
 
-    $('local-agent-dot').className = `dot ${localAgentConnected ? 'connected' : 'warn'}`;
-    $('local-agent-status').textContent = localAgentConnected
+    // Top bar Connect AI button + inline Chat Quick Bar
+    const connectBtn = $('btn-connect-ai');
+    if (connectBtn) {
+      connectBtn.classList.toggle('connected', localAgentConnected);
+      $('top-ai-dot').className = `dot ${localAgentConnected ? 'connected' : 'warn'}`;
+      $('top-ai-label').textContent = localAgentConnected
+        ? (localAgentName === 'AI' ? 'AI Connected' : localAgentName)
+        : 'Connect AI';
+    }
+    $('ai-quick-bar')?.classList.toggle('hidden', localAgentConnected);
+
+    // Connect AI Modal + Settings Local AI fields
+    const statusText = localAgentConnected
       ? `${localAgentName} connected to ${state.roomCode}`
-      : 'Waiting for local AI session to connect...';
-    $('local-cmd-preview').value = buildLocalAgentPrompt();
+      : 'Waiting for AI agent to connect...';
+    const dotClass = `dot ${localAgentConnected ? 'connected' : 'warn'}`;
+
+    $('local-agent-dot').className = dotClass;
+    $('local-agent-status').textContent = statusText;
+    $('local-cmd-preview').value = localUrlRevealed ? getAgentSessionUrl() : getMaskedAgentSessionUrl();
+    if ($('btn-toggle-local-url')) $('btn-toggle-local-url').textContent = localUrlRevealed ? 'Hide' : 'Show';
+
+    if ($('ai-modal-dot')) $('ai-modal-dot').className = dotClass;
+    if ($('ai-modal-status')) $('ai-modal-status').textContent = statusText;
+    if ($('ai-modal-room')) $('ai-modal-room').textContent = state.roomCode;
+    if ($('ai-session-url')) {
+      $('ai-session-url').value = aiUrlRevealed ? getAgentSessionUrl() : getMaskedAgentSessionUrl();
+    }
+    if ($('btn-ai-toggle-reveal')) $('btn-ai-toggle-reveal').textContent = aiUrlRevealed ? 'Hide' : 'Show';
   }
 
   function renderQueueAndHistory() {
@@ -841,18 +1032,39 @@ async function bootHostMode() {
       const { type, payload } = env;
 
       if (type === 'agent_hello') {
+        const wasConnected = localAgentConnected;
         localAgentConnected = true;
-        localAgentName = payload?.agentName || 'Local AI';
+        localAgentName = payload?.agentName || 'AI';
+        if (state.aiEngine !== 'local') {
+          state.aiEngine = 'local';
+          selectEngineTab('local');
+          persist();
+        }
         renderHeaderState();
-        showToast(`${localAgentName} connected to room ${state.roomCode}!`);
-        pushChat({
-          id: `agent-hi-${Date.now()}`,
-          displayName: localAgentName,
-          color: '#38bdf8',
-          message: 'Connected to room — ready for collective chat prompts!',
-          source: 'agent',
-          kind: 'system',
-        });
+        while (pendingAgentPrompts.length > 0) {
+          const queuedItem = pendingAgentPrompts.shift();
+          await sendSigned('agent_prompt', queuedItem);
+        }
+        if (!wasConnected) {
+          showToast(`${localAgentName} connected to ${state.roomCode}!`);
+          pushChat({
+            id: `agent-hi-${Date.now()}`,
+            displayName: localAgentName,
+            color: '#38bdf8',
+            message: 'Connected to this session — ready for !prompt requests!',
+            source: 'agent',
+            kind: 'system',
+          });
+        }
+        return;
+      }
+
+      if (type === 'agent_bye') {
+        if (localAgentConnected) {
+          localAgentConnected = false;
+          renderHeaderState();
+          showToast(`${localAgentName} disconnected`);
+        }
         return;
       }
 
@@ -864,7 +1076,7 @@ async function bootHostMode() {
       }
 
       if (type === 'state_sync' && payload?.html && payload?.meta !== null && payload?.currentVersion > currentVersion) {
-        const meta = payload.currentMeta || { version: payload.currentVersion, prompt: 'Live 3D Scene', author: localAgentName, summary: 'Synced from Local AI', kind: 'full' };
+        const meta = payload.currentMeta || { version: payload.currentVersion, prompt: 'Live 3D Scene', author: localAgentName, summary: 'Synced from AI Agent', kind: 'full' };
         const savedVer = { ...meta, html: payload.html, isStarter: false };
         versions.push(savedVer);
         currentVersion = savedVer.version;
@@ -874,6 +1086,12 @@ async function bootHostMode() {
       }
 
       if (type === 'render_full' && payload?.html && payload?.meta) {
+        if (!localAgentConnected) {
+          localAgentConnected = true;
+          state.aiEngine = 'local';
+          persist();
+          renderHeaderState();
+        }
         activeBuild = null;
         renderBuildOverlay(null);
         const savedVer = { ...payload.meta, html: payload.html, isStarter: false };
@@ -887,6 +1105,12 @@ async function bootHostMode() {
       }
 
       if (type === 'render_patch' && payload?.meta) {
+        if (!localAgentConnected) {
+          localAgentConnected = true;
+          state.aiEngine = 'local';
+          persist();
+          renderHeaderState();
+        }
         activeBuild = null;
         renderBuildOverlay(null);
         const baseObj = getCurVer();
@@ -916,7 +1140,8 @@ async function bootHostMode() {
       onStatus(st) {
         $('relay-dot').className = `dot ${st}`;
         if (st === 'connected') {
-          if ((state.aiEngine === 'local' || state.isCoDevSession) && currentVersion === 0) {
+          transport.send({ type: 'agent_ping', room: state.roomCode });
+          if (currentVersion === 0) {
             transport.send({ type: 'sync_req', room: state.roomCode });
           } else {
             scheduleSyncReply();
@@ -1132,13 +1357,20 @@ async function bootHostMode() {
         return;
       }
 
-      // If AI Engine is Local AI Agent, forward directly to connected local agent!
+      // If AI Engine is Local AI Agent, forward directly to connected AI agent (or buffer until connected)
       if (state.aiEngine === 'local') {
-        sendSigned('agent_prompt', item);
+        if (localAgentConnected) {
+          sendSigned('agent_prompt', item);
+        } else {
+          pendingAgentPrompts.push(item);
+          if (pendingAgentPrompts.length > 20) pendingAgentPrompts.shift();
+        }
         pushChat({
           ...msg,
           kind: 'prompt',
-          note: localAgentConnected ? `Sent to ${localAgentName}` : 'Sent to Local AI (connect agent in Settings)',
+          note: localAgentConnected
+            ? `Sent to ${localAgentName}`
+            : 'Queued for AI agent — click Connect AI to copy your session URL',
         });
         return;
       }
@@ -1460,6 +1692,70 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   const closeDrawer = () => { $('drawer-backdrop').classList.add('hidden'); $('settings-drawer').classList.add('hidden'); };
   const openShare = () => { $('share-backdrop').classList.remove('hidden'); $('share-modal').classList.remove('hidden'); };
   const closeShare = () => { $('share-backdrop').classList.add('hidden'); $('share-modal').classList.add('hidden'); };
+  const openAiModal = () => {
+    renderHeaderState();
+    renderRecentSessionsList();
+    $('ai-backdrop').classList.remove('hidden');
+    $('ai-modal').classList.remove('hidden');
+  };
+  const closeAiModal = () => {
+    $('ai-backdrop').classList.add('hidden');
+    $('ai-modal').classList.add('hidden');
+  };
+
+  async function startNewSession() {
+    state.identity = await generateHostIdentity();
+    state.roomCode = randomRoomCode();
+    state.isCoDevSession = false;
+    localAgentConnected = false;
+    localAgentName = 'AI';
+    aiUrlRevealed = false;
+    localUrlRevealed = false;
+    pendingAgentPrompts.length = 0;
+    versions.length = 0;
+    $('role-hint').textContent = 'Host';
+    persist();
+    resetToStarter(false);
+    hydrateDrawer();
+    renderRecentSessionsList();
+    connectRelay();
+    showToast(`New session ${state.roomCode} ready — copy the new URL for your AI agent`);
+  }
+
+  async function resumeRecentSession(entry) {
+    try {
+      state.identity = await importHostPrivateJwk(entry.privateJwk, entry.publicKeyB64);
+      state.roomCode = cleanRoomCode(entry.roomCode);
+      state.isCoDevSession = false;
+      localAgentConnected = false;
+      localAgentName = 'AI';
+      aiUrlRevealed = false;
+      localUrlRevealed = false;
+      pendingAgentPrompts.length = 0;
+      versions.length = 0;
+      $('role-hint').textContent = 'Host';
+      persist();
+      resetToStarter(false);
+      hydrateDrawer();
+      renderRecentSessionsList();
+      connectRelay();
+      closeAiModal();
+      showToast(`Resumed session ${state.roomCode}`);
+    } catch {
+      showToast('Could not resume that session', true);
+    }
+  }
+
+  async function copySessionUrlWithFeedback(btn) {
+    const ok = await copyToClipboard(getAgentSessionUrl());
+    if (!ok) return showToast('Could not copy to clipboard', true);
+    if (btn) {
+      const prev = btn.textContent;
+      btn.textContent = 'Copied ✓';
+      setTimeout(() => { btn.textContent = prev; }, 1800);
+    }
+    showToast(`Copied ${state.roomCode} session URL — paste into any AI agent!`);
+  }
 
   $('btn-open-settings').addEventListener('click', openDrawer);
   $('btn-close-settings').addEventListener('click', closeDrawer);
@@ -1467,13 +1763,41 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-share').addEventListener('click', openShare);
   $('btn-close-share').addEventListener('click', closeShare);
   $('share-backdrop').addEventListener('click', closeShare);
+  $('btn-connect-ai')?.addEventListener('click', openAiModal);
+  $('btn-close-ai')?.addEventListener('click', closeAiModal);
+  $('ai-backdrop')?.addEventListener('click', closeAiModal);
+  $('btn-quick-copy-ai')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
+  $('btn-ai-copy-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
+  $('btn-ai-toggle-reveal')?.addEventListener('click', () => {
+    aiUrlRevealed = !aiUrlRevealed;
+    renderHeaderState();
+  });
+  $('btn-toggle-local-url')?.addEventListener('click', () => {
+    localUrlRevealed = !localUrlRevealed;
+    renderHeaderState();
+  });
+  $('btn-ai-new-session')?.addEventListener('click', startNewSession);
+  $('btn-ai-copy-cli')?.addEventListener('click', async () => {
+    await copyToClipboard(buildLocalAgentCmd());
+    showToast('Copied terminal bridge command (keep private)');
+  });
+  $('btn-ai-open-api')?.addEventListener('click', () => {
+    closeAiModal();
+    openDrawer();
+    selectEngineTab('api');
+  });
+
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeDrawer(); closeShare(); }
+    if (e.key === 'Escape') { closeDrawer(); closeShare(); closeAiModal(); }
   });
 
   $('engine-tabs').addEventListener('click', (ev) => {
     const b = ev.target.closest('.seg-btn');
-    if (b) selectEngineTab(b.dataset.engine);
+    if (b) {
+      selectEngineTab(b.dataset.engine);
+      persist();
+      renderHeaderState();
+    }
   });
 
   $('ai-provider').addEventListener('change', () => {
@@ -1506,30 +1830,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     showToast('Cleared saved API key');
   });
 
-  $('btn-copy-agent-url').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl('editable'));
-    showToast('Copied secret editable/AI room URL (#key=)');
-  });
+  $('btn-copy-agent-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
 
-  $('btn-copy-agent-cmd').addEventListener('click', () => {
-    navigator.clipboard?.writeText(buildLocalAgentCmd());
+  $('btn-copy-agent-cmd')?.addEventListener('click', async () => {
+    await copyToClipboard(buildLocalAgentCmd());
     showToast('Copied terminal bridge command (keep private)');
   });
 
-  $('btn-copy-agent-prompt').addEventListener('click', () => {
-    navigator.clipboard?.writeText(buildLocalAgentPrompt());
-    showToast('Copied AGENT.md guide + secret URL — paste into any AI agent!');
-  });
-
-  $('btn-rotate-key').addEventListener('click', async () => {
-    state.identity = await generateHostIdentity();
-    state.roomCode = randomRoomCode();
-    localAgentConnected = false;
-    persist();
-    hydrateDrawer();
-    connectRelay();
-    showToast(`Created fresh room ${state.roomCode} & rotated secret key`);
-  });
+  $('btn-rotate-key')?.addEventListener('click', startNewSession);
 
   $('btn-switch-room').addEventListener('click', () => {
     const next = cleanRoomCode($('room-code-input').value);
@@ -1574,37 +1882,37 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   });
 
   // Share Modal & Settings link copy actions
-  $('btn-share-playable').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl('playable'));
+  $('btn-share-playable').addEventListener('click', async () => {
+    await copyToClipboard(getShareUrl('playable'));
     closeShare();
     showToast('Copied Playable-only link (read-only fullscreen game)');
   });
-  $('btn-share-obs').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl('obs'));
+  $('btn-share-obs').addEventListener('click', async () => {
+    await copyToClipboard(getShareUrl('obs'));
     closeShare();
     showToast('Copied OBS fullscreen URL (&hud=0)');
   });
-  $('btn-share-collective').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl('collective'));
+  $('btn-share-collective').addEventListener('click', async () => {
+    await copyToClipboard(getShareUrl('collective'));
     closeShare();
     showToast('Copied Editable collective prompt link');
   });
-  $('btn-share-editable').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl('editable'));
+  $('btn-share-editable').addEventListener('click', async () => {
+    await copyToClipboard(getShareUrl('editable'));
     closeShare();
-    showToast('Copied secret IDE co-dev URL (#key=)');
+    showToast('Copied secret IDE co-dev URL (#k=)');
   });
-  $('btn-share-agent').addEventListener('click', () => {
-    navigator.clipboard?.writeText(buildLocalAgentPrompt());
+  $('btn-share-agent').addEventListener('click', async () => {
+    await copyToClipboard(getAgentSessionUrl());
     closeShare();
-    showToast('Copied AGENT.md + secret URL — paste into any AI agent!');
+    showToast(`Copied ${state.roomCode} AI session URL — paste into any AI agent!`);
   });
-  $('btn-copy-share').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl('collective'));
+  $('btn-copy-share').addEventListener('click', async () => {
+    await copyToClipboard(getShareUrl('collective'));
     showToast('Copied collective room link');
   });
-  $('btn-copy-obs').addEventListener('click', () => {
-    navigator.clipboard?.writeText(getShareUrl('obs'));
+  $('btn-copy-obs').addEventListener('click', async () => {
+    await copyToClipboard(getShareUrl('obs'));
     showToast('Copied OBS fullscreen URL (&hud=0)');
   });
 
@@ -1702,7 +2010,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       if (idx !== -1) {
         const [item] = pendingApproval.splice(idx, 1);
         if (state.aiEngine === 'local') {
-          sendSigned('agent_prompt', item);
+          if (localAgentConnected) sendSigned('agent_prompt', item);
+          else pendingAgentPrompts.push(item);
           emitQueue();
         } else {
           queue.push(item);
@@ -1738,7 +2047,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     id: 'welcome-sys',
     displayName: 'tunl',
     color: '#bf94ff',
-    message: `Room ${state.roomCode} is live! Type "${state.commandPrefix} add a giant 3d mecha robot" or open Settings to add an AI key, Local AI session, or Twitch channel.`,
+    message: `Session ${state.roomCode} is live! Click "Copy URL" above and paste it into any AI agent to connect, or try "${state.commandPrefix} add a giant 3d mecha robot".`,
     source: 'agent',
     kind: 'system',
   });

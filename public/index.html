@@ -22,6 +22,7 @@
         <a class="brand" href="./">
           <span class="brand-badge">t</span>
           <span class="brand-name">tunl</span>
+          <span id="app-version" class="app-ver mono" title="App version">v2.1.0</span>
         </a>
         <div class="live-chip">
           <span id="relay-dot" class="dot connecting"></span>
@@ -38,8 +39,12 @@
           <button id="btn-undo" class="btn ghost sm hide-xs" type="button" title="Undo version">Undo</button>
           <button id="btn-pause" class="btn ghost sm hide-sm" type="button" title="Pause queue">Pause</button>
           <button id="btn-reset" class="btn ghost sm hide-sm" type="button" title="Reset 3D canvas">Reset</button>
+          <button id="btn-connect-ai" class="btn ai-btn sm" type="button" title="Copy session URL for your AI agent">
+            <span id="top-ai-dot" class="dot warn"></span>
+            <span id="top-ai-label">Connect AI</span>
+          </button>
           <button id="btn-share" class="btn secondary sm" type="button">Share</button>
-          <button id="btn-open-settings" class="btn primary sm" type="button">Settings</button>
+          <button id="btn-open-settings" class="btn secondary sm" type="button">Settings</button>
         </div>
         <div id="viewer-toolbar" class="toolbar-group hidden">
           <span id="verify-pill" class="meta-pill ok-pill hide-sm">Verified</span>
@@ -69,6 +74,14 @@
         <div id="panel-chat" class="side-panel">
           <div id="chat-banner" class="chat-banner">
             Type <code id="cmd-hint">!prompt</code> <span>&lt;idea&gt;</span> to build live in 3D
+          </div>
+
+          <div id="ai-quick-bar" class="ai-quick-bar">
+            <div class="ai-quick-info">
+              <span class="dot warn"></span>
+              <span>Copy session URL into any AI agent</span>
+            </div>
+            <button id="btn-quick-copy-ai" class="btn primary xs" type="button">Copy URL</button>
           </div>
 
           <div id="chat-feed" class="chat-feed"></div>
@@ -238,24 +251,24 @@
         <div id="engine-local-box" class="engine-box hidden">
           <div class="agent-status-row">
             <span id="local-agent-dot" class="dot warn"></span>
-            <span id="local-agent-status">Waiting for local AI session to connect...</span>
+            <span id="local-agent-status">Waiting for AI agent to connect...</span>
           </div>
           <p class="help">
-            Paste the snippet below into <b>Antigravity, Claude Code, Codex, or Cursor</b>. It includes both the live room secret URL and <a href="./live/AGENT.md" target="_blank" rel="noopener" class="mini-link">AGENT.md</a> instructions so the agent knows exactly what to do.
+            Copy this session URL directly into <b>Antigravity, Claude Code, Codex, or Cursor</b>. The URL serves <a href="./ai.md" target="_blank" rel="noopener" class="mini-link">ai.md</a> automatically so any agent knows how to connect right away.
           </p>
           <div class="field">
-            <label>Paste into any AI agent (instructions + secret room URL)</label>
+            <label>Session URL (paste into any AI agent)</label>
             <div class="row">
-              <input id="local-cmd-preview" type="password" readonly />
-              <button id="btn-copy-agent-prompt" class="btn primary sm" type="button">Copy for AI</button>
+              <input id="local-cmd-preview" class="mono" type="text" readonly />
+              <button id="btn-toggle-local-url" class="btn secondary sm" type="button">Show</button>
+              <button id="btn-copy-agent-url" class="btn primary sm" type="button">Copy URL</button>
             </div>
           </div>
           <div class="row wrap">
-            <button id="btn-copy-agent-url" class="btn secondary sm" type="button">Copy secret URL</button>
             <button id="btn-copy-agent-cmd" class="btn secondary sm" type="button">Copy CLI command</button>
-            <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">Rotate key</button>
+            <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">New session URL</button>
           </div>
-          <p class="help warn-txt">Keep the <code>#key=</code> URL private (never show on stream). Rotate anytime to revoke agent &amp; editor links.</p>
+          <p class="help warn-txt">Keep the <code>#k=</code> fragment private (masked on screen by default). Generate a new session URL anytime to revoke old links.</p>
         </div>
       </section>
 
@@ -354,13 +367,57 @@
           </div>
         </div>
         <div class="drawer-links">
-          <a href="./live/AGENT.md" target="_blank" rel="noopener">AGENT.md</a>
+          <a href="./ai.md" target="_blank" rel="noopener">ai.md</a>
           <a href="./rooms/">Agent Coordination Rooms</a>
           <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+          <span class="app-ver-foot mono">v2.1.0</span>
         </div>
       </section>
     </div>
   </aside>
+
+  <!-- Connect AI Agent Modal (1-URL per session) -->
+  <div id="ai-backdrop" class="backdrop hidden"></div>
+  <div id="ai-modal" class="modal hidden" role="dialog" aria-label="Connect AI agent">
+    <div class="modal-head">
+      <h2>Connect AI Agent</h2>
+      <button id="btn-close-ai" class="btn ghost sm" type="button">Close</button>
+    </div>
+    <div class="modal-body">
+      <div class="agent-status-row">
+        <span id="ai-modal-dot" class="dot warn"></span>
+        <span id="ai-modal-status">Waiting for AI agent to connect...</span>
+        <span id="ai-modal-room" class="meta-pill mono" style="margin-left:auto;">LIVE-000000</span>
+      </div>
+
+      <div class="share-option ai-hero-box">
+        <div class="share-opt-top">
+          <strong>Session URL for AI Agent</strong>
+          <span class="meta-pill twitch-pill">1-step connect</span>
+        </div>
+        <p class="help">
+          Copy this URL and paste it straight into <b>Antigravity, Claude Code, Codex, Cursor</b>, or any AI agent. It fetches the connect guide automatically and links live to this session.
+        </p>
+        <div class="ai-url-row">
+          <input id="ai-session-url" class="ai-url-input mono" type="text" readonly />
+          <button id="btn-ai-toggle-reveal" class="btn secondary sm" type="button">Show</button>
+          <button id="btn-ai-copy-url" class="btn primary sm" type="button">Copy URL</button>
+        </div>
+        <p class="help warn-txt">Secret <code>#k=</code> is hidden on screen for stream safety. Each tab gets its own session URL.</p>
+      </div>
+
+      <div class="row wrap">
+        <button id="btn-ai-new-session" class="btn secondary sm" type="button">New session URL</button>
+        <button id="btn-ai-copy-cli" class="btn secondary sm" type="button">Copy CLI command</button>
+        <button id="btn-ai-open-api" class="btn ghost sm" type="button">Use API key instead</button>
+      </div>
+
+      <div id="ai-recent-wrap" class="ai-recent-wrap hidden">
+        <div class="group-title">Resume a previous session</div>
+        <div id="ai-recent-list" class="ai-recent-list"></div>
+      </div>
+    </div>
+  </div>
 
   <!-- Share Modal: Playable Only vs Editable (Co-Dev & AI Agent) -->
   <div id="share-backdrop" class="backdrop hidden"></div>
@@ -387,7 +444,7 @@
           <strong>2. Editable</strong>
           <span class="meta-pill twitch-pill">Co-Dev &amp; AI</span>
         </div>
-        <p class="help">Let others edit together — via collective <code>!prompt</code> chat, full IDE co-dev access, or by pasting directly into an AI agent (with <code>AGENT.md</code> instructions).</p>
+        <p class="help">Let others edit together — via collective <code>!prompt</code> chat, full IDE co-dev access, or by pasting one session URL straight into any AI agent.</p>
         <div class="share-sub-stack">
           <div class="share-sub-row">
             <div>
@@ -398,17 +455,17 @@
           </div>
           <div class="share-sub-row">
             <div>
-              <b>Full IDE editor link (secret <code>#key=</code>)</b>
+              <b>Full IDE editor link (secret <code>#k=</code>)</b>
               <span>Co-devs get live Code tab, Run &amp; Undo</span>
             </div>
             <button id="btn-share-editable" class="btn secondary sm" type="button">Copy secret URL</button>
           </div>
           <div class="share-sub-row highlight">
             <div>
-              <b>Paste into any AI agent</b>
-              <span>Includes <code>AGENT.md</code> guide + secret URL</span>
+              <b>AI Agent session URL</b>
+              <span>One URL — paste directly into any AI agent</span>
             </div>
-            <button id="btn-share-agent" class="btn primary sm" type="button">Copy for AI</button>
+            <button id="btn-share-agent" class="btn primary sm" type="button">Copy AI URL</button>
           </div>
         </div>
       </div>

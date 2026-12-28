@@ -357,6 +357,133 @@ export async function importHostPrivateJwk(privateJwk, publicKeyB64) {
   return { privateKey, publicKey, privateJwk, publicKeyB64 };
 }
 
+// Pure-BigInt NIST P-256 (secp256r1) public key derivation Q = d * G so session URLs
+// only need the 32-byte private scalar `#k=<43-char-base64url>` (~84 chars total URL).
+const P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
+const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+const P256_GX = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n;
+const P256_GY = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n;
+
+function p256Mod(a) {
+  const r = a % P256_P;
+  return r >= 0n ? r : r + P256_P;
+}
+
+function p256Pow(base, exp) {
+  let result = 1n;
+  let b = p256Mod(base);
+  let e = exp;
+  while (e > 0n) {
+    if (e & 1n) result = p256Mod(result * b);
+    b = p256Mod(b * b);
+    e >>= 1n;
+  }
+  return result;
+}
+
+function p256Double([x1, y1, z1]) {
+  if (z1 === 0n || y1 === 0n) return [0n, 1n, 0n];
+  const delta = p256Mod(z1 * z1);
+  const gamma = p256Mod(y1 * y1);
+  const beta = p256Mod(x1 * gamma);
+  const alpha = p256Mod(3n * (x1 - delta) * (x1 + delta));
+  const x3 = p256Mod(alpha * alpha - 8n * beta);
+  const z3 = p256Mod((y1 + z1) * (y1 + z1) - gamma - delta);
+  const y3 = p256Mod(alpha * (4n * beta - x3) - 8n * gamma * gamma);
+  return [x3, y3, z3];
+}
+
+function p256Add(p1, p2) {
+  const [x1, y1, z1] = p1;
+  const [x2, y2, z2] = p2;
+  if (z1 === 0n) return p2;
+  if (z2 === 0n) return p1;
+  const z1z1 = p256Mod(z1 * z1);
+  const z2z2 = p256Mod(z2 * z2);
+  const u1 = p256Mod(x1 * z2z2);
+  const u2 = p256Mod(x2 * z1z1);
+  const s1 = p256Mod(y1 * z2 * z2z2);
+  const s2 = p256Mod(y2 * z1 * z1z1);
+  if (u1 === u2) {
+    return s1 === s2 ? p256Double(p1) : [0n, 1n, 0n];
+  }
+  const h = p256Mod(u2 - u1);
+  const i = p256Mod(4n * h * h);
+  const j = p256Mod(h * i);
+  const r = p256Mod(2n * (s2 - s1));
+  const v = p256Mod(u1 * i);
+  const x3 = p256Mod(r * r - j - 2n * v);
+  const y3 = p256Mod(r * (v - x3) - 2n * s1 * j);
+  const z3 = p256Mod(((z1 + z2) * (z1 + z2) - z1z1 - z2z2) * h);
+  return [x3, y3, z3];
+}
+
+function bytesToBigInt(bytes) {
+  let n = 0n;
+  for (let i = 0; i < bytes.length; i++) n = (n << 8n) | BigInt(bytes[i]);
+  return n;
+}
+
+function bigIntToBytes32(n) {
+  const out = new Uint8Array(32);
+  let v = n;
+  for (let i = 31; i >= 0; i--) {
+    out[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return out;
+}
+
+export function deriveP256FromScalarD(dB64) {
+  const dBytes = base64UrlToBytes(String(dB64 || '').trim());
+  if (dBytes.length !== 32) throw new Error('Invalid P-256 private scalar length');
+  const d = bytesToBigInt(dBytes);
+  if (d <= 0n || d >= P256_N) throw new Error('Invalid P-256 private scalar range');
+
+  let acc = [0n, 1n, 0n];
+  let cur = [P256_GX, P256_GY, 1n];
+  let k = d;
+  while (k > 0n) {
+    if (k & 1n) acc = p256Add(acc, cur);
+    cur = p256Double(cur);
+    k >>= 1n;
+  }
+  const invZ = p256Pow(acc[2], P256_P - 2n);
+  const invZ2 = p256Mod(invZ * invZ);
+  const invZ3 = p256Mod(invZ2 * invZ);
+  const xBytes = bigIntToBytes32(p256Mod(acc[0] * invZ2));
+  const yBytes = bigIntToBytes32(p256Mod(acc[1] * invZ3));
+
+  const rawPub = new Uint8Array(65);
+  rawPub[0] = 0x04;
+  rawPub.set(xBytes, 1);
+  rawPub.set(yBytes, 33);
+
+  const xB64 = bytesToBase64Url(xBytes);
+  const yB64 = bytesToBase64Url(yBytes);
+  const cleanD = bytesToBase64Url(dBytes);
+  const publicKeyB64 = bytesToBase64Url(rawPub);
+  const privateJwk = {
+    kty: 'EC',
+    crv: 'P-256',
+    x: xB64,
+    y: yB64,
+    d: cleanD,
+    ext: true,
+    key_ops: ['sign'],
+  };
+  return { privateJwk, publicKeyB64, rawPub, dB64: cleanD };
+}
+
+export async function importHostFromScalarD(dB64) {
+  const { privateJwk, publicKeyB64 } = deriveP256FromScalarD(dB64);
+  return importHostPrivateJwk(privateJwk, publicKeyB64);
+}
+
+export function encodeSessionScalar(identity) {
+  return String(identity?.privateJwk?.d || '').trim();
+}
+
 export async function importHostPublicKey(publicKeyB64) {
   const raw = base64UrlToBytes(publicKeyB64);
   return crypto.subtle.importKey(

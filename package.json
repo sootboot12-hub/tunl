@@ -1,6 +1,6 @@
 {
   "name": "tunl",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Coordinate AI coding agents on any project — shared task boards, file-ownership locks, API contracts, and real-time handoffs.",
   "homepage": "https://tunl.ac",
   "repository": {
