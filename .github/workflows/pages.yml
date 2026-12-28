@@ -42,6 +42,8 @@ jobs:
           VER="${GITHUB_SHA:0:7}"
           BUILD_VER="v2.0.${GITHUB_RUN_NUMBER}"
           sed -i "s|landing\.css?v=1|landing.css?v=${VER}|g; s|landing\.js?v=1|landing.js?v=${VER}|g" _site/index.html
+          sed -i "s|host\.css?v=1|host.css?v=${VER}|g; s|host\.js?v=1|host.js?v=${VER}|g" _site/live/host.html
+          sed -i "s|stage\.css?v=1|stage.css?v=${VER}|g; s|stage\.js?v=1|stage.js?v=${VER}|g" _site/live/index.html
           sed -i "s|home\.js?v=5|home.js?v=${VER}|g" _site/rooms/index.html
           sed -i "s|styles\.css?v=2|styles.css?v=${VER}|g; s|app\.js?v=2|app.js?v=${VER}|g; s|v1\.0\.6|${BUILD_VER}|g" _site/jobs/index.html
           sed -i "s|\./supabase-store\.js|./supabase-store.js?v=${VER}|g" _site/app.js

@@ -534,93 +534,97 @@ export function buildStarterHtml(commandPrefix = '!prompt') {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>tunl.ac Live AI Stage</title>
+<title>tunl.ac Live Stage</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
     width: 100%; height: 100%; overflow: hidden;
-    background: radial-gradient(circle at 22% 18%, #1f1147 0%, #090b16 56%, #05060c 100%);
-    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    color: #f8fafc;
+    background: #09090b;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+    color: #fafafa;
   }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
   .center {
     position: relative; z-index: 2; height: 100%;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    text-align: center; padding: 32px; pointer-events: none;
+    text-align: center; padding: 28px; pointer-events: none; gap: 14px;
   }
   .pill {
     display: inline-flex; align-items: center; gap: 8px;
-    padding: 8px 16px; border-radius: 999px;
-    background: rgba(145, 70, 255, 0.2); border: 1px solid rgba(168, 85, 247, 0.5);
-    color: #e9d5ff; font-size: 13px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
-    margin-bottom: 20px;
+    padding: 5px 12px; border-radius: 999px;
+    background: rgba(24, 24, 27, 0.88); border: 1px solid #27272a;
+    color: #a1a1aa; font-size: 12px; font-weight: 600;
   }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; box-shadow: 0 0 12px #22c55e; animation: pulse 1.6s infinite; }
-  @keyframes pulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(0.8); } }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #22c55e; }
   h1 {
-    font-size: clamp(32px, 5vw, 64px); font-weight: 900; letter-spacing: -0.03em; line-height: 1.05;
-    background: linear-gradient(135deg, #ffffff 0%, #c4b5fd 52%, #38bdf8 100%);
-    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
-    margin-bottom: 14px;
+    font-size: clamp(26px, 4.4vw, 48px); font-weight: 700; letter-spacing: -0.03em; line-height: 1.1;
+    color: #fafafa;
   }
-  p { max-width: 580px; font-size: clamp(15px, 1.8vw, 20px); color: #cbd5e1; line-height: 1.5; margin-bottom: 26px; }
+  p { max-width: 480px; font-size: clamp(14px, 1.6vw, 17px); color: #a1a1aa; line-height: 1.5; }
   .cmd {
-    display: inline-flex; align-items: center; gap: 10px;
-    padding: 14px 24px; border-radius: 16px;
-    background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(56, 189, 248, 0.45);
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: clamp(14px, 1.8vw, 20px); color: #7dd3fc;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 11px 18px; border-radius: 10px;
+    background: #111114; border: 1px solid #27272a;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: clamp(13px, 1.5vw, 16px); color: #d4d4d8;
   }
-  .cmd b { color: #c084fc; }
-  .sub { margin-top: 20px; font-size: 13px; color: #94a3b8; }
+  .cmd b { color: #fafafa; }
 </style>
 </head>
 <body>
 <canvas id="bg"></canvas>
 <div class="center">
-  <div class="pill"><span class="dot"></span> tunl.ac Instant Live Stage</div>
-  <h1>Twitch Chat Builds This Screen Live</h1>
-  <p>Every prompt streams directly over <b>wss://tunl.ac/ws</b> and hot-patches or swaps this live HTML5 canvas with zero page reload.</p>
-  <div class="cmd"><b>${safePrefix}</b> build a neon space shooter with a laser cat</div>
-  <div class="sub">Try tweaks too: &quot;make the background cyber red&quot; · &quot;double the speed&quot; · &quot;add boss mode&quot;</div>
+  <div class="pill"><span class="dot"></span> Ready for prompts</div>
+  <h1>Waiting for Twitch chat</h1>
+  <p>Type a prompt in chat to build or modify this live screen.</p>
+  <div class="cmd"><b>${safePrefix}</b> make a 3d space shooter</div>
 </div>
 <script>
-window.__STAGE__ = { hueA: 265, hueB: 198, speed: 1, count: 105 };
+window.__STAGE__ = { hueA: 215, hueB: 195, speed: 1, count: 60 };
 const canvas = document.getElementById('bg');
 const ctx = canvas.getContext('2d');
 let W = 0, H = 0;
 function resize() { W = canvas.width = innerWidth; H = canvas.height = innerHeight; }
 resize(); addEventListener('resize', resize);
 
-const stars = Array.from({ length: 120 }, () => ({
-  x: Math.random() * W, y: Math.random() * H, z: 0.4 + Math.random() * 1.8, pick: Math.random() > 0.5
+const dots = Array.from({ length: 70 }, () => ({
+  x: Math.random() * W, y: Math.random() * H,
+  vx: (Math.random() - 0.5) * 0.45, vy: (Math.random() - 0.5) * 0.45,
+  r: 1 + Math.random() * 1.4,
 }));
 let mouse = { x: W / 2, y: H / 2 };
 addEventListener('pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; });
 
 function draw() {
   const cfg = window.__STAGE__;
-  ctx.fillStyle = 'rgba(5, 6, 12, 0.22)';
+  ctx.fillStyle = '#09090b';
   ctx.fillRect(0, 0, W, H);
-  const n = Math.min(stars.length, cfg.count || 105);
+
+  // Subtle crisp studio dot-grid
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  const step = 36;
+  for (let gx = 18; gx < W; gx += step) {
+    for (let gy = 18; gy < H; gy += step) {
+      ctx.fillRect(gx, gy, 1.5, 1.5);
+    }
+  }
+
+  const n = Math.min(dots.length, cfg.count || 60);
+  const sp = cfg.speed || 1;
   for (let i = 0; i < n; i++) {
-    const s = stars[i];
-    s.x += (0.35 + (mouse.x / W - 0.5) * 0.9) * s.z * (cfg.speed || 1);
-    s.y += (0.2 + (mouse.y / H - 0.5) * 0.9) * s.z * (cfg.speed || 1);
-    if (s.x < 0) s.x = W; if (s.x > W) s.x = 0;
-    if (s.y < 0) s.y = H; if (s.y > H) s.y = 0;
-    const hue = s.pick ? cfg.hueA : cfg.hueB;
+    const d = dots[i];
+    d.x += d.vx * sp; d.y += d.vy * sp;
+    if (d.x < 0) d.x = W; if (d.x > W) d.x = 0;
+    if (d.y < 0) d.y = H; if (d.y > H) d.y = 0;
     ctx.beginPath();
-    ctx.arc(s.x, s.y, s.z * 1.5, 0, Math.PI * 2);
-    ctx.fillStyle = 'hsla(' + hue + ', 92%, 72%, 0.82)';
+    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+    ctx.fillStyle = 'hsla(' + cfg.hueA + ', 35%, 75%, 0.45)';
     ctx.fill();
     for (let j = i + 1; j < n; j++) {
-      const o = stars[j];
-      const d = Math.hypot(s.x - o.x, s.y - o.y);
-      if (d < 105) {
-        ctx.strokeStyle = 'hsla(' + cfg.hueA + ', 85%, 65%, ' + ((1 - d / 105) * 0.22) + ')';
-        ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(o.x, o.y); ctx.stroke();
+      const o = dots[j];
+      const dist = Math.hypot(d.x - o.x, d.y - o.y);
+      if (dist < 110) {
+        ctx.strokeStyle = 'hsla(' + cfg.hueA + ', 35%, 70%, ' + ((1 - dist / 110) * 0.14) + ')';
+        ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(o.x, o.y); ctx.stroke();
       }
     }
   }

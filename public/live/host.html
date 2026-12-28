@@ -3,255 +3,275 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#ffffff">
-  <title>tunl.ac — Live Studio</title>
-  <link rel="stylesheet" href="./host.css">
+  <meta name="theme-color" content="#09090b">
+  <title>tunl.ac — Studio</title>
+  <link rel="stylesheet" href="./host.css?v=1">
 </head>
 <body>
-  <header class="header">
-    <div class="header-inner">
-      <div class="brand-group">
-        <a class="brand" href="../">tunl.ac</a>
+  <div class="app-shell">
+    <!-- Single Clean Top Bar -->
+    <header class="topbar">
+      <div class="top-left">
+        <a class="brand" href="../">
+          <span class="brand-mark"></span>
+          <span>tunl.ac</span>
+        </a>
         <span class="sep">/</span>
         <span class="crumb">studio</span>
-      </div>
-      <div class="status-pills">
-        <span id="ws-badge" class="pill warn">Relay: Connecting</span>
-        <span id="twitch-badge" class="pill">Twitch: Off</span>
-        <span id="gemini-badge" class="pill warn">AI: Demo</span>
-      </div>
-    </div>
-  </header>
-
-  <main class="container">
-    <!-- Stream Stage URLs -->
-    <section class="card url-bar">
-      <div class="url-row">
-        <div class="field grow">
-          <label for="stage-url">Stream stage URL (safe to share or open on tablet)</label>
-          <div class="row">
-            <input id="stage-url" type="text" readonly>
-            <button id="btn-copy-stage" class="btn secondary" type="button">Copy</button>
-            <a id="link-open-stage" href="./" target="_blank" rel="noopener" class="btn primary">Open Stage</a>
-          </div>
-        </div>
-        <div class="field obs-col">
-          <label for="obs-url">OBS Browser Source (fullscreen)</label>
-          <div class="row">
-            <input id="obs-url" type="text" readonly>
-            <button id="btn-copy-obs" class="btn secondary" type="button">Copy</button>
-          </div>
+        <div class="status-group">
+          <span id="ws-badge" class="pill warn">Connecting</span>
+          <span id="twitch-badge" class="pill">Twitch off</span>
+          <span id="gemini-badge" class="pill warn">Demo</span>
         </div>
       </div>
-    </section>
 
-    <!-- Primary Workspace: Live Monitor + Queue & History -->
-    <section class="workspace">
-      <div class="col-main">
-        <div class="card">
-          <div class="row space-between">
-            <div class="row">
-              <h2>Live preview</h2>
-              <span id="preview-ver" class="tag">v0</span>
-              <span id="preview-mode-tag" class="tag muted-tag">READY</span>
-            </div>
-            <div class="row">
-              <button id="btn-pause" class="btn secondary sm" type="button">Pause</button>
-              <button id="btn-skip" class="btn secondary sm" type="button">Skip</button>
-              <button id="btn-reset" class="btn danger sm" type="button">Reset</button>
-            </div>
+      <div class="top-actions">
+        <button id="btn-copy-stage" class="btn secondary sm" type="button">Copy stage link</button>
+        <button id="btn-copy-obs" class="btn secondary sm hide-sm" type="button">Copy OBS link</button>
+        <a id="link-open-stage" href="./" target="_blank" rel="noopener" class="btn primary sm">Open stage</a>
+        <button id="btn-open-settings" class="btn secondary sm" type="button">Settings</button>
+      </div>
+    </header>
+
+    <!-- Hidden inputs kept for clean copy/sync without cluttering UI -->
+    <input id="stage-url" type="hidden">
+    <input id="obs-url" type="hidden">
+    <input id="test-user" type="hidden" value="Streamer">
+    <input id="test-color" type="hidden" value="#e4e4e7">
+
+    <!-- Main Full-Viewport Cockpit -->
+    <div class="cockpit">
+      <!-- Left: Live Stage Canvas + Bottom Prompt Bar -->
+      <section class="canvas-pane">
+        <div class="canvas-bar">
+          <div class="canvas-meta">
+            <span id="preview-ver" class="ver-tag">v0</span>
+            <span id="preview-mode-tag" class="mode-tag">READY</span>
+            <span id="preview-status" class="status-text">Starter canvas active</span>
           </div>
+          <div class="canvas-controls">
+            <button id="btn-undo" class="btn ghost sm" type="button">Undo</button>
+            <button id="btn-pause" class="btn ghost sm" type="button">Pause</button>
+            <button id="btn-skip" class="btn ghost sm" type="button">Skip</button>
+            <button id="btn-reset" class="btn ghost sm danger-txt" type="button">Reset</button>
+          </div>
+        </div>
 
+        <div class="stage-viewport">
           <div class="preview-box">
-            <iframe id="prev-a" class="prev-frame active" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Preview A"></iframe>
-            <iframe id="prev-b" class="prev-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Preview B"></iframe>
-          </div>
-          <div id="preview-status" class="help">Starter stage active. Send a prompt below or from Twitch chat.</div>
-
-          <!-- Quick Prompt Bar -->
-          <div class="prompt-box">
-            <div class="row">
-              <textarea id="test-prompt" rows="1" placeholder="Send a prompt directly (e.g. build a space shooter, or make it red and faster)"></textarea>
-              <button id="btn-send-test" class="btn primary" type="button">Send</button>
-            </div>
-            <div class="row space-between wrap">
-              <div class="quick-chips">
-                <button class="chip" type="button" data-quick="build a retro neon space shooter">Space shooter</button>
-                <button class="chip" type="button" data-quick="make it cyber red and 2x faster">Red + 2x speed</button>
-                <button class="chip" type="button" data-quick="turn the background neon emerald">Emerald theme</button>
-              </div>
-              <label class="check-sm">
-                <input id="test-sim-rules" type="checkbox">
-                Test with chat rules
-              </label>
-            </div>
-            <div class="row wrap hidden-inputs">
-              <input id="test-user" type="text" value="Streamer" aria-label="Test username" class="mini-input">
-              <input id="test-color" type="color" value="#18181b" aria-label="Test username color" class="mini-color">
-            </div>
-            <div id="test-feedback" class="help"></div>
+            <iframe id="prev-a" class="prev-frame active" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Live preview A"></iframe>
+            <iframe id="prev-b" class="prev-frame" sandbox="allow-scripts" referrerpolicy="no-referrer" title="Live preview B"></iframe>
           </div>
         </div>
-      </div>
 
-      <div class="col-side">
-        <div class="card">
-          <div class="row space-between">
-            <h2>Queue</h2>
-            <button id="btn-clear-queue" class="btn ghost sm" type="button">Clear</button>
+        <!-- Sleek Bottom Prompt Composer -->
+        <div class="composer">
+          <div class="composer-suggestions">
+            <button class="chip" type="button" data-quick="build a retro neon space shooter">Space shooter</button>
+            <button class="chip" type="button" data-quick="make it cyber red and 2x faster">Red + 2x speed</button>
+            <button class="chip" type="button" data-quick="turn the background neon emerald">Emerald theme</button>
+            <span id="test-feedback" class="feedback"></span>
           </div>
+          <div class="composer-row">
+            <textarea id="test-prompt" rows="1" placeholder="Type a prompt and press Enter to update the live screen..."></textarea>
+            <button id="btn-send-test" class="btn primary" type="button">Run</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Unified Tabbed Sidebar (Live Feed | History) -->
+      <aside class="side-pane">
+        <div class="tabs">
+          <button id="tab-feed" class="tab active" type="button">
+            Live feed <span id="queue-badge" class="tab-count hidden">0</span>
+          </button>
+          <button id="tab-history" class="tab" type="button">History</button>
+        </div>
+
+        <!-- Tab 1: Active Build + Pending Approvals + Queue + Live Twitch Chat -->
+        <div id="panel-feed" class="tab-panel">
           <div id="active-build-box" class="active-box hidden"></div>
 
-          <h3>Pending approval</h3>
-          <div id="pending-list" class="list"></div>
-
-          <h3>Up next</h3>
-          <div id="queue-list" class="list"></div>
-        </div>
-
-        <div class="card">
-          <h2>Version history</h2>
-          <div id="version-list" class="list"></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Collapsible Settings Drawer -->
-    <details class="card settings-drawer">
-      <summary>Settings &amp; moderation</summary>
-      <div class="settings-grid">
-        <div class="settings-col">
-          <h3>Twitch &amp; AI connection</h3>
-          <div class="field">
-            <label for="twitch-channel">Twitch channel</label>
-            <input id="twitch-channel" type="text" placeholder="yourchannel">
-          </div>
-          <div class="two-col">
-            <div class="field">
-              <label for="ai-provider">AI provider</label>
-              <select id="ai-provider">
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="anthropic">Anthropic Claude</option>
-              </select>
+          <div id="pending-section" class="sub-section hidden">
+            <div class="sub-head">
+              <span>Pending approval</span>
             </div>
-            <div class="field">
-              <label for="gemini-key">API key <span id="key-status" class="inline-tag"></span></label>
-              <input id="gemini-key" type="password" placeholder="Paste new key">
-            </div>
+            <div id="pending-list" class="list"></div>
           </div>
-          <div class="field">
-            <label for="gemini-model">Model</label>
-            <div class="row">
-              <input id="gemini-model" list="model-list" type="text" value="gemini-flash-latest">
-              <datalist id="model-list">
-                <option value="gemini-flash-latest"></option>
-              </datalist>
-              <button id="btn-fetch-models" class="btn secondary sm" type="button">Fetch</button>
+
+          <div id="queue-section" class="sub-section hidden">
+            <div class="sub-head">
+              <span>Up next</span>
+              <button id="btn-clear-queue" class="text-action" type="button">Clear</button>
             </div>
+            <div id="queue-list" class="list"></div>
           </div>
-          <details class="sub-details">
-            <summary>Optional bot chat replies</summary>
-            <div class="sub-body">
-              <div class="two-col">
-                <div class="field">
-                  <label for="bot-user">Bot username</label>
-                  <input id="bot-user" type="text" placeholder="mybot">
-                </div>
-                <div class="field">
-                  <label for="bot-oauth">OAuth token</label>
-                  <input id="bot-oauth" type="password" placeholder="oauth:...">
-                </div>
+
+          <div class="chat-section">
+            <div class="sub-head">
+              <span>Twitch chat</span>
+              <span id="chat-channel-hint" class="muted-sm">Not connected</span>
+            </div>
+            <div id="studio-chat-list" class="chat-feed">
+              <div class="empty-chat">
+                Connect your Twitch channel in <b>Settings</b> to read live chat prompts, or type directly below the canvas to test.
               </div>
-              <label class="check-sm">
-                <input id="reply-chat" type="checkbox" checked>
-                Reply in Twitch chat when prompts run
-              </label>
             </div>
-          </details>
-          <div class="row">
-            <button id="btn-save-setup" class="btn primary sm" type="button">Save &amp; reconnect</button>
-            <button id="btn-clear-key" class="btn secondary sm" type="button">Clear key</button>
           </div>
         </div>
 
-        <div class="settings-col">
-          <h3>Chat rules &amp; speed</h3>
-          <div class="two-col">
-            <div class="field">
-              <label for="cmd-prefix">Command prefix</label>
-              <input id="cmd-prefix" type="text" value="!prompt">
-            </div>
-            <div class="field">
-              <label for="cooldown">Cooldown (sec)</label>
-              <input id="cooldown" type="number" min="0" max="600" value="15">
-            </div>
-          </div>
-          <div class="two-col">
-            <div class="field">
-              <label for="allowed-role">Who can prompt</label>
-              <select id="allowed-role">
-                <option value="everyone">Everyone</option>
-                <option value="subscriber">Subs / VIP / Mods</option>
-                <option value="vip">VIPs / Mods</option>
-                <option value="mod">Mods only</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="render-strategy">Update mode</label>
-              <select id="render-strategy">
-                <option value="auto">Instant patch + full swap</option>
-                <option value="iterative">Always full rewrite</option>
-                <option value="fresh">Start fresh each prompt</option>
-              </select>
-            </div>
-          </div>
-          <label class="check-sm">
-            <input id="turbo-mode" type="checkbox" checked>
-            Fast mode (minimize reasoning delay)
-          </label>
-          <label class="check-sm">
-            <input id="approval-mode" type="checkbox">
-            Approve prompts manually before running
-          </label>
-          <label class="check-sm">
-            <input id="demo-mode" type="checkbox">
-            Demo mode (no API calls)
-          </label>
-          <div class="row">
-            <button id="btn-save-rules" class="btn primary sm" type="button">Save rules</button>
-          </div>
+        <!-- Tab 2: Version History -->
+        <div id="panel-history" class="tab-panel hidden">
+          <div id="version-list" class="list full-list"></div>
         </div>
+      </aside>
+    </div>
+  </div>
 
-        <div class="settings-col">
-          <h3>Room &amp; moderation</h3>
-          <div class="field">
-            <label for="room-code">Room code</label>
-            <div class="row">
-              <input id="room-code" type="text" autocomplete="off">
-              <button id="btn-apply-room" class="btn secondary sm" type="button">Switch</button>
-              <button id="btn-rotate-key" class="btn danger sm" type="button">New key</button>
-            </div>
-          </div>
-          <div class="field">
-            <label for="blocked-words">Blocked words</label>
-            <textarea id="blocked-words" rows="2" placeholder="word1, word2"></textarea>
-          </div>
-          <div class="field">
-            <label for="banned-users">Blocked usernames</label>
-            <textarea id="banned-users" rows="2" placeholder="user1, user2"></textarea>
-          </div>
-          <div class="row">
-            <button id="btn-save-mod" class="btn primary sm" type="button">Save filters</button>
-          </div>
-          <p class="help">Mods can type <code>!undo</code>, <code>!reset</code>, <code>!pause</code>, <code>!resume</code>, or <code>!skip</code> in Twitch chat.</p>
+  <!-- Slide-Over Settings Drawer -->
+  <div id="drawer-backdrop" class="backdrop hidden"></div>
+  <aside id="settings-drawer" class="drawer hidden" aria-label="Studio settings">
+    <div class="drawer-head">
+      <h2>Settings</h2>
+      <button id="btn-close-settings" class="btn ghost sm" type="button">Close</button>
+    </div>
+
+    <div class="drawer-body">
+      <section class="drawer-section">
+        <h3>Twitch &amp; AI</h3>
+        <div class="field">
+          <label for="twitch-channel">Twitch channel</label>
+          <input id="twitch-channel" type="text" placeholder="yourchannel">
         </div>
-      </div>
-    </details>
-  </main>
+        <div class="two-col">
+          <div class="field">
+            <label for="ai-provider">AI provider</label>
+            <select id="ai-provider">
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="anthropic">Anthropic Claude</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="gemini-key">API key <span id="key-status" class="saved-tag"></span></label>
+            <input id="gemini-key" type="password" placeholder="Paste new key">
+          </div>
+        </div>
+        <div class="field">
+          <label for="gemini-model">Model</label>
+          <div class="row">
+            <input id="gemini-model" list="model-list" type="text" value="gemini-flash-latest">
+            <datalist id="model-list">
+              <option value="gemini-flash-latest"></option>
+            </datalist>
+            <button id="btn-fetch-models" class="btn secondary sm" type="button">Fetch</button>
+          </div>
+        </div>
+        <details class="sub-details">
+          <summary>Optional bot chat replies</summary>
+          <div class="sub-body">
+            <div class="two-col">
+              <div class="field">
+                <label for="bot-user">Bot username</label>
+                <input id="bot-user" type="text" placeholder="Optional">
+              </div>
+              <div class="field">
+                <label for="bot-oauth">OAuth token</label>
+                <input id="bot-oauth" type="password" placeholder="oauth:...">
+              </div>
+            </div>
+            <label class="check-row">
+              <input id="reply-chat" type="checkbox" checked>
+              Reply in Twitch chat when prompts run
+            </label>
+          </div>
+        </details>
+        <div class="row">
+          <button id="btn-save-setup" class="btn primary sm" type="button">Save &amp; reconnect</button>
+          <button id="btn-clear-key" class="btn secondary sm" type="button">Clear key</button>
+        </div>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Chat rules &amp; speed</h3>
+        <div class="two-col">
+          <div class="field">
+            <label for="cmd-prefix">Command</label>
+            <input id="cmd-prefix" type="text" value="!prompt">
+          </div>
+          <div class="field">
+            <label for="cooldown">Cooldown (sec)</label>
+            <input id="cooldown" type="number" min="0" max="600" value="15">
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="field">
+            <label for="allowed-role">Who can prompt</label>
+            <select id="allowed-role">
+              <option value="everyone">Everyone</option>
+              <option value="subscriber">Subs / VIP / Mods</option>
+              <option value="vip">VIPs / Mods</option>
+              <option value="mod">Mods only</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="render-strategy">Update mode</label>
+            <select id="render-strategy">
+              <option value="auto">Instant patch + full swap</option>
+              <option value="iterative">Always full rewrite</option>
+              <option value="fresh">Start fresh each prompt</option>
+            </select>
+          </div>
+        </div>
+        <label class="check-row">
+          <input id="turbo-mode" type="checkbox" checked>
+          Fast mode (lowest latency on Flash models)
+        </label>
+        <label class="check-row">
+          <input id="approval-mode" type="checkbox">
+          Approve viewer prompts manually
+        </label>
+        <label class="check-row">
+          <input id="demo-mode" type="checkbox">
+          Demo mode (no API calls)
+        </label>
+        <label class="check-row">
+          <input id="test-sim-rules" type="checkbox">
+          Apply chat rules to manual test prompts
+        </label>
+        <div class="row">
+          <button id="btn-save-rules" class="btn primary sm" type="button">Save rules</button>
+        </div>
+      </section>
+
+      <section class="drawer-section">
+        <h3>Room &amp; moderation</h3>
+        <div class="field">
+          <label for="room-code">Room code</label>
+          <div class="row">
+            <input id="room-code" type="text" autocomplete="off">
+            <button id="btn-apply-room" class="btn secondary sm" type="button">Switch</button>
+            <button id="btn-rotate-key" class="btn secondary sm danger-txt" type="button">New room</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="blocked-words">Blocked words (comma-separated)</label>
+          <textarea id="blocked-words" rows="2" placeholder="word1, word2"></textarea>
+        </div>
+        <div class="field">
+          <label for="banned-users">Blocked usernames</label>
+          <textarea id="banned-users" rows="2" placeholder="user1, user2"></textarea>
+        </div>
+        <div class="row">
+          <button id="btn-save-mod" class="btn primary sm" type="button">Save filters</button>
+        </div>
+        <p class="hint">Mods can type <code>!undo</code>, <code>!reset</code>, <code>!pause</code>, <code>!resume</code>, or <code>!skip</code> in Twitch chat.</p>
+      </section>
+    </div>
+  </aside>
 
   <div id="banner" class="banner hidden"></div>
-  <script type="module" src="./host.js"></script>
+  <script type="module" src="./host.js?v=1"></script>
 </body>
 </html>

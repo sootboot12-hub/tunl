@@ -503,7 +503,34 @@ function handleTwitchPrivMsg(parsed) {
 function pushChat(entry) {
   chatLog.push(entry);
   if (chatLog.length > 40) chatLog.shift();
+  appendStudioChat(entry);
   sendSigned('chat', entry);
+}
+
+function appendStudioChat(msg) {
+  const list = $('studio-chat-list');
+  if (!list) return;
+  const empty = list.querySelector('.empty-chat');
+  if (empty) empty.remove();
+
+  const row = document.createElement('div');
+  row.className = `chat-row ${msg.kind || 'chat'}`;
+  const user = document.createElement('span');
+  user.className = 'chat-user';
+  user.textContent = msg.displayName || msg.username || 'viewer';
+  user.style.color = msg.color || '#d4d4d8';
+  const text = document.createElement('span');
+  text.textContent = msg.message || '';
+  row.append(user, text);
+  if (msg.note) {
+    const note = document.createElement('span');
+    note.className = 'chat-note';
+    note.textContent = msg.note;
+    row.appendChild(note);
+  }
+  list.appendChild(row);
+  while (list.children.length > 40) list.removeChild(list.firstChild);
+  list.scrollTop = list.scrollHeight;
 }
 
 function emitQueue() {
@@ -894,16 +921,18 @@ function rollbackOne() {
 
 function renderBadges() {
   const tw = $('twitch-badge');
-  tw.textContent = state.twitchChannel ? `Twitch: #${state.twitchChannel} (${twitchStatus})` : 'Twitch: Off';
+  tw.textContent = state.twitchChannel ? `#${state.twitchChannel} (${twitchStatus})` : 'Twitch off';
   tw.className = `pill ${twitchStatus === 'connected' ? 'ok' : twitchStatus === 'error' ? 'err' : state.twitchChannel ? 'warn' : ''}`;
+  const hintEl = $('chat-channel-hint');
+  if (hintEl) hintEl.textContent = state.twitchChannel ? `#${state.twitchChannel}` : 'Not connected';
 
   const isDemo = state.demoMode || !state.aiApiKey;
   const pMeta = getProviderMeta(state.aiProvider);
   const gb = $('gemini-badge');
-  gb.textContent = isDemo ? 'AI: Demo Mode' : `${pMeta.name}: ${state.aiModel}`;
+  gb.textContent = isDemo ? 'Demo mode' : `${pMeta.name}`;
   gb.className = `pill ${isDemo ? 'warn' : 'ok'}`;
-  $('key-status').textContent = state.aiApiKey ? '(key saved locally)' : '(no key — demo mode)';
-  $('btn-pause').textContent = paused ? 'Resume Queue' : 'Pause Queue';
+  $('key-status').textContent = state.aiApiKey ? 'saved' : '';
+  $('btn-pause').textContent = paused ? 'Resume' : 'Pause';
 }
 
 function renderLists() {
@@ -915,36 +944,39 @@ function renderLists() {
     ab.classList.add('hidden');
   }
 
+  const pSec = $('pending-section');
   const pEl = $('pending-list');
   pEl.innerHTML = '';
-  if (pendingApproval.length === 0) {
-    pEl.innerHTML = '<div class="hint">No prompts awaiting approval.</div>';
-  } else {
-    for (const item of pendingApproval) {
-      const row = document.createElement('div');
-      row.className = 'item-row';
-      row.innerHTML = `<div class="item-meta"><div class="item-title"></div><div class="item-sub"></div></div>
-        <div class="row"><button class="btn small primary" data-approve="${item.id}">Approve</button><button class="btn small danger" data-reject="${item.id}">Reject</button></div>`;
-      row.querySelector('.item-title').textContent = item.prompt;
-      row.querySelector('.item-sub').textContent = `@${item.author}`;
-      pEl.appendChild(row);
-    }
+  if (pSec) pSec.classList.toggle('hidden', pendingApproval.length === 0);
+  for (const item of pendingApproval) {
+    const row = document.createElement('div');
+    row.className = 'item-row';
+    row.innerHTML = `<div class="item-meta"><div class="item-title"></div><div class="item-sub"></div></div>
+      <div class="row"><button class="btn small primary" data-approve="${item.id}">Approve</button><button class="btn small danger" data-reject="${item.id}">Reject</button></div>`;
+    row.querySelector('.item-title').textContent = item.prompt;
+    row.querySelector('.item-sub').textContent = `@${item.author}`;
+    pEl.appendChild(row);
   }
 
+  const qSec = $('queue-section');
   const qEl = $('queue-list');
   qEl.innerHTML = '';
-  if (queue.length === 0) {
-    qEl.innerHTML = '<div class="hint">Queue is empty.</div>';
-  } else {
-    queue.forEach((item, idx) => {
-      const row = document.createElement('div');
-      row.className = 'item-row';
-      row.innerHTML = `<div class="item-meta"><div class="item-title"></div><div class="item-sub"></div></div>
-        <button class="btn small secondary" data-reject="${item.id}">Remove</button>`;
-      row.querySelector('.item-title').textContent = `#${idx + 1} ${item.prompt}`;
-      row.querySelector('.item-sub').textContent = `@${item.author}`;
-      qEl.appendChild(row);
-    });
+  if (qSec) qSec.classList.toggle('hidden', queue.length === 0);
+  queue.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = 'item-row';
+    row.innerHTML = `<div class="item-meta"><div class="item-title"></div><div class="item-sub"></div></div>
+      <button class="btn small secondary" data-reject="${item.id}">Remove</button>`;
+    row.querySelector('.item-title').textContent = `#${idx + 1} ${item.prompt}`;
+    row.querySelector('.item-sub').textContent = `@${item.author}`;
+    qEl.appendChild(row);
+  });
+
+  const qBadge = $('queue-badge');
+  const totalWaiting = queue.length + pendingApproval.length;
+  if (qBadge) {
+    qBadge.textContent = String(totalWaiting);
+    qBadge.classList.toggle('hidden', totalWaiting === 0);
   }
 
   const vEl = $('version-list');
@@ -990,6 +1022,46 @@ function hydrateInputs() {
 }
 
 function wireEvents() {
+  // Slide-over Settings drawer
+  const openDrawer = () => {
+    $('drawer-backdrop')?.classList.remove('hidden');
+    $('settings-drawer')?.classList.remove('hidden');
+  };
+  const closeDrawer = () => {
+    $('drawer-backdrop')?.classList.add('hidden');
+    $('settings-drawer')?.classList.add('hidden');
+  };
+  $('btn-open-settings')?.addEventListener('click', openDrawer);
+  $('btn-close-settings')?.addEventListener('click', closeDrawer);
+  $('drawer-backdrop')?.addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+
+  // Sidebar tabs (Live feed | History)
+  $('tab-feed')?.addEventListener('click', () => {
+    $('tab-feed').classList.add('active');
+    $('tab-history').classList.remove('active');
+    $('panel-feed').classList.remove('hidden');
+    $('panel-history').classList.add('hidden');
+  });
+  $('tab-history')?.addEventListener('click', () => {
+    $('tab-history').classList.add('active');
+    $('tab-feed').classList.remove('active');
+    $('panel-history').classList.remove('hidden');
+    $('panel-feed').classList.add('hidden');
+  });
+
+  // Undo button & Enter-to-send prompt composer
+  $('btn-undo')?.addEventListener('click', () => {
+    const rolled = rollbackOne();
+    notify(rolled ? `Restored v${rolled.version}` : 'Already at starter canvas', !rolled);
+  });
+  $('test-prompt')?.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      $('btn-send-test').click();
+    }
+  });
+
   $('btn-copy-stage').addEventListener('click', () => {
     navigator.clipboard?.writeText($('stage-url').value);
     notify('Copied signed Stage URL!');
