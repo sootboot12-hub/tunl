@@ -134,18 +134,22 @@ ${GTM_HEAD_SNIPPET}
   <title>${escHtml(post.title)} — tunl.ac Blog</title>
   <meta name="description" content="${escHtml(post.description)}" />
   <link rel="canonical" href="${canonical}" />
-  <meta name="theme-color" content="#07070b" />
+  <meta name="theme-color" content="#9147ff" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="tunl.ac" />
   <meta property="og:title" content="${escHtml(post.title)}" />
   <meta property="og:description" content="${escHtml(post.description)}" />
   <meta property="og:url" content="${canonical}" />
   <meta property="og:image" content="${coverAbs}" />
+  <meta property="og:image:alt" content="${escHtml(post.coverAlt || post.title)}" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${escHtml(post.title)}" />
   <meta name="twitter:description" content="${escHtml(post.description)}" />
   <meta name="twitter:image" content="${coverAbs}" />
-  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="../../favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" href="../../icons/icon.svg?v=2" type="image/svg+xml" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../../icons/favicon-32x32.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../../icons/apple-touch-icon.png?v=2" />
   <link rel="stylesheet" href="../blog.css" />
   <script type="application/ld+json">${jsonLd}</script>
 </head>
@@ -241,7 +245,7 @@ ${GTM_HEAD_SNIPPET}
   <title>tunl.ac Blog — AI 3D Game Dev, Live Stream Games &amp; Multi-Agent Swarms</title>
   <meta name="description" content="Playbooks, deep-dive engineering posts, and creator guides on making live 3D AI games, xQc-style chat-built stream games, and coordinated multi-AI swarms on tunl.ac." />
   <link rel="canonical" href="${SITE_ORIGIN}/blog/" />
-  <meta name="theme-color" content="#07070b" />
+  <meta name="theme-color" content="#9147ff" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="tunl.ac" />
   <meta property="og:title" content="tunl.ac Blog — AI 3D Game Dev &amp; Multi-Agent Swarms" />
@@ -249,8 +253,13 @@ ${GTM_HEAD_SNIPPET}
   <meta property="og:url" content="${SITE_ORIGIN}/blog/" />
   <meta property="og:image" content="${ogImage}" />
   <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="tunl.ac Blog — AI 3D Game Dev &amp; Multi-Agent Swarms" />
+  <meta name="twitter:description" content="How creators, streamers, and multi-AI swarms are building playable browser 3D games in minutes on tunl.ac." />
   <meta name="twitter:image" content="${ogImage}" />
-  <link rel="icon" href="../icons/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="../favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" href="../icons/icon.svg?v=2" type="image/svg+xml" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32x32.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png?v=2" />
   <link rel="stylesheet" href="./blog.css" />
 </head>
 <body>

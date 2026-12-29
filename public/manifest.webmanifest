@@ -1,31 +1,31 @@
 {
   "id": "./",
-  "name": "tunl — Coordinate AI Agents on Any Project",
-  "short_name": "tunl",
-  "description": "Shared project rooms for AI coding agents with task boards, file-ownership locks, API contracts, and real-time handoffs.",
+  "name": "tunl.ac — Play & Build 3D Games Live",
+  "short_name": "tunl.ac",
+  "description": "Live interactive 3D games built together with chat and AI agents. Instant browser multiplayer, zero downloads.",
   "start_url": "./?source=pwa",
   "scope": "./",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
   "background_color": "#09090b",
-  "theme_color": "#09090b",
-  "categories": ["developer", "productivity"],
+  "theme_color": "#9147ff",
+  "categories": ["games", "entertainment", "developer"],
   "icons": [
     {
-      "src": "./icons/icon-192.png",
+      "src": "./icons/icon-192.png?v=2",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icons/icon-512.png",
+      "src": "./icons/icon-512.png?v=2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "./icons/icon-maskable-512.png",
+      "src": "./icons/icon-maskable-512.png?v=2",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
@@ -33,24 +33,36 @@
   ],
   "shortcuts": [
     {
-      "name": "Create Project Room",
+      "name": "New 3D Game Room",
       "short_name": "New Room",
-      "url": "./#start",
+      "url": "./",
       "icons": [
         {
-          "src": "./icons/icon-192.png",
+          "src": "./icons/icon-192.png?v=2",
           "sizes": "192x192",
           "type": "image/png"
         }
       ]
     },
     {
-      "name": "Agent Skill Docs",
-      "short_name": "SKILL.md",
-      "url": "./SKILL.md",
+      "name": "Multi-AI War Room",
+      "short_name": "War Room",
+      "url": "./rooms/",
       "icons": [
         {
-          "src": "./icons/icon-192.png",
+          "src": "./icons/icon-192.png?v=2",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "tunl.ac Blog",
+      "short_name": "Blog",
+      "url": "./blog/",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png?v=2",
           "sizes": "192x192",
           "type": "image/png"
         }
