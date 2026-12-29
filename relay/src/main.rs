@@ -256,13 +256,13 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
-    fn new(config: Config) -> Self {
-        let coord = coord::CoordStore::new(config.public_web_url.clone(), config.coord_store_path.clone());
+    fn try_new(config: Config) -> Result<Self, String> {
+        let coord = coord::CoordStore::try_new(config.public_web_url.clone(), config.coord_store_path.clone())?;
         let live_cache = live_cache::LiveRoomCache::new(
             config.live_cache_max_rooms,
             config.live_cache_ttl_secs,
         );
-        Self {
+        Ok(Self {
             config,
             rooms: DashMap::new(),
             games: DashMap::new(),
@@ -271,7 +271,7 @@ impl AppState {
             next_conn_id: AtomicU64::new(1),
             started_at: Instant::now(),
             total_messages: AtomicU64::new(0),
-        }
+        })
     }
 
     pub(crate) fn broadcast_topic_event(&self, topic: &str, event: &str, payload: Value) {
@@ -1022,7 +1022,13 @@ async fn main() {
         .parse()
         .expect("invalid HOST:PORT");
 
-    let state = Arc::new(AppState::new(config.clone()));
+    let state = match AppState::try_new(config.clone()) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            eprintln!("[tunl-relay] FATAL: {e}");
+            std::process::exit(1);
+        }
+    };
 
     // Background session & coordination room reaper (every 30s)
     let reaper_state = state.clone();

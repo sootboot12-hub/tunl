@@ -3,6 +3,7 @@
 // Volumetric God-Rays, Animated Fire Shaders, and Soft Particle Sprites in 3 lines of code.
 
 export function createAaaKit(THREE) {
+  const canvasCache = new Map();
   const mapCache = new Map();
 
   // Fast 32-bit integer Wang/Murmur hash (4x-6x faster than Math.sin per corner, zero trig!)
@@ -13,8 +14,8 @@ export function createAaaKit(THREE) {
     return ((h ^ (h >>> 16)) >>> 0) * 2.3283064365386963e-10;
   }
   function vnoise(x, y, seed) {
-    const xi = Math.floor(x);
-    const yi = Math.floor(y);
+    const xi = x >= 0 ? (x | 0) : Math.floor(x);
+    const yi = y >= 0 ? (y | 0) : Math.floor(y);
     const xf = x - xi;
     const yf = y - yi;
     const u = xf * xf * (3 - 2 * xf);
@@ -42,7 +43,7 @@ export function createAaaKit(THREE) {
     return val;
   }
 
-  function buildPbrMaps(size, heightFn, colorWriteFn, roughFn, repX = 1, repY = 1, strength = 3.0) {
+  function buildPbrCanvases(size, heightFn, colorWriteFn, roughFn, strength = 3.0) {
     const hBuf = new Float32Array(size * size);
     const colC = document.createElement('canvas'); colC.width = colC.height = size;
     const rghC = document.createElement('canvas'); rghC.width = rghC.height = size;
@@ -80,30 +81,56 @@ export function createAaaKit(THREE) {
     const isPow2 = (size & (size - 1)) === 0;
     const mask = size - 1;
     idx = 0;
-    for (let y = 0; y < size; y++) {
-      const ym = (isPow2 ? (y - 1) & mask : (y + size - 1) % size) * size;
-      const y0 = y * size;
-      const yp = (isPow2 ? (y + 1) & mask : (y + 1) % size) * size;
-      for (let x = 0; x < size; x++) {
-        const xm = isPow2 ? (x - 1) & mask : (x + size - 1) % size;
-        const xp = isPow2 ? (x + 1) & mask : (x + 1) % size;
-        const tl = hBuf[ym + xm], t = hBuf[ym + x], tr = hBuf[ym + xp];
-        const l = hBuf[y0 + xm], r = hBuf[y0 + xp];
-        const bl = hBuf[yp + xm], b = hBuf[yp + x], br = hBuf[yp + xp];
-        const dx = (tr + 2 * r + br - tl - 2 * l - bl) * strength;
-        const dy = (bl + 2 * b + br - tl - 2 * t - tr) * strength;
-        const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1.0);
-        nData[idx] = ((-dx * invLen) * 0.5 + 0.5) * 255;
-        nData[idx + 1] = ((-dy * invLen) * 0.5 + 0.5) * 255;
-        nData[idx + 2] = (invLen * 0.5 + 0.5) * 255;
-        nData[idx + 3] = 255;
-        idx += 4;
+    if (isPow2) {
+      for (let y = 0; y < size; y++) {
+        const ym = ((y - 1) & mask) * size;
+        const y0 = y * size;
+        const yp = ((y + 1) & mask) * size;
+        for (let x = 0; x < size; x++) {
+          const xm = (x - 1) & mask;
+          const xp = (x + 1) & mask;
+          const tl = hBuf[ym + xm], t = hBuf[ym + x], tr = hBuf[ym + xp];
+          const l = hBuf[y0 + xm], r = hBuf[y0 + xp];
+          const bl = hBuf[yp + xm], b = hBuf[yp + x], br = hBuf[yp + xp];
+          const dx = (tr + 2 * r + br - tl - 2 * l - bl) * strength;
+          const dy = (bl + 2 * b + br - tl - 2 * t - tr) * strength;
+          const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1.0);
+          nData[idx] = ((-dx * invLen) * 0.5 + 0.5) * 255;
+          nData[idx + 1] = ((-dy * invLen) * 0.5 + 0.5) * 255;
+          nData[idx + 2] = (invLen * 0.5 + 0.5) * 255;
+          nData[idx + 3] = 255;
+          idx += 4;
+        }
+      }
+    } else {
+      for (let y = 0; y < size; y++) {
+        const ym = ((y + size - 1) % size) * size;
+        const y0 = y * size;
+        const yp = ((y + 1) % size) * size;
+        for (let x = 0; x < size; x++) {
+          const xm = (x + size - 1) % size;
+          const xp = (x + 1) % size;
+          const tl = hBuf[ym + xm], t = hBuf[ym + x], tr = hBuf[ym + xp];
+          const l = hBuf[y0 + xm], r = hBuf[y0 + xp];
+          const bl = hBuf[yp + xm], b = hBuf[yp + x], br = hBuf[yp + xp];
+          const dx = (tr + 2 * r + br - tl - 2 * l - bl) * strength;
+          const dy = (bl + 2 * b + br - tl - 2 * t - tr) * strength;
+          const invLen = 1 / Math.sqrt(dx * dx + dy * dy + 1.0);
+          nData[idx] = ((-dx * invLen) * 0.5 + 0.5) * 255;
+          nData[idx + 1] = ((-dy * invLen) * 0.5 + 0.5) * 255;
+          nData[idx + 2] = (invLen * 0.5 + 0.5) * 255;
+          nData[idx + 3] = 255;
+          idx += 4;
+        }
       }
     }
     cCtx.putImageData(cImg, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
     nCtx.putImageData(nImg, 0, 0);
+    return { colC, nrmC, rghC };
+  }
 
+  function wrapPbrTextures(canvases, repX = 1, repY = 1) {
     const mkTex = (canvas, srgb) => {
       const t = new THREE.CanvasTexture(canvas);
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -112,9 +139,9 @@ export function createAaaKit(THREE) {
       return t;
     };
     return {
-      map: mkTex(colC, true),
-      normalMap: mkTex(nrmC, false),
-      roughnessMap: mkTex(rghC, false),
+      map: mkTex(canvases.colC, true),
+      normalMap: mkTex(canvases.nrmC, false),
+      roughnessMap: mkTex(canvases.rghC, false),
     };
   }
 
@@ -202,10 +229,16 @@ export function createAaaKit(THREE) {
     const size = opts.size || 256;
     const rep = Array.isArray(opts.repeat) ? opts.repeat : [opts.repeat || 1, opts.repeat || 1];
     const normalStrength = Number.isFinite(Number(opts.normalStrength)) ? Number(opts.normalStrength) : 3.0;
-    const cacheKey = `${keyName}:${size}:${rep[0]}:${rep[1]}:${normalStrength}`;
+    const canvasKey = `${keyName}:${size}:${normalStrength}`;
+    const cacheKey = `${canvasKey}:${rep[0]}:${rep[1]}`;
     if (mapCache.has(cacheKey)) return mapCache.get(cacheKey);
-    const p = PRESETS[keyName];
-    const maps = buildPbrMaps(size, p.h, p.c, p.r, rep[0], rep[1], normalStrength);
+    let canvases = canvasCache.get(canvasKey);
+    if (!canvases) {
+      const p = PRESETS[keyName];
+      canvases = buildPbrCanvases(size, p.h, p.c, p.r, normalStrength);
+      canvasCache.set(canvasKey, canvases);
+    }
+    const maps = wrapPbrTextures(canvases, rep[0], rep[1]);
     mapCache.set(cacheKey, maps);
     return maps;
   }

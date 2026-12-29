@@ -9,10 +9,10 @@ export const COORD_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
 export const COORD_API_BASE = getRuntimeConfig().coordApiBase;
 export const COORD_WS_URL = getRuntimeConfig().wsUrl;
 
-async function coordFetch(path, { method = 'GET', hostSecret = '', peerToken = '', joinKey = '', body = null } = {}) {
-  const apiBase = getRuntimeConfig().coordApiBase;
+async function coordFetch(path, { method = 'GET', hostSecret = '', peerToken = '', joinKey = '', body = null, apiBase = '' } = {}) {
+  const effectiveBase = (apiBase || getRuntimeConfig().coordApiBase).replace(/\/+$/, '');
   const headers = {};
-  if (isSupabaseUrl(apiBase)) {
+  if (isSupabaseUrl(effectiveBase)) {
     headers.apikey = COORD_ANON_KEY;
     headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
   }
@@ -21,7 +21,7 @@ async function coordFetch(path, { method = 'GET', hostSecret = '', peerToken = '
   if (joinKey) headers['X-Join-Key'] = joinKey;
   if (body !== null) headers['Content-Type'] = 'application/json';
 
-  const res = await fetch(`${apiBase}${path}`, {
+  const res = await fetch(`${effectiveBase}${path}`, {
     method,
     headers,
     body: body !== null ? JSON.stringify(body) : undefined,
@@ -36,9 +36,13 @@ async function coordFetch(path, { method = 'GET', hostSecret = '', peerToken = '
   return data;
 }
 
-export async function createCoordRoom({ name, goal = '' } = {}) {
+export async function createCoordRoom({ name, goal = '', apiBase = '' } = {}) {
+  const cfg = getRuntimeConfig();
+  const effectiveApiBase = (apiBase || cfg.coordApiBase).replace(/\/+$/, '');
+  const effectiveWsUrl = cfg.wsUrl || COORD_WS_URL;
   const data = await coordFetch('/v1/rooms', {
     method: 'POST',
+    apiBase: effectiveApiBase,
     body: {
       name: String(name || 'LIVE-SESSION').slice(0, 80),
       goal: String(goal || 'Collaboratively build and hot-patch the live 3D game on tunl.ac').slice(0, 2000),
@@ -50,11 +54,13 @@ export async function createCoordRoom({ name, goal = '' } = {}) {
     coordCode: String(data.join_code || data.room?.code || '').trim().toUpperCase(),
     hostSecret: String(data.host_secret || '').trim(),
     joinKey: String(data.join_key || '').trim(),
+    apiBase: effectiveApiBase,
+    wsUrl: effectiveWsUrl,
     room: data.room || null,
   };
 }
 
-export async function fetchCoordState({ coordCode, hostSecret, sinceSeq = 0, limit = 60 } = {}) {
+export async function fetchCoordState({ coordCode, hostSecret, apiBase = '', sinceSeq = 0, limit = 60 } = {}) {
   if (!coordCode || !hostSecret) return null;
   const qs = new URLSearchParams();
   if (sinceSeq > 0) qs.set('since_seq', String(sinceSeq));
@@ -62,12 +68,14 @@ export async function fetchCoordState({ coordCode, hostSecret, sinceSeq = 0, lim
   return coordFetch(`/v1/rooms/${encodeURIComponent(coordCode)}/state?${qs}`, {
     method: 'GET',
     hostSecret,
+    apiBase,
   });
 }
 
 export async function createCoordTask({
   coordCode,
   hostSecret,
+  apiBase = '',
   title,
   description = '',
   assignee = null,
@@ -78,6 +86,7 @@ export async function createCoordTask({
   const data = await coordFetch(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks`, {
     method: 'POST',
     hostSecret,
+    apiBase,
     body: {
       title: String(title || '').trim().slice(0, 160),
       description: String(description || '').trim().slice(0, 4000),
@@ -89,7 +98,7 @@ export async function createCoordTask({
   return data.task || null;
 }
 
-export async function updateCoordTask({ coordCode, hostSecret, taskId, status, summary, assignee } = {}) {
+export async function updateCoordTask({ coordCode, hostSecret, apiBase = '', taskId, status, summary, assignee } = {}) {
   if (!coordCode || !hostSecret || !taskId) return null;
   const payload = {};
   if (status !== undefined) payload.status = status;
@@ -97,16 +106,17 @@ export async function updateCoordTask({ coordCode, hostSecret, taskId, status, s
   if (assignee !== undefined) payload.assignee = assignee;
   const data = await coordFetch(
     `/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(taskId)}`,
-    { method: 'POST', hostSecret, body: payload },
+    { method: 'POST', hostSecret, apiBase, body: payload },
   );
   return data.task || null;
 }
 
-export async function postCoordMessage({ coordCode, hostSecret, body, kind = 'chat', toPeer = null, taskId = null } = {}) {
+export async function postCoordMessage({ coordCode, hostSecret, apiBase = '', body, kind = 'chat', toPeer = null, taskId = null } = {}) {
   if (!coordCode || !hostSecret || !body) return null;
   const data = await coordFetch(`/v1/rooms/${encodeURIComponent(coordCode)}/messages`, {
     method: 'POST',
     hostSecret,
+    apiBase,
     body: {
       body: String(body).trim().slice(0, 4000),
       kind,
@@ -117,20 +127,21 @@ export async function postCoordMessage({ coordCode, hostSecret, body, kind = 'ch
   return data.message || null;
 }
 
-export async function setCoordContext({ coordCode, hostSecret, key, value } = {}) {
+export async function setCoordContext({ coordCode, hostSecret, apiBase = '', key, value } = {}) {
   if (!coordCode || !hostSecret || !key) return null;
   return coordFetch(`/v1/rooms/${encodeURIComponent(coordCode)}/context`, {
     method: 'POST',
     hostSecret,
+    apiBase,
     body: { key, value },
   });
 }
 
-export async function kickCoordPeer({ coordCode, hostSecret, target } = {}) {
+export async function kickCoordPeer({ coordCode, hostSecret, apiBase = '', target } = {}) {
   if (!coordCode || !hostSecret || !target) return null;
   return coordFetch(
     `/v1/rooms/${encodeURIComponent(coordCode)}/peers/${encodeURIComponent(target)}/kick`,
-    { method: 'POST', hostSecret, body: {} },
+    { method: 'POST', hostSecret, apiBase, body: {} },
   );
 }
 

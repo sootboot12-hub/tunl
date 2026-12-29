@@ -4,6 +4,7 @@
 // - Host Mode (default at /) vs Viewer Mode (?room=LIVE-XXXX&pk=...)
 
 import {
+  DEFAULT_COORD_API_BASE,
   resolveRuntimeConfig,
   getRuntimeConfig,
   onRuntimeConfigUpgrade,
@@ -176,14 +177,23 @@ function loadRecentSessions() {
   }
 }
 
-function recordRecentSession({ roomCode, privateJwk, publicKeyB64, coordCode = '', coordHostSecret = '', coordJoinKey = '' }) {
+function recordRecentSession({
+  roomCode,
+  privateJwk,
+  publicKeyB64,
+  coordCode = '',
+  coordHostSecret = '',
+  coordJoinKey = '',
+  coordApiBase = '',
+  coordWsUrl = '',
+}) {
   if (!roomCode || !privateJwk || !publicKeyB64) return;
   const list = loadRecentSessions().filter((s) => s.roomCode !== roomCode);
   list.unshift({
     roomCode,
     privateJwk,
     publicKeyB64,
-    ...(coordCode ? { coordCode, coordHostSecret, coordJoinKey } : {}),
+    ...(coordCode ? { coordCode, coordHostSecret, coordJoinKey, coordApiBase, coordWsUrl } : {}),
     updatedAt: Date.now(),
   });
   try { localStorage.setItem(RECENT_SESSIONS_KEY, JSON.stringify(list.slice(0, 5))); } catch {}
@@ -239,6 +249,8 @@ const isViewerMode = isPlayOnlyMode || (!invitedCoDev && Boolean(paramRoom && !i
 const frames = [$('frame-a'), $('frame-b')];
 let activeIdx = 0;
 let loadedVersion = -1;
+let pendingFullVersion = null;
+const pendingPatches = [];
 let swapTok = 0;
 let toastTimer = null;
 let buildTimerInt = null;
@@ -286,6 +298,8 @@ function renderFullSeamless(rawHtml, version, { alreadySanitized = false } = {})
   const backIdx = 1 - activeIdx;
   const front = frames[activeIdx];
   const back = frames[backIdx];
+  pendingFullVersion = version;
+  pendingPatches.length = 0;
 
   back.onload = () => {
     if (tok !== swapTok) return;
@@ -295,6 +309,19 @@ function renderFullSeamless(rawHtml, version, { alreadySanitized = false } = {})
       front.classList.remove('active');
       activeIdx = backIdx;
       loadedVersion = version;
+      pendingFullVersion = null;
+      if (pendingPatches.length > 0 && frames[activeIdx].contentWindow) {
+        const queued = pendingPatches.splice(0, pendingPatches.length);
+        for (const p of queued) {
+          if (loadedVersion !== p.baseVersion) break;
+          const clean = sanitizePatch({ css: p.css, js: p.js });
+          frames[activeIdx].contentWindow.postMessage(
+            { type: 'tunl_live_patch', css: clean.css, js: clean.js, version: p.version },
+            '*',
+          );
+          loadedVersion = p.version;
+        }
+      }
       setTimeout(() => {
         if (activeIdx === backIdx) front.srcdoc = '';
       }, 220);
@@ -304,6 +331,20 @@ function renderFullSeamless(rawHtml, version, { alreadySanitized = false } = {})
 }
 
 function applyHotPatch({ css, js, version, baseVersion, fallbackHtml }) {
+  if (pendingFullVersion !== null) {
+    const tailVersion = pendingPatches.length > 0
+      ? pendingPatches[pendingPatches.length - 1].version
+      : pendingFullVersion;
+    if (baseVersion === tailVersion) {
+      pendingPatches.push({ css, js, version, baseVersion });
+      return true;
+    }
+    if (fallbackHtml) {
+      renderFullSeamless(fallbackHtml, version);
+      return true;
+    }
+    return false;
+  }
   if (loadedVersion === baseVersion && frames[activeIdx].contentWindow) {
     const clean = sanitizePatch({ css, js });
     frames[activeIdx].contentWindow.postMessage(
@@ -887,6 +928,12 @@ async function bootHostMode() {
     coordCode: (!invitedCoDev && activeTabSession?.coordCode) ? cleanRoomCode(activeTabSession.coordCode) : '',
     coordHostSecret: (!invitedCoDev && activeTabSession?.coordHostSecret) ? String(activeTabSession.coordHostSecret) : '',
     coordJoinKey: (!invitedCoDev && activeTabSession?.coordJoinKey) ? String(activeTabSession.coordJoinKey) : '',
+    coordApiBase: (!invitedCoDev && activeTabSession?.coordCode)
+      ? String(activeTabSession.coordApiBase || DEFAULT_COORD_API_BASE)
+      : '',
+    coordWsUrl: (!invitedCoDev && activeTabSession?.coordCode)
+      ? String(activeTabSession.coordWsUrl || TUNL_WS_URL)
+      : '',
     aiEngine: initEngine, // 'demo' | 'api' | 'local'
     aiProvider: initProvider,
     apiKeysByProvider: initKeysByProvider,
@@ -915,6 +962,8 @@ async function bootHostMode() {
       coordCode: state.coordCode,
       coordHostSecret: state.coordHostSecret,
       coordJoinKey: state.coordJoinKey,
+      coordApiBase: state.coordApiBase,
+      coordWsUrl: state.coordWsUrl,
     });
     if (state.coordCode && state.coordHostSecret) {
       try { localStorage.setItem(`tunl_host_${state.coordCode}`, state.coordHostSecret); } catch {}
@@ -927,6 +976,8 @@ async function bootHostMode() {
         coordCode: state.coordCode,
         coordHostSecret: state.coordHostSecret,
         coordJoinKey: state.coordJoinKey,
+        coordApiBase: state.coordApiBase,
+        coordWsUrl: state.coordWsUrl,
       });
     }
   }
@@ -984,6 +1035,8 @@ async function bootHostMode() {
   let transport = null;
   let coordWakeup = null;
   let coordProvisionPromise = null;
+  let coordProvisionRoom = '';
+  let patchesSinceFull = 0;
   let coordRefreshTimer = null;
   let pluginHost = null;
   let pendingPluginPreview = null;
@@ -1070,9 +1123,10 @@ async function bootHostMode() {
       coordWakeup = null;
     }
     if (!state.coordCode || !state.coordHostSecret) return;
+    const pinnedWs = state.coordWsUrl || getRuntimeConfig().wsUrl || TUNL_WS_URL;
     coordWakeup = new CoordWakeupClient({
       coordCode: state.coordCode,
-      wsUrl: buildRoomWsUrl(getRuntimeConfig().wsUrl || TUNL_WS_URL, `live:${state.roomCode}`),
+      wsUrl: buildRoomWsUrl(pinnedWs, `live:${state.roomCode}`),
       onEvent() {
         clearTimeout(coordRefreshTimer);
         coordRefreshTimer = setTimeout(() => refreshCoordState(), 140);
@@ -1084,11 +1138,13 @@ async function bootHostMode() {
   async function refreshCoordState() {
     const targetCoord = state.coordCode;
     const targetSecret = state.coordHostSecret;
+    const targetApiBase = state.coordApiBase;
     if (!targetCoord || !targetSecret) return;
     try {
       const snap = await fetchCoordState({
         coordCode: targetCoord,
         hostSecret: targetSecret,
+        apiBase: targetApiBase,
         limit: 50,
       });
       if (!snap || state.coordCode !== targetCoord) return;
@@ -1109,19 +1165,26 @@ async function bootHostMode() {
       if (!coordWakeup) connectCoordWakeup();
       return 'existing';
     }
-    if (coordProvisionPromise) return coordProvisionPromise;
+    if (coordProvisionPromise && coordProvisionRoom === state.roomCode) {
+      return coordProvisionPromise;
+    }
     const targetRoom = state.roomCode;
-    coordProvisionPromise = (async () => {
+    const p = (async () => {
       try {
+        await resolveRuntimeConfig();
+        if (state.roomCode !== targetRoom) return false;
         const created = await createCoordRoom({
           name: targetRoom,
           goal: `Collaboratively build & hot-patch the live 3D game on tunl.ac (${targetRoom})`,
         });
         if (state.roomCode !== targetRoom) return false;
+        if (state.coordCode && state.coordHostSecret && state.coordJoinKey) return 'existing';
         if (created.coordCode && created.hostSecret && created.joinKey) {
           state.coordCode = created.coordCode;
           state.coordHostSecret = created.hostSecret;
           state.coordJoinKey = created.joinKey;
+          state.coordApiBase = created.apiBase || getRuntimeConfig().coordApiBase;
+          state.coordWsUrl = created.wsUrl || getRuntimeConfig().wsUrl || TUNL_WS_URL;
           persistSession();
           connectCoordWakeup();
           renderHeaderState();
@@ -1132,9 +1195,14 @@ async function bootHostMode() {
       } catch {}
       return false;
     })().finally(() => {
-      coordProvisionPromise = null;
+      if (coordProvisionPromise === p) {
+        coordProvisionPromise = null;
+        coordProvisionRoom = '';
+      }
     });
-    return coordProvisionPromise;
+    coordProvisionPromise = p;
+    coordProvisionRoom = targetRoom;
+    return p;
   }
 
   function getAgentSessionUrl() {
@@ -1657,6 +1725,7 @@ async function bootHostMode() {
     else versions[idx] = v0;
     currentVersion = 0;
     currentFullVersion = 0;
+    patchesSinceFull = 0;
     if (broadcastNow) {
       pushVersionNav(0);
     } else {
@@ -1676,6 +1745,7 @@ async function bootHostMode() {
     if (!target) return null;
     currentVersion = target.version;
     if (target.kind === 'full') currentFullVersion = target.version;
+    patchesSinceFull = 0;
     if (recordNav) pushVersionNav(target.version);
     renderFullSeamless(target.html, target.version);
     renderQueueAndHistory();
@@ -1823,6 +1893,7 @@ async function bootHostMode() {
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = savedVer.version;
         currentFullVersion = savedVer.version;
+        patchesSinceFull = 0;
         pushVersionNav(savedVer.version);
         renderFullSeamless(savedVer.html, savedVer.version);
         renderQueueAndHistory();
@@ -1868,13 +1939,7 @@ async function bootHostMode() {
         showToast(`v${savedVer.version} patched by ${aName}`);
         // If two agents patched concurrently and we rebased the version, re-broadcast the composed patch
         if (sameBase && nextVer !== Number(payload.meta.version)) {
-          sendSigned('render_patch', {
-            meta: stripHtml(savedVer),
-            baseVersion: prevVersion,
-            baseFullVersion: currentFullVersion,
-            css: payload.css,
-            js: payload.js,
-          });
+          sendSigned('render_patch', buildRenderPatchPayload(savedVer, prevVersion, { css: payload.css, js: payload.js }));
         }
         return;
       }
@@ -2194,7 +2259,7 @@ async function bootHostMode() {
     pushVersionNav(nextVer);
     applyHotPatch({ css: cleanPatch.css, js: cleanPatch.js, version: nextVer, baseVersion, fallbackHtml: merged });
     renderQueueAndHistory();
-    sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, baseFullVersion: currentFullVersion, css: cleanPatch.css, js: cleanPatch.js });
+    sendSigned('render_patch', buildRenderPatchPayload(savedVer, baseVersion, cleanPatch));
     showToast(`v${nextVer} patched by ${pluginName}`);
   }
 
@@ -2371,16 +2436,35 @@ async function bootHostMode() {
     pushChat({ ...msg, kind: 'chat', note: '' });
   }
 
+  function buildRenderPatchPayload(savedVer, baseVersion, cleanPatch) {
+    patchesSinceFull += 1;
+    const includeCheckpoint = patchesSinceFull >= 20 && Boolean(savedVer.html);
+    if (includeCheckpoint) {
+      patchesSinceFull = 0;
+      currentFullVersion = savedVer.version;
+    }
+    return {
+      meta: stripHtml(savedVer),
+      baseVersion,
+      baseFullVersion: currentFullVersion,
+      css: cleanPatch.css,
+      js: cleanPatch.js,
+      ...(includeCheckpoint ? { html: savedVer.html } : {}),
+    };
+  }
+
   async function dispatchPromptToSwarm(item, parsed) {
     const targetRoom = state.roomCode;
     const targetCoord = state.coordCode;
     const targetSecret = state.coordHostSecret;
+    const targetApiBase = state.coordApiBase;
     let taskId = null;
     if (targetCoord && targetSecret) {
       try {
         const task = await createCoordTask({
           coordCode: targetCoord,
           hostSecret: targetSecret,
+          apiBase: targetApiBase,
           title: parsed.cleanPrompt,
           description: `Requested by @${item.author} via ${item.source || 'tunl'}`,
           assignee: parsed.targetAgent,
@@ -2643,7 +2727,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         applyHotPatch({ css: cleanPatch.css, js: cleanPatch.js, version: nextVer, baseVersion, fallbackHtml: merged });
         renderQueueAndHistory();
         showToast(`v${nextVer} patched live (${sec}s) — @${item.author}`);
-        await sendSigned('render_patch', { meta: stripHtml(savedVer), baseVersion, baseFullVersion: currentFullVersion, css: cleanPatch.css, js: cleanPatch.js });
+        await sendSigned('render_patch', buildRenderPatchPayload(savedVer, baseVersion, cleanPatch));
         pluginHost?.emitEvent('build_live', {
           author: item.author,
           version: nextVer,
@@ -2670,6 +2754,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = nextVer;
         currentFullVersion = nextVer;
+        patchesSinceFull = 0;
         pushVersionNav(nextVer);
 
         activeBuild = null;
@@ -2792,10 +2877,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     clearTimeout(syncDebounce);
     syncDebounce = null;
     coordProvisionPromise = null;
+    coordProvisionRoom = '';
+    patchesSinceFull = 0;
     if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
     state.coordCode = '';
     state.coordHostSecret = '';
     state.coordJoinKey = '';
+    state.coordApiBase = '';
+    state.coordWsUrl = '';
     liveAgents.clear();
     coordState = { peers: [], tasks: [], context: [], conflicts: [], messages: [], latest_seq: 0 };
     localAgentConnected = false;
@@ -2813,6 +2902,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     versions.length = 0;
     currentVersion = 0;
     currentFullVersion = 0;
+    patchesSinceFull = 0;
     versionNavStack.length = 0;
     versionNavStack.push(0);
     versionNavIdx = 0;
@@ -2853,6 +2943,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       state.coordCode = entry.coordCode ? cleanRoomCode(entry.coordCode) : '';
       state.coordHostSecret = entry.coordHostSecret || '';
       state.coordJoinKey = entry.coordJoinKey || '';
+      state.coordApiBase = state.coordCode ? String(entry.coordApiBase || DEFAULT_COORD_API_BASE) : '';
+      state.coordWsUrl = state.coordCode ? String(entry.coordWsUrl || TUNL_WS_URL) : '';
       $('role-hint').textContent = 'Host';
       persist();
       resetToStarter(false);
@@ -3364,7 +3456,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const target = kickBtn.dataset.kickPeer;
       if (state.coordCode && state.coordHostSecret && target) {
         try {
-          await kickCoordPeer({ coordCode: state.coordCode, hostSecret: state.coordHostSecret, target });
+          await kickCoordPeer({ coordCode: state.coordCode, hostSecret: state.coordHostSecret, apiBase: state.coordApiBase, target });
           for (const [k, v] of liveAgents.entries()) {
             if (v.peerId === target || v.agentId === target || v.agentName === target) liveAgents.delete(k);
           }
@@ -3430,7 +3522,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   onRuntimeConfigUpgrade(() => {
     connectRelay();
     initMpBridge(state.roomCode);
-    if (state.coordCode && state.coordHostSecret) connectCoordWakeup();
+    // Never yank an existing team off the backend where it was created
+    if (
+      state.coordCode &&
+      state.coordHostSecret &&
+      (!state.coordWsUrl || state.coordWsUrl === getRuntimeConfig().wsUrl)
+    ) {
+      connectCoordWakeup();
+    }
   });
   if (state.coordCode && state.coordHostSecret) {
     connectCoordWakeup();

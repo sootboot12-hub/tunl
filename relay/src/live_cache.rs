@@ -30,8 +30,7 @@ const MAX_CHUNKS_PER_MSG: usize = 64;
 const MAX_CHUNK_BYTES: usize = 1_500_000;
 const MAX_INFLIGHT_CHUNKS: usize = 64;
 const CHUNK_TTL_MS: u64 = 20_000;
-const MAX_PATCHES_SINCE_FULL: usize = 256;
-const MAX_ROOM_SNAPSHOT_BYTES: usize = 1_600_000;
+const MAX_ROOM_SNAPSHOT_BYTES: usize = 4_000_000;
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -322,6 +321,7 @@ impl LiveRoomCache {
                 .map(|s| !s.is_empty())
                 .unwrap_or(false);
 
+            let mut invalidate_stale = false;
             if let Some(mut entry) = self.snapshots.get_mut(&cache_key) {
                 let snap = entry.value_mut();
                 if ver <= snap.version {
@@ -334,18 +334,20 @@ impl LiveRoomCache {
                     snap.version = ver;
                     snap.updated_at_ms = now;
                     snap.approx_bytes = packet_bytes;
-                } else if snap.patches.len() < MAX_PATCHES_SINCE_FULL
-                    && snap.approx_bytes + packet_bytes <= MAX_ROOM_SNAPSHOT_BYTES
-                {
+                } else if snap.approx_bytes + packet_bytes <= MAX_ROOM_SNAPSHOT_BYTES {
                     snap.patches.push(stored_packet);
                     snap.version = ver;
                     snap.updated_at_ms = now;
                     snap.approx_bytes += packet_bytes;
+                } else {
+                    // Never freeze and serve stale snapshots past the byte cap: invalidate so
+                    // viewers request a fresh full snapshot from the host instead of stale state.
+                    invalidate_stale = true;
                 }
             } else if has_fallback_html {
                 self.evict_if_full();
                 self.snapshots.insert(
-                    cache_key,
+                    cache_key.clone(),
                     CachedLiveSnapshot {
                         room_code: room_code.to_string(),
                         pk: pk.to_string(),
@@ -356,6 +358,9 @@ impl LiveRoomCache {
                         approx_bytes: packet_bytes,
                     },
                 );
+            }
+            if invalidate_stale {
+                self.snapshots.remove(&cache_key);
             }
         }
     }
@@ -507,7 +512,7 @@ mod tests {
     };
 
     #[test]
-    fn replays_more_than_24_consecutive_thin_patches() {
+    fn replays_more_than_256_consecutive_thin_patches() {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
@@ -528,13 +533,13 @@ mod tests {
         let cache = LiveRoomCache::new(50, 3600);
         // Full v0
         cache.ingest_broadcast(
-            "LIVE-TEST30",
+            "LIVE-TEST300",
             &sign_msg("render_full", json!({ "meta": { "version": 0 }, "html": "<html>v0</html>" })),
         );
-        // 30 consecutive thin patches without html (previously broke after v24!)
-        for v in 1..=30 {
+        // 300 consecutive thin patches without html (must NOT cap at 24 or 256!)
+        for v in 1..=300 {
             cache.ingest_broadcast(
-                "LIVE-TEST30",
+                "LIVE-TEST300",
                 &sign_msg("render_patch", json!({
                     "meta": { "version": v },
                     "baseVersion": v - 1,
@@ -544,8 +549,47 @@ mod tests {
             );
         }
 
-        let snap = cache.get_snapshot("LIVE-TEST30", Some(&pk_b64)).expect("snapshot cached");
-        assert_eq!(snap.version, 30, "must replay all 30 thin patches without stopping at 24");
-        assert_eq!(snap.patches.len(), 30);
+        let snap = cache.get_snapshot("LIVE-TEST300", Some(&pk_b64)).expect("snapshot cached");
+        assert_eq!(snap.version, 300, "must replay all 300 thin patches without stopping at 256");
+        assert_eq!(snap.patches.len(), 300);
+    }
+
+    #[test]
+    fn invalidates_stale_snapshot_on_byte_overflow() {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let pk_b64 = URL_SAFE_NO_PAD.encode(kp.public_key().as_ref());
+
+        let sign_msg = |msg_type: &str, payload: Value| -> Value {
+            let body = json!({ "type": msg_type, "payload": payload, "ts": now_ms() }).to_string();
+            let sig = kp.sign(&rng, body.as_bytes()).unwrap();
+            json!({
+                "pk": pk_b64,
+                "signed": {
+                    "body": body,
+                    "sig": URL_SAFE_NO_PAD.encode(sig.as_ref()),
+                }
+            })
+        };
+
+        let cache = LiveRoomCache::new(50, 3600);
+        let big_html = "x".repeat(3_500_000);
+        cache.ingest_broadcast(
+            "LIVE-OVERFLOW",
+            &sign_msg("render_full", json!({ "meta": { "version": 0 }, "html": big_html })),
+        );
+        assert!(cache.get_snapshot("LIVE-OVERFLOW", Some(&pk_b64)).is_some());
+
+        // Pushing a thin patch that overflows MAX_ROOM_SNAPSHOT_BYTES invalidates stale cache
+        let big_patch = "y".repeat(600_000);
+        cache.ingest_broadcast(
+            "LIVE-OVERFLOW",
+            &sign_msg("render_patch", json!({ "meta": { "version": 1 }, "baseVersion": 0, "css": "", "js": big_patch })),
+        );
+        assert!(
+            cache.get_snapshot("LIVE-OVERFLOW", Some(&pk_b64)).is_none(),
+            "stale snapshot must be invalidated instead of staying frozen at v0"
+        );
     }
 }

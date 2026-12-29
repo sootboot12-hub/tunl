@@ -8,7 +8,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -153,14 +153,17 @@ pub struct CoordStore {
     db: Option<Mutex<Connection>>,
 }
 
-fn open_coord_sqlite(path: &PathBuf) -> Option<Connection> {
+fn open_coord_sqlite(path: &PathBuf) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
+            fs::create_dir_all(parent).map_err(|e| {
+                format!("failed to create sqlite dir {}: {e}", parent.display())
+            })?;
         }
     }
-    let conn = Connection::open(path).ok()?;
-    let _ = conn.execute_batch(
+    let conn = Connection::open(path)
+        .map_err(|e| format!("failed to open sqlite db {}: {e}", path.display()))?;
+    conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA busy_timeout = 5000;
@@ -170,12 +173,36 @@ fn open_coord_sqlite(path: &PathBuf) -> Option<Connection> {
            data BLOB NOT NULL
          );
          CREATE INDEX IF NOT EXISTS idx_coord_rooms_expires ON coord_rooms (expires_at);",
-    );
-    Some(conn)
+    )
+    .map_err(|e| format!("failed to initialize sqlite schema {}: {e}", path.display()))?;
+    Ok(conn)
+}
+
+fn legacy_json_candidates(raw_path: &Path, db_path: &Path, is_legacy_json: bool) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |p: PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    if is_legacy_json {
+        push_unique(raw_path.to_path_buf());
+    } else {
+        push_unique(db_path.with_extension("json"));
+        let parent = db_path.parent().unwrap_or_else(|| Path::new("."));
+        // Existing VPS deploys previously wrote `coord-store.json` next to `coord.db`.
+        push_unique(parent.join("coord-store.json"));
+        if let Some(stem) = db_path.file_stem().and_then(|s| s.to_str()) {
+            if !stem.ends_with("-store") {
+                push_unique(parent.join(format!("{stem}-store.json")));
+            }
+        }
+    }
+    out
 }
 
 impl CoordStore {
-    pub fn new(public_web: String, store_path: Option<PathBuf>) -> Self {
+    pub fn try_new(public_web: String, store_path: Option<PathBuf>) -> Result<Self, String> {
         let rooms = DashMap::new();
         let mut db_conn: Option<Connection> = None;
 
@@ -183,101 +210,188 @@ impl CoordStore {
             let now = Utc::now();
             let now_ts = now.timestamp_millis();
 
-            // Auto-migrate legacy whole-file JSON store into SQLite WAL if present
-            let mut legacy_rooms: Vec<(String, CoordRoom)> = Vec::new();
             let is_legacy_json = raw_path
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.eq_ignore_ascii_case("json"))
                 .unwrap_or(false);
             let db_path = if is_legacy_json {
-                if let Ok(raw) = fs::read_to_string(raw_path) {
-                    if let Ok(saved) = serde_json::from_str::<HashMap<String, CoordRoom>>(&raw) {
-                        for (code, room) in saved {
-                            if room.expires_at > now {
-                                legacy_rooms.push((code, room));
-                            }
-                        }
-                    }
-                }
                 raw_path.with_extension("db")
             } else {
                 raw_path.clone()
             };
 
-            if let Some(conn) = open_coord_sqlite(&db_path) {
-                if !legacy_rooms.is_empty() {
-                    for (code, room) in &legacy_rooms {
-                        if let Ok(bytes) = serde_json::to_vec(room) {
-                            let _ = conn.execute(
-                                "INSERT OR IGNORE INTO coord_rooms (code, expires_at, data) VALUES (?1, ?2, ?3)",
-                                params![code, room.expires_at.timestamp_millis(), bytes],
-                            );
-                        }
+            let mut conn = open_coord_sqlite(&db_path)?;
+
+            // Auto-migrate legacy whole-file JSON stores (e.g. `coord-store.json`, `coord.json`)
+            // atomically inside a SQLite transaction, then archive the JSON file to `*.migrated`.
+            for candidate in legacy_json_candidates(raw_path, &db_path, is_legacy_json) {
+                if !candidate.is_file() {
+                    continue;
+                }
+                let raw = fs::read_to_string(&candidate).map_err(|e| {
+                    format!("failed to read legacy coord store {}: {e}", candidate.display())
+                })?;
+                let saved: HashMap<String, CoordRoom> = serde_json::from_str(&raw).map_err(|e| {
+                    format!("failed to parse legacy coord store {}: {e}", candidate.display())
+                })?;
+                let tx = conn.transaction().map_err(|e| {
+                    format!("failed to start sqlite migration tx for {}: {e}", candidate.display())
+                })?;
+                for (code, room) in saved {
+                    if room.expires_at > now {
+                        let key = code.to_ascii_uppercase();
+                        let bytes = serde_json::to_vec(&room).map_err(|e| {
+                            format!("failed to serialize migrated room {key}: {e}")
+                        })?;
+                        tx.execute(
+                            "INSERT OR IGNORE INTO coord_rooms (code, expires_at, data) VALUES (?1, ?2, ?3)",
+                            params![key, room.expires_at.timestamp_millis(), bytes],
+                        )
+                        .map_err(|e| format!("failed to migrate room {key} to sqlite: {e}"))?;
                     }
                 }
-                let _ = conn.execute("DELETE FROM coord_rooms WHERE expires_at <= ?1", params![now_ts]);
-                if let Ok(mut stmt) = conn.prepare("SELECT code, data FROM coord_rooms WHERE expires_at > ?1") {
-                    if let Ok(rows) = stmt.query_map(params![now_ts], |row| {
+                tx.commit().map_err(|e| {
+                    format!("failed to commit sqlite migration for {}: {e}", candidate.display())
+                })?;
+                let mut archived = candidate.as_os_str().to_os_string();
+                archived.push(".migrated");
+                let _ = fs::rename(&candidate, PathBuf::from(archived));
+            }
+
+            conn.execute("DELETE FROM coord_rooms WHERE expires_at <= ?1", params![now_ts])
+                .map_err(|e| format!("failed to prune expired sqlite rooms: {e}"))?;
+
+            {
+                let mut stmt = conn
+                    .prepare("SELECT code, data FROM coord_rooms WHERE expires_at > ?1")
+                    .map_err(|e| format!("failed to prepare sqlite load query: {e}"))?;
+                let rows = stmt
+                    .query_map(params![now_ts], |row| {
                         let code: String = row.get(0)?;
                         let blob: Vec<u8> = row.get(1)?;
                         Ok((code, blob))
-                    }) {
-                        for item in rows.flatten() {
-                            if let Ok(room) = serde_json::from_slice::<CoordRoom>(&item.1) {
-                                if room.expires_at > now {
-                                    rooms.insert(item.0, room);
-                                }
-                            }
-                        }
+                    })
+                    .map_err(|e| format!("failed to query sqlite rooms: {e}"))?;
+                for row in rows {
+                    let (code, blob) = row
+                        .map_err(|e| format!("failed to read sqlite room row: {e}"))?;
+                    let room: CoordRoom = serde_json::from_slice(&blob).map_err(|e| {
+                        format!("corrupted room payload in sqlite for {code}: {e}")
+                    })?;
+                    if room.expires_at > now {
+                        rooms.insert(code.to_ascii_uppercase(), room);
                     }
                 }
-                db_conn = Some(conn);
             }
+            db_conn = Some(conn);
         }
 
-        Self {
+        Ok(Self {
             rooms,
             public_web: public_web.trim_end_matches('/').to_string(),
             db: db_conn.map(Mutex::new),
-        }
+        })
+    }
+
+    pub fn new(public_web: String, store_path: Option<PathBuf>) -> Self {
+        Self::try_new(public_web, store_path).expect("failed to initialize coordination SQLite store")
     }
 
     pub fn prune_expired(&self) {
         let now = Utc::now();
         self.rooms.retain(|_, r| r.expires_at > now);
         if let Some(ref db_lock) = self.db {
-            if let Ok(conn) = db_lock.lock() {
-                let _ = conn.execute(
-                    "DELETE FROM coord_rooms WHERE expires_at <= ?1",
-                    params![now.timestamp_millis()],
-                );
+            match db_lock.lock() {
+                Ok(conn) => {
+                    if let Err(e) = conn.execute(
+                        "DELETE FROM coord_rooms WHERE expires_at <= ?1",
+                        params![now.timestamp_millis()],
+                    ) {
+                        eprintln!("[tunl-relay] coord sqlite prune failed: {e}");
+                    }
+                }
+                Err(_) => eprintln!("[tunl-relay] coord sqlite lock poisoned during prune"),
             }
         }
     }
 
-    /// Persist a single room atomically via SQLite WAL (~2 KB write instead of rewriting all rooms).
-    pub fn save_room(&self, code: &str) {
+    pub fn write_room_record(&self, room: &CoordRoom) -> Result<(), String> {
         let Some(ref db_lock) = self.db else {
-            return;
+            return Ok(());
+        };
+        let key = room.code.to_ascii_uppercase();
+        let bytes = serde_json::to_vec(room)
+            .map_err(|e| format!("failed to serialize room {key}: {e}"))?;
+        let conn = db_lock
+            .lock()
+            .map_err(|_| "coord sqlite lock poisoned".to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO coord_rooms (code, expires_at, data) VALUES (?1, ?2, ?3)",
+            params![key, room.expires_at.timestamp_millis(), bytes],
+        )
+        .map_err(|e| format!("sqlite write failed for room {key}: {e}"))?;
+        Ok(())
+    }
+
+    /// Persist a new room to SQLite before exposing it in memory.
+    pub fn insert_room_persisted(&self, code: String, room: CoordRoom) -> Result<(), Response> {
+        if let Err(e) = self.write_room_record(&room) {
+            eprintln!("[tunl-relay] {e}");
+            return Err(err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Failed to persist room state",
+            ));
+        }
+        self.rooms.insert(code, room);
+        Ok(())
+    }
+
+    /// Persist a mutated room to SQLite while holding its shard lock; roll back memory on failure.
+    fn persist_or_rollback(
+        &self,
+        room_entry: &mut dashmap::mapref::one::RefMut<'_, String, CoordRoom>,
+        prev: CoordRoom,
+    ) -> Result<(), Response> {
+        if let Err(e) = self.write_room_record(room_entry.value()) {
+            eprintln!("[tunl-relay] {e}");
+            *room_entry.value_mut() = prev;
+            return Err(err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Failed to persist room state",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Persist a single room atomically via SQLite WAL (~2 KB write instead of rewriting all rooms).
+    pub fn save_room(&self, code: &str) -> Result<(), String> {
+        let Some(ref db_lock) = self.db else {
+            return Ok(());
         };
         let key = code.to_ascii_uppercase();
-        let serialized = self.rooms.get(&key).and_then(|entry| {
+        let serialized = if let Some(entry) = self.rooms.get(&key) {
             let room = entry.value();
-            serde_json::to_vec(room)
-                .ok()
-                .map(|bytes| (room.expires_at.timestamp_millis(), bytes))
-        });
-        if let Ok(conn) = db_lock.lock() {
-            if let Some((expires_at, bytes)) = serialized {
-                let _ = conn.execute(
-                    "INSERT OR REPLACE INTO coord_rooms (code, expires_at, data) VALUES (?1, ?2, ?3)",
-                    params![key, expires_at, bytes],
-                );
-            } else {
-                let _ = conn.execute("DELETE FROM coord_rooms WHERE code = ?1", params![key]);
-            }
+            let bytes = serde_json::to_vec(room)
+                .map_err(|e| format!("failed to serialize room {key}: {e}"))?;
+            Some((room.expires_at.timestamp_millis(), bytes))
+        } else {
+            None
+        };
+        let conn = db_lock
+            .lock()
+            .map_err(|_| "coord sqlite lock poisoned".to_string())?;
+        if let Some((expires_at, bytes)) = serialized {
+            conn.execute(
+                "INSERT OR REPLACE INTO coord_rooms (code, expires_at, data) VALUES (?1, ?2, ?3)",
+                params![key, expires_at, bytes],
+            )
+            .map_err(|e| format!("sqlite write failed for room {key}: {e}"))?;
+        } else {
+            conn.execute("DELETE FROM coord_rooms WHERE code = ?1", params![key])
+                .map_err(|e| format!("sqlite delete failed for room {key}: {e}"))?;
         }
+        Ok(())
     }
 
     /// Flush WAL cleanly on graceful shutdown.
@@ -286,7 +400,9 @@ impl CoordStore {
             return;
         };
         if let Ok(conn) = db_lock.lock() {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+                eprintln!("[tunl-relay] coord sqlite wal_checkpoint failed: {e}");
+            }
         }
     }
 }
@@ -1209,8 +1325,9 @@ async fn create_room_handler(
 
     let room_pub = public_room_json(&room);
     let join_url = format!("{}/?room={}", state.coord.public_web, code);
-    state.coord.rooms.insert(code.clone(), room);
-    state.coord.save_room(&code);
+    if let Err(resp) = state.coord.insert_room_persisted(code.clone(), room) {
+        return resp;
+    }
 
     let mut resp = json!({
         "room": room_pub,
@@ -1318,6 +1435,7 @@ async fn join_room_handler(
                 )
                     .into_response();
             }
+            let prev = room.clone();
             {
                 let p = &mut room.peers[idx];
                 p.last_seen = now;
@@ -1333,6 +1451,9 @@ async fn join_room_handler(
             let conflicts = compute_candidate_conflicts(&peer_clone.name, &peer_clone.owned_paths, &room.peers, now);
             let snapshot = build_snapshot_json(room, 0, 100, is_host);
             let room_pub = public_room_json(room);
+            if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+                return resp;
+            }
             drop(room_entry);
             return Json(json!({
                 "room": room_pub,
@@ -1364,6 +1485,7 @@ async fn join_room_handler(
                 "Too many pending join requests in this room. Ask the host to approve or clear them.",
             );
         }
+        let prev = room.clone();
         let verify_code = random_chars(4);
         let (peer, peer_token) = insert_peer_unique(
             room,
@@ -1380,6 +1502,9 @@ async fn join_room_handler(
         let room_pub = public_room_json(room);
         let peer_name = peer.name.clone();
         let peer_json = format_peer_json(&peer, now, true);
+        if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+            return resp;
+        }
         drop(room_entry);
         wakeup_room(&state, &code, json!({ "kind": "peer_pending", "peer": peer_name }));
         return (
@@ -1397,6 +1522,7 @@ async fn join_room_handler(
     }
 
     // 3. Auto-approved join
+    let prev = room.clone();
     let (peer, peer_token) = insert_peer_unique(
         room,
         &desired_name,
@@ -1431,9 +1557,11 @@ async fn join_room_handler(
     let latest_seq = room.next_seq;
     let room_pub = public_room_json(room);
     let peer_name = peer.name.clone();
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(
         &state,
         &code,
@@ -1568,6 +1696,7 @@ async fn update_meta_handler(
         Ok(AuthResult::Host { actor_name, .. }) | Ok(AuthResult::Peer { actor_name, .. }) => actor_name,
         Err(resp) => return resp,
     };
+    let prev = room.clone();
     if let Some(n) = body.get("name").and_then(|v| v.as_str()) {
         let s: String = n.trim().chars().take(80).collect();
         if !s.is_empty() { room.name = s; }
@@ -1580,8 +1709,10 @@ async fn update_meta_handler(
     }
     room.updated_at = Utc::now();
     let pub_room = public_room_json(room);
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
-    state.coord.save_room(&code);
     wakeup_room(&state, &code, json!({ "kind": "room_updated", "by": actor_name }));
     Json(json!({ "room": pub_room })).into_response()
 }
@@ -1600,6 +1731,7 @@ async fn security_handler(
     if let Err(resp) = verify_host_only(room, &headers) {
         return resp;
     }
+    let prev = room.clone();
 
     if let Some(pol) = body.get("join_policy").and_then(|v| v.as_str()) {
         let p = pol.trim().to_ascii_lowercase();
@@ -1632,9 +1764,11 @@ async fn security_handler(
     let jp = room.join_policy.clone();
     let pr = room.public_read;
     let pub_room = public_room_json(room);
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(&state, &code, json!({ "kind": "security_updated", "join_policy": jp, "public_read": pr }));
 
     let mut out = json!({ "room": pub_room });
@@ -1667,6 +1801,7 @@ async fn approve_peer_handler(
     }) else {
         return err_resp(StatusCode::NOT_FOUND, format!("peer \"{target}\" not found"));
     };
+    let prev = room.clone();
     let now = Utc::now();
     room.peers[idx].approval_status = "approved".to_string();
     room.peers[idx].verify_code.clear();
@@ -1682,9 +1817,11 @@ async fn approve_peer_handler(
         None,
         Vec::new(),
     );
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(&state, &code, json!({ "kind": "peer_approved", "peer": peer.name, "peer_id": peer.id }));
     Json(json!({ "peer": format_peer_json(&peer, now, false) })).into_response()
 }
@@ -1710,10 +1847,13 @@ async fn kick_peer_handler(
     }) else {
         return err_resp(StatusCode::NOT_FOUND, format!("peer \"{target}\" not found"));
     };
+    let prev = room.clone();
     let removed = room.peers.remove(idx);
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(&state, &code, json!({ "kind": "peer_kicked", "peer": removed.name, "peer_id": removed.id }));
     Json(json!({ "kicked": true, "peer_id": removed.id, "peer_name": removed.name })).into_response()
 }
@@ -1778,6 +1918,7 @@ async fn status_handler(
         );
     }
 
+    let prev = room.clone();
     if let Some(st) = body.get("status").and_then(|v| v.as_str()) {
         let s = st.trim().to_ascii_lowercase();
         if !valid_peer_status(&s) {
@@ -1799,9 +1940,11 @@ async fn status_handler(
     room.updated_at = now;
 
     let peer_clone = room.peers[peer_idx].clone();
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(
         &state,
         &code,
@@ -1833,6 +1976,7 @@ async fn create_tasks_handler(
         vec![&body]
     };
 
+    let prev = room.clone();
     let now = Utc::now();
     let mut created = Vec::new();
     for t in items {
@@ -1895,9 +2039,11 @@ async fn create_tasks_handler(
 
     room.updated_at = now;
     let count = created.len();
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(&state, &code, json!({ "kind": "task_created", "by": actor_name, "count": count }));
 
     if is_batch {
@@ -1922,6 +2068,7 @@ async fn update_task_handler(
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    let prev = room.clone();
     let (peer_idx_opt, actor_name, actor_role) = match auth {
         AuthResult::Host { actor_name, actor_role } => (None, actor_name, actor_role),
         AuthResult::Peer { peer_idx, actor_name, actor_role, .. } => (Some(peer_idx), actor_name, actor_role),
@@ -2048,9 +2195,11 @@ async fn update_task_handler(
     let updated_task = room.tasks[t_idx].clone();
     let conflicts = compute_candidate_conflicts(&actor_name, &updated_task.owned_paths, &room.peers, now);
     room.updated_at = now;
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(
         &state,
         &code,
@@ -2080,6 +2229,7 @@ async fn post_message_handler(
         Ok(a) => a,
         Err(resp) => return resp,
     };
+    let prev = room.clone();
     let (peer_idx_opt, actor_name, actor_role) = match auth {
         AuthResult::Host { actor_name, actor_role } => (None, actor_name, actor_role),
         AuthResult::Peer { peer_idx, actor_name, actor_role, .. } => (Some(peer_idx), actor_name, actor_role),
@@ -2162,9 +2312,11 @@ async fn post_message_handler(
         refs,
     );
     room.updated_at = Utc::now();
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(
         &state,
         &code,
@@ -2210,10 +2362,13 @@ async fn set_context_handler(
     let is_delete = body.get("delete").and_then(|v| v.as_bool()) == Some(true) || val.is_empty();
 
     if is_delete {
+        let prev = room.clone();
         room.context.remove(&key);
         room.updated_at = Utc::now();
+        if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+            return resp;
+        }
         drop(room_entry);
-        state.coord.save_room(&code);
         wakeup_room(&state, &code, json!({ "kind": "context_deleted", "key": key, "by": actor_name }));
         return Json(json!({ "deleted": true, "key": key })).into_response();
     }
@@ -2225,6 +2380,7 @@ async fn set_context_handler(
         );
     }
 
+    let prev = room.clone();
     let now = Utc::now();
     let ctx = CoordContext {
         key: key.clone(),
@@ -2234,9 +2390,11 @@ async fn set_context_handler(
     };
     room.context.insert(key.clone(), ctx.clone());
     room.updated_at = now;
+    if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
+        return resp;
+    }
     drop(room_entry);
 
-    state.coord.save_room(&code);
     wakeup_room(&state, &code, json!({ "kind": "context_updated", "key": key, "by": actor_name }));
     Json(json!({ "context": ctx })).into_response()
 }
@@ -2315,8 +2473,8 @@ mod tests {
             };
             store.rooms.insert("PRJ-ALIVE1".to_string(), active_room);
             store.rooms.insert("PRJ-OLD001".to_string(), expired_room);
-            store.save_room("PRJ-ALIVE1");
-            store.save_room("PRJ-OLD001");
+            store.save_room("PRJ-ALIVE1").unwrap();
+            store.save_room("PRJ-OLD001").unwrap();
             store.prune_expired();
             store.save_snapshot();
         }
@@ -2326,6 +2484,115 @@ mod tests {
         assert!(reloaded.rooms.contains_key("PRJ-ALIVE1"));
         assert!(!reloaded.rooms.contains_key("PRJ-OLD001"));
         assert_eq!(reloaded.rooms.get("PRJ-ALIVE1").unwrap().goal, "Test SQLite WAL");
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn migrates_legacy_coord_store_json_when_configured_with_coord_db() {
+        let tmp_dir = std::env::temp_dir().join(format!("tunl_coord_mig_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let legacy_path = tmp_dir.join("coord-store.json");
+        let db_path = tmp_dir.join("coord.db");
+
+        let now = Utc::now();
+        let mut legacy = HashMap::new();
+        legacy.insert(
+            "PRJ-VPS001".to_string(),
+            CoordRoom {
+                id: "ch_vps".to_string(),
+                code: "PRJ-VPS001".to_string(),
+                name: "Legacy VPS Room".to_string(),
+                goal: "Survive VPS upgrade".to_string(),
+                repo_hint: String::new(),
+                mode: "project".to_string(),
+                join_policy: "locked".to_string(),
+                public_read: false,
+                host_secret_hash: "h1".to_string(),
+                join_key_hash: "j1".to_string(),
+                peers: Vec::new(),
+                tasks: Vec::new(),
+                messages: Vec::new(),
+                context: HashMap::new(),
+                next_seq: 4,
+                created_at: now,
+                updated_at: now,
+                expires_at: now + Duration::days(7),
+            },
+        );
+        fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        {
+            let store = CoordStore::try_new("https://tunl.ac".to_string(), Some(db_path.clone())).unwrap();
+            assert!(store.rooms.contains_key("PRJ-VPS001"));
+            assert_eq!(store.rooms.get("PRJ-VPS001").unwrap().goal, "Survive VPS upgrade");
+            assert!(!legacy_path.exists(), "migrated JSON should be archived");
+            assert!(tmp_dir.join("coord-store.json.migrated").is_file());
+            store.save_snapshot();
+        }
+
+        // Subsequent restart reads directly from coord.db
+        let reloaded = CoordStore::try_new("https://tunl.ac".to_string(), Some(db_path)).unwrap();
+        assert!(reloaded.rooms.contains_key("PRJ-VPS001"));
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn sqlite_failures_are_never_silent_and_roll_back_memory() {
+        let tmp_dir = std::env::temp_dir().join(format!("tunl_coord_err_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&tmp_dir).unwrap();
+
+        // 1. Opening a DB inside a regular file path must fail loudly (not fall back to memory)
+        let blocker = tmp_dir.join("not-a-dir");
+        fs::write(&blocker, b"x").unwrap();
+        let bad_open = CoordStore::try_new("https://tunl.ac".to_string(), Some(blocker.join("coord.db")));
+        assert!(bad_open.is_err(), "configured sqlite path open failure must return Err");
+
+        // 2. Write failures roll back DashMap mutation and return 503
+        let db_path = tmp_dir.join("coord.db");
+        let store = CoordStore::try_new("https://tunl.ac".to_string(), Some(db_path)).unwrap();
+        let now = Utc::now();
+        let room1 = CoordRoom {
+            id: "ch_r1".to_string(),
+            code: "PRJ-ROLL01".to_string(),
+            name: "Initial".to_string(),
+            goal: "Before failure".to_string(),
+            repo_hint: String::new(),
+            mode: "project".to_string(),
+            join_policy: "locked".to_string(),
+            public_read: false,
+            host_secret_hash: "h1".to_string(),
+            join_key_hash: "j1".to_string(),
+            peers: Vec::new(),
+            tasks: Vec::new(),
+            messages: Vec::new(),
+            context: HashMap::new(),
+            next_seq: 0,
+            created_at: now,
+            updated_at: now,
+            expires_at: now + Duration::days(7),
+        };
+        store.insert_room_persisted("PRJ-ROLL01".to_string(), room1).unwrap();
+
+        // Simulate read-only/failing SQLite backend
+        store.db.as_ref().unwrap().lock().unwrap().execute_batch("PRAGMA query_only = ON;").unwrap();
+
+        // New room insert must fail and NOT pollute memory
+        let mut room2 = store.rooms.get("PRJ-ROLL01").unwrap().value().clone();
+        room2.code = "PRJ-FAIL02".to_string();
+        let insert_res = store.insert_room_persisted("PRJ-FAIL02".to_string(), room2);
+        assert!(insert_res.is_err());
+        assert!(!store.rooms.contains_key("PRJ-FAIL02"));
+
+        // Existing room mutation must fail and roll back in-memory DashMap
+        {
+            let mut entry = store.rooms.get_mut("PRJ-ROLL01").unwrap();
+            let prev = entry.value().clone();
+            entry.value_mut().goal = "Should roll back".to_string();
+            let res = store.persist_or_rollback(&mut entry, prev);
+            assert!(res.is_err());
+        }
+        assert_eq!(store.rooms.get("PRJ-ROLL01").unwrap().goal, "Before failure");
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }
