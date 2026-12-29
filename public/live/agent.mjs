@@ -281,6 +281,8 @@ let coordPeerId = '';
 let coordOnline = false;
 let coordLatestSeq = 0;
 let coordLastSyncAt = 0;
+let coordMessages = [];
+const coordMessagesBySeq = new Map();
 let coordSnapshot = {
   room: null,
   peers: [],
@@ -292,7 +294,122 @@ let coordSnapshot = {
 };
 let activeTaskId = null;
 const seenTaskIds = new Set();
+const deliveredPromptIds = new Set();
 const livePeers = new Map(); // agentId -> { agentId, agentName, role, lastSeen }
+
+function promptKey(p) {
+  return String(p?.taskId || p?.id || '');
+}
+
+function areTaskDepsMet(task, allTasks) {
+  const deps = Array.isArray(task?.depends_on) ? task.depends_on : [];
+  if (deps.length === 0) return true;
+  const doneIds = new Set(
+    (allTasks || []).filter((t) => t?.status === 'done').map((t) => String(t.id)),
+  );
+  return deps.every((d) => doneIds.has(String(d)));
+}
+
+function mergeCoordMessages(incoming = []) {
+  for (const m of incoming || []) {
+    const seq = Number(m?.seq || 0);
+    if (seq > 0) coordMessagesBySeq.set(seq, m);
+  }
+  if (coordMessagesBySeq.size > 200) {
+    const sortedKeys = [...coordMessagesBySeq.keys()].sort((a, b) => a - b);
+    for (const k of sortedKeys.slice(0, coordMessagesBySeq.size - 200)) {
+      coordMessagesBySeq.delete(k);
+    }
+  }
+  coordMessages = [...coordMessagesBySeq.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, m]) => m);
+}
+
+function ingestCoordTasks(tasks, { isJoin = false } = {}) {
+  const allTasks = Array.isArray(tasks) ? tasks : [];
+  const byId = new Map(allTasks.map((t) => [String(t.id), t]));
+  const meLc = agentName.toLowerCase();
+
+  // Reconcile activeTaskId if task finished or was reassigned away on server
+  if (activeTaskId) {
+    const cur = byId.get(String(activeTaskId));
+    if (
+      !cur ||
+      cur.status !== 'in_progress' ||
+      (cur.assignee && String(cur.assignee).toLowerCase() !== meLc)
+    ) {
+      activeTaskId = null;
+    }
+  }
+  // Restore activeTaskId if we reconnected and still own an in_progress task
+  if (!activeTaskId) {
+    const mineInProgress = allTasks.find(
+      (t) => t.status === 'in_progress' && String(t.assignee || '').toLowerCase() === meLc,
+    );
+    if (mineInProgress) activeTaskId = String(mineInProgress.id);
+  }
+
+  // Prune pendingPrompts whose server task is no longer open or was assigned to another agent
+  for (let i = pendingPrompts.length - 1; i >= 0; i--) {
+    const tid = String(pendingPrompts[i]?.taskId || '');
+    if (!tid) continue;
+    const srv = byId.get(tid);
+    if (!srv) continue;
+    const srvAssignee = String(srv.assignee || '').trim().toLowerCase();
+    if (
+      srv.status !== 'open' ||
+      (srvAssignee && srvAssignee !== meLc) ||
+      !areTaskDepsMet(srv, allTasks)
+    ) {
+      pendingPrompts.splice(i, 1);
+    }
+  }
+
+  let hasNewTask = false;
+  for (const t of allTasks) {
+    const tid = String(t.id);
+    if (t.status !== 'open') {
+      seenTaskIds.add(tid);
+      continue;
+    }
+    const assignee = String(t.assignee || '').trim();
+    if (assignee && assignee.toLowerCase() !== meLc) {
+      // Do NOT add to seenTaskIds — if that peer disconnects and this task is reassigned to us, we want it!
+      continue;
+    }
+    // Dependency-aware execution: keep waiting until all prerequisite tasks are `done`
+    if (!areTaskDepsMet(t, allTasks)) {
+      continue;
+    }
+    if (seenTaskIds.has(tid) || tid === activeTaskId) continue;
+    // Skip unassigned tasks we created ourselves (unless explicitly assigned to us)
+    if (!assignee && String(t.created_by || '').toLowerCase() === meLc) {
+      seenTaskIds.add(tid);
+      continue;
+    }
+    // Skip if already queued by taskId
+    if (pendingPrompts.some((p) => String(p.taskId || '') === tid)) {
+      seenTaskIds.add(tid);
+      continue;
+    }
+    seenTaskIds.add(tid);
+    pendingPrompts.push({
+      id: tid,
+      taskId: tid,
+      prompt: t.description ? `${t.title}\n${t.description}` : t.title,
+      author: t.created_by || 'swarm',
+      source: 'swarm',
+      targetAgent: assignee || null,
+      dependsOn: Array.isArray(t.depends_on) ? t.depends_on : [],
+      createdAt: Date.parse(t.created_at || '') || Date.now(),
+    });
+    hasNewTask = true;
+    const tag = isJoin ? 'SWARM ASSIGNED ON JOIN' : 'SWARM TASK';
+    console.log(`\n[${tag} ${tid}] from @${t.created_by || 'swarm'}: ${t.title}`);
+  }
+  return hasNewTask;
+}
 
 async function coordRequest(reqPath, { method = 'GET', body = null, joinKey = '', peerToken = coordPeerToken } = {}) {
   const headers = {};
@@ -341,12 +458,15 @@ async function joinCoordRoom() {
     if (res?.peer?.name) agentName = res.peer.name;
     if (res?.state) {
       coordSnapshot = res.state;
-      coordLatestSeq = Number(res.state.latest_seq || 0);
-      for (const t of res.state.tasks || []) seenTaskIds.add(String(t.id));
+      mergeCoordMessages(res.state.messages || []);
+      const maxMsgSeq = coordMessages.reduce((m, x) => Math.max(m, Number(x?.seq || 0)), 0);
+      coordLatestSeq = Math.max(Number(res.state.latest_seq || 0), maxMsgSeq);
+      // Queue any open tasks already assigned to us (or claimable with deps met) on late join!
+      ingestCoordTasks(res.state.tasks || [], { isJoin: true });
     }
     coordOnline = true;
     coordLastSyncAt = Date.now();
-    console.log(`[tunl-agent] Joined swarm coord room=${coordCode} as="${agentName}"${agentRole ? ` role="${agentRole}"` : ''} peers=${(coordSnapshot.peers || []).length}`);
+    console.log(`[tunl-agent] Joined swarm coord room=${coordCode} as="${agentName}"${agentRole ? ` role="${agentRole}"` : ''} peers=${(coordSnapshot.peers || []).length} queuedTasks=${pendingPrompts.length}`);
     return true;
   } catch (err) {
     console.warn(`[tunl-agent] Swarm coord join failed (${err.message}) — running live WS only`);
@@ -361,43 +481,41 @@ async function syncCoordState({ force = false } = {}) {
   if (!force && coordSyncInFlight) return coordSyncInFlight;
   coordSyncInFlight = (async () => {
     try {
-      const snap = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/state?limit=80`, {
-        method: 'GET',
-      });
       const prevSeq = coordLatestSeq;
-      coordSnapshot = snap;
-      coordOnline = true;
-      coordLastSyncAt = Date.now();
-      coordLatestSeq = Math.max(coordLatestSeq, Number(snap.latest_seq || 0));
+      let cursor = coordLatestSeq;
+      let latestSnap = coordSnapshot;
+      const newMsgs = [];
 
-      // Surface newly created open tasks (from peer agents or host) addressed to us or unassigned
-      let hasNewTask = false;
-      for (const t of snap.tasks || []) {
-        const tid = String(t.id);
-        if (seenTaskIds.has(tid)) continue;
-        seenTaskIds.add(tid);
-        if (t.status !== 'open') continue;
-        const assignee = String(t.assignee || '').trim();
-        if (assignee && assignee.toLowerCase() !== agentName.toLowerCase()) continue;
-        // Skip if created by ourselves
-        if (String(t.created_by || '').toLowerCase() === agentName.toLowerCase()) continue;
-        // Skip if already in pendingPrompts by taskId
-        if (pendingPrompts.some((p) => String(p.taskId || '') === tid)) continue;
-        pendingPrompts.push({
-          id: tid,
-          taskId: tid,
-          prompt: t.description ? `${t.title}\n${t.description}` : t.title,
-          author: t.created_by || 'swarm',
-          source: 'swarm',
-          targetAgent: assignee || null,
-          createdAt: Date.parse(t.created_at || '') || Date.now(),
+      // Paginate incrementally via since_seq so agents NEVER stop receiving messages after #80!
+      for (let page = 0; page < 5; page++) {
+        const qs = cursor > 0 ? `since_seq=${cursor}&limit=100` : 'limit=100';
+        const snap = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/state?${qs}`, {
+          method: 'GET',
         });
-        hasNewTask = true;
-        console.log(`\n[SWARM TASK ${tid}] from @${t.created_by || 'swarm'}: ${t.title}`);
+        latestSnap = snap;
+        const batch = Array.isArray(snap.messages) ? snap.messages : [];
+        mergeCoordMessages(batch);
+        for (const m of batch) {
+          const seq = Number(m?.seq || 0);
+          if (seq > cursor) cursor = seq;
+          if (seq > prevSeq && String(m.from_peer || '').toLowerCase() !== agentName.toLowerCase()) {
+            newMsgs.push(m);
+          }
+        }
+        const serverLatest = Number(snap.latest_seq || 0);
+        if (batch.length < 100 || cursor >= serverLatest) {
+          cursor = Math.max(cursor, serverLatest);
+          break;
+        }
       }
 
-      // Check for new @mentions or peer messages
-      const newMsgs = (snap.messages || []).filter((m) => Number(m.seq || 0) > prevSeq && String(m.from_peer || '').toLowerCase() !== agentName.toLowerCase());
+      coordSnapshot = latestSnap;
+      coordOnline = true;
+      coordLastSyncAt = Date.now();
+      coordLatestSeq = Math.max(coordLatestSeq, cursor);
+
+      const hasNewTask = ingestCoordTasks(latestSnap.tasks || [], { isJoin: false });
+
       const mentionsForMe = newMsgs.filter((m) => {
         const to = String(m.to_peer || '').toLowerCase();
         const body = String(m.body || '').toLowerCase();
@@ -414,7 +532,7 @@ async function syncCoordState({ force = false } = {}) {
           mentions: mentionsForMe,
         });
       }
-      return snap;
+      return latestSnap;
     } catch {
       return coordSnapshot;
     } finally {
@@ -728,6 +846,39 @@ let hbTimer = null;
 let closing = false;
 const chunkBuffers = new Map();
 const seenIds = new Set();
+const appliedPatchIds = new Set();
+const pendingRelayAcks = new Map(); // ref -> { resolve, reject, timer }
+const pendingRenderAcks = new Map(); // patchId -> { resolve, reject, timer }
+let hostSeenAt = 0;
+let patchSeq = 0;
+
+function makePatchId() {
+  return `p_${agentId}_${++patchSeq}_${Date.now().toString(36)}`;
+}
+
+function rejectPendingDeliveries(reason) {
+  for (const [ref, entry] of pendingRelayAcks.entries()) {
+    clearTimeout(entry.timer);
+    pendingRelayAcks.delete(ref);
+    entry.reject(new Error(reason));
+  }
+  for (const [pid, entry] of pendingRenderAcks.entries()) {
+    clearTimeout(entry.timer);
+    pendingRenderAcks.delete(pid);
+    entry.reject(new Error(reason));
+  }
+}
+
+function getUndeliveredPrompts() {
+  return pendingPrompts.filter((p) => !deliveredPromptIds.has(promptKey(p)));
+}
+
+function markPromptsDelivered(list) {
+  for (const p of list || []) {
+    const k = promptKey(p);
+    if (k) deliveredPromptIds.add(k);
+  }
+}
 
 const versions = [];
 let currentVersion = 0;
@@ -751,7 +902,9 @@ function recordVersion(meta, html) {
 }
 
 // Atomically claim the next prompt via a2a-relay so two swarm agents never build the same prompt!
-async function claimNextPromptAtomically() {
+async function claimNextPromptAtomically({ allowParallel = false } = {}) {
+  if (activeTaskId && !allowParallel) return null;
+  const allTasks = coordSnapshot.tasks || [];
   while (pendingPrompts.length > 0) {
     const p = pendingPrompts.shift();
     if (!p) continue;
@@ -759,22 +912,35 @@ async function claimNextPromptAtomically() {
       continue;
     }
     if (p.taskId && coordCode && coordPeerToken) {
+      const srvTask = allTasks.find((t) => String(t.id) === String(p.taskId));
+      if (srvTask && !areTaskDepsMet(srvTask, allTasks)) {
+        // Prerequisite task not done yet — do not claim prematurely
+        seenTaskIds.delete(String(p.taskId));
+        continue;
+      }
       try {
         const res = await coordRequest(
           `/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(p.taskId)}`,
           { method: 'POST', body: { claim: true } },
         );
-        activeTaskId = p.taskId;
+        activeTaskId = String(p.taskId);
+        markPromptsDelivered([p]);
         return { ...p, claimed: true, task: res?.task || null };
       } catch (err) {
         if (err.status === 409 || err.status === 404) {
+          if (Array.isArray(err.data?.blocked_by) && err.data.blocked_by.length > 0) {
+            // Re-unlock automatically when prerequisite completes
+            seenTaskIds.delete(String(p.taskId));
+          }
           console.log(`[tunl-agent] Skipped task ${p.taskId} (${err.message})`);
           continue;
         }
-        // Transient network error -> fall back to delivering prompt so user isn't blocked
-        return p;
+        // Transient network error -> re-queue instead of claiming silently
+        pendingPrompts.unshift(p);
+        return null;
       }
     }
+    markPromptsDelivered([p]);
     return p;
   }
   return null;
@@ -785,18 +951,29 @@ async function flushPromptWaiters() {
   if (flushingPrompts) return;
   flushingPrompts = true;
   try {
-    while (promptWaiters.length > 0 && pendingPrompts.length > 0) {
-      const waiter = promptWaiters[0];
+    let idx = 0;
+    while (idx < promptWaiters.length && pendingPrompts.length > 0) {
+      const waiter = promptWaiters[idx];
       if (waiter.pop) {
-        const claimed = await claimNextPromptAtomically();
+        if (activeTaskId && !waiter.allowParallel) {
+          idx++;
+          continue;
+        }
+        const claimed = await claimNextPromptAtomically({ allowParallel: waiter.allowParallel });
         if (!claimed) break;
-        promptWaiters.shift();
+        promptWaiters.splice(idx, 1);
         clearTimeout(waiter.timer);
         waiter.resolve({ ok: true, prompt: claimed, remaining: pendingPrompts.length });
       } else {
-        promptWaiters.shift();
+        const undelivered = getUndeliveredPrompts();
+        if (undelivered.length === 0) {
+          idx++;
+          continue;
+        }
+        markPromptsDelivered(undelivered);
+        promptWaiters.splice(idx, 1);
         clearTimeout(waiter.timer);
-        waiter.resolve({ ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+        waiter.resolve({ ok: true, prompts: undelivered, count: undelivered.length });
       }
     }
   } finally {
@@ -805,13 +982,16 @@ async function flushPromptWaiters() {
 }
 
 function flushSwarmWaiters(payload) {
+  if (swarmWaiters.length === 0) return;
+  const undelivered = getUndeliveredPrompts();
+  markPromptsDelivered(undelivered);
   while (swarmWaiters.length > 0) {
     const w = swarmWaiters.shift();
     clearTimeout(w.timer);
     w.resolve({
       ok: true,
       ...payload,
-      prompts: pendingPrompts.slice(),
+      prompts: undelivered,
       pendingPromptsCount: pendingPrompts.length,
       swarm: getMergedSwarmSnapshot(),
     });
@@ -862,42 +1042,116 @@ function getMergedSwarmSnapshot() {
     byName.get(selfKey).online = true;
   }
 
+  const allTasks = coordSnapshot.tasks || [];
+  const blockedTasks = allTasks.filter((t) => t.status === 'open' && !areTaskDepsMet(t, allTasks));
   return {
     coordCode: coordCode || null,
     coordOnline,
     me: { agentId, name: agentName, role: agentRole, peerId: coordPeerId || null, activeTaskId },
     peers: [...byName.values()],
-    tasks: coordSnapshot.tasks || [],
+    tasks: allTasks,
+    blockedTasks,
     context: coordSnapshot.context || [],
     conflicts: coordSnapshot.conflicts || [],
-    messages: (coordSnapshot.messages || []).slice(-40),
+    messages: coordMessages.slice(-60),
     latest_seq: coordLatestSeq,
   };
 }
 
 function wsSend(payload) {
-  if (!ws || ws.readyState !== 1) return;
+  if (!ws || ws.readyState !== 1) return { sent: false, refs: [] };
   const msgId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const wrapped = { ...payload, msgId };
   const raw = JSON.stringify(wrapped);
+  const refs = [];
   if (raw.length <= CHUNK_SIZE) {
-    ws.send(JSON.stringify({ topic: liveTopic, event: 'broadcast', payload: { type: 'broadcast', event: 'live', payload: wrapped }, ref: String(wsRef++) }));
-    return;
+    const ref = String(wsRef++);
+    refs.push(ref);
+    ws.send(JSON.stringify({ topic: liveTopic, event: 'broadcast', payload: { type: 'broadcast', event: 'live', payload: wrapped }, ref }));
+    return { sent: true, refs };
   }
   const total = Math.ceil(raw.length / CHUNK_SIZE);
   for (let i = 0; i < total; i++) {
+    const ref = String(wsRef++);
+    refs.push(ref);
     ws.send(JSON.stringify({
       topic: liveTopic,
       event: 'broadcast',
       payload: { type: 'broadcast', event: 'live', payload: { __chunk: true, id: msgId, i, n: total, d: raw.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE) } },
-      ref: String(wsRef++),
+      ref,
     }));
   }
+  return { sent: true, refs };
 }
 
 async function sendSigned(type, payload) {
   const signed = await signPacket(type, payload);
-  wsSend({ signed, pk: publicKeyB64 });
+  return wsSend({ signed, pk: publicKeyB64 });
+}
+
+async function sendSignedConfirmed(type, payload, { waitForHostAck = false, patchId = '', timeoutMs = 6000 } = {}) {
+  if (!ws || ws.readyState !== 1) {
+    const err = new Error('WebSocket disconnected — update not delivered');
+    err.status = 503;
+    throw err;
+  }
+  let hostAckPromise = null;
+  if (waitForHostAck && patchId) {
+    hostAckPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingRenderAcks.delete(patchId);
+        const err = new Error('Timed out waiting for authoritative host delivery confirmation');
+        err.status = 504;
+        reject(err);
+      }, timeoutMs);
+      pendingRenderAcks.set(patchId, { resolve, reject, timer });
+    });
+  }
+
+  const { sent, refs } = await sendSigned(type, payload);
+  if (!sent || refs.length === 0) {
+    if (patchId && pendingRenderAcks.has(patchId)) {
+      clearTimeout(pendingRenderAcks.get(patchId).timer);
+      pendingRenderAcks.delete(patchId);
+    }
+    const err = new Error('WebSocket disconnected while transmitting update');
+    err.status = 503;
+    throw err;
+  }
+
+  const lastRef = refs[refs.length - 1];
+  const relayAckPromise = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingRelayAcks.delete(lastRef);
+      if (ws && ws.readyState === 1) {
+        // Fallback if upstream relay doesn't support Phoenix broadcast ack replies
+        resolve({ ok: true, confirmedBy: 'socket' });
+      } else {
+        const err = new Error('Relay did not confirm delivery before disconnect');
+        err.status = 503;
+        reject(err);
+      }
+    }, Math.min(timeoutMs, 2500));
+    pendingRelayAcks.set(lastRef, { resolve, reject, timer });
+  });
+
+  if (hostAckPromise) {
+    // Wait for Host's authoritative commit ACK (cancelling relay timer once host confirms)
+    const ack = await hostAckPromise;
+    if (pendingRelayAcks.has(lastRef)) {
+      clearTimeout(pendingRelayAcks.get(lastRef).timer);
+      pendingRelayAcks.delete(lastRef);
+    }
+    return { confirmedBy: 'host', version: ack.version };
+  }
+
+  const relayAck = await relayAckPromise;
+  if (!ws || ws.readyState !== 1) {
+    const err = new Error('WebSocket closed before delivery confirmation');
+    err.status = 503;
+    throw err;
+  }
+  return { confirmedBy: relayAck.confirmedBy || 'relay', version: payload?.meta?.version };
 }
 
 async function announcePresence() {
@@ -930,6 +1184,7 @@ async function handleIncoming(msg) {
   }
 
   if (msg.type === 'agent_ping') {
+    hostSeenAt = Date.now();
     await announcePresence();
     return;
   }
@@ -959,6 +1214,21 @@ async function handleIncoming(msg) {
   if (msg.signed) {
     const env = await verifyPacket(msg.signed);
     if (!env) return;
+    if (env.type === 'render_ack' && env.payload?.patchId) {
+      hostSeenAt = Date.now();
+      const pid = String(env.payload.patchId);
+      const pending = pendingRenderAcks.get(pid);
+      if (pending) {
+        clearTimeout(pending.timer);
+        pendingRenderAcks.delete(pid);
+        if (env.payload.ok === false) {
+          pending.reject(new Error(env.payload.error || 'Host rejected update'));
+        } else {
+          pending.resolve({ ok: true, version: Number(env.payload.version || currentVersion) });
+        }
+      }
+      return;
+    }
     if (env.type === 'agent_hello' && env.payload) {
       const pid = env.payload.agentId || env.payload.agentName;
       if (pid && pid !== agentId) {
@@ -978,9 +1248,21 @@ async function handleIncoming(msg) {
       return;
     }
     if (env.type === 'agent_prompt' && env.payload) {
+      hostSeenAt = Date.now();
       const p = env.payload;
       if (p.targetAgent && String(p.targetAgent).toLowerCase() !== agentName.toLowerCase()) {
         return;
+      }
+      if (p.taskId) {
+        const tid = String(p.taskId);
+        if (
+          seenTaskIds.has(tid) ||
+          tid === activeTaskId ||
+          pendingPrompts.some((x) => String(x.taskId || '') === tid)
+        ) {
+          return;
+        }
+        seenTaskIds.add(tid);
       }
       if (p.id !== undefined && p.id !== null) {
         const pid = String(p.id);
@@ -988,14 +1270,14 @@ async function handleIncoming(msg) {
         seenPromptIds.add(pid);
         if (seenPromptIds.size > 300) seenPromptIds.delete(seenPromptIds.values().next().value);
       }
-      if (p.taskId) seenTaskIds.add(String(p.taskId));
       pendingPrompts.push(p);
       console.log(`\n[PROMPT #${pendingPrompts.length}] @${p.author} (${p.source || 'tunl'})${p.taskId ? ` [${p.taskId}]` : ''}: ${p.prompt}`);
       await flushPromptWaiters();
       flushSwarmWaiters({ event: 'prompt', prompt: p });
     } else if (env.type === 'state_sync' && env.payload?.html) {
+      if (env.payload.authoritative !== false) hostSeenAt = Date.now();
       const incomingVer = Number(env.payload.currentVersion || 0);
-      if (!currentHtml || incomingVer > currentVersion) {
+      if (!currentHtml || incomingVer >= currentVersion) {
         const meta = env.payload.currentMeta || {
           version: incomingVer,
           prompt: 'Synced Stage',
@@ -1007,13 +1289,23 @@ async function handleIncoming(msg) {
         recordVersion(meta, env.payload.html);
       }
     } else if (env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
+      if (env.payload.authoritative) hostSeenAt = Date.now();
+      const pid = String(env.payload.patchId || '');
+      if (pid && appliedPatchIds.has(pid)) return;
+      if (pid) appliedPatchIds.add(pid);
       recordVersion(env.payload.meta, env.payload.html);
     } else if (env.type === 'render_patch' && env.payload?.meta) {
-      if (currentHtml) {
-        const merged = mergePatch(currentHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version });
-        recordVersion(env.payload.meta, merged);
-      } else if (env.payload.html) {
+      if (env.payload.authoritative) hostSeenAt = Date.now();
+      const pid = String(env.payload.patchId || '');
+      if (pid && appliedPatchIds.has(pid)) return;
+      if (pid) appliedPatchIds.add(pid);
+      if (env.payload.html) {
         recordVersion(env.payload.meta, env.payload.html);
+      } else if (currentHtml) {
+        const baseObj = versions.find((v) => v.version === Number(env.payload.baseVersion));
+        const baseHtml = baseObj?.html || currentHtml;
+        const merged = mergePatch(baseHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version });
+        recordVersion(env.payload.meta, merged);
       } else {
         wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
       }
@@ -1031,7 +1323,7 @@ function connectWs() {
   const shardedWsUrl = /[?&]room=/.test(WS_URL) ? WS_URL : `${WS_URL}${sep}room=live:${encodeURIComponent(roomCode)}`;
   ws = new WebSocket(shardedWsUrl);
   ws.addEventListener('open', () => {
-    ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
+    ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: true } } }, ref: String(wsRef++) }));
     if (coordTopic) {
       ws.send(JSON.stringify({ topic: coordTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
     }
@@ -1043,6 +1335,17 @@ function connectWs() {
   ws.addEventListener('message', (ev) => {
     try {
       const f = JSON.parse(String(ev.data || '{}'));
+      if (f.event === 'phx_reply' && f.ref !== undefined && f.ref !== null) {
+        const refKey = String(f.ref);
+        const pendingAck = pendingRelayAcks.get(refKey);
+        if (pendingAck) {
+          clearTimeout(pendingAck.timer);
+          pendingRelayAcks.delete(refKey);
+          if (f.payload?.status === 'ok') pendingAck.resolve({ ok: true, confirmedBy: 'relay' });
+          else pendingAck.reject(new Error(`Relay rejected broadcast (${f.payload?.status || 'error'})`));
+          return;
+        }
+      }
       if (f.event === 'phx_reply' && f.topic === liveTopic && f.payload?.status === 'ok') {
         wsStatus = 'connected';
         console.log(`[tunl-agent] Connected to ${WS_URL} room=${roomCode} as="${agentName}"${coordCode ? ` swarm=${coordCode}` : ''}`);
@@ -1057,6 +1360,7 @@ function connectWs() {
   });
   ws.addEventListener('close', () => {
     clearInterval(hbTimer);
+    rejectPendingDeliveries('WebSocket disconnected before delivery confirmation');
     if (closing) return;
     wsStatus = 'reconnecting';
     setTimeout(connectWs, 2500);
@@ -1105,6 +1409,8 @@ async function completeTaskIfNeeded(taskId, summary, nextVer) {
       method: 'POST',
       body: { status: 'idle', status_note: `Rendered v${nextVer}` },
     });
+    await syncCoordState({ force: true });
+    await flushPromptWaiters();
   } catch {}
 }
 
@@ -1131,25 +1437,45 @@ const server = http.createServer(async (req, res) => {
         coordOnline,
         swarmPeersCount: swarm.peers.filter((p) => p.online).length,
         activeTaskId,
+        hostOnline: hostSeenAt > 0,
+        wsConnected: Boolean(ws && ws.readyState === 1),
         apiUrl: `http://127.0.0.1:${activePort}`,
         wsStatus,
         currentVersion,
         pendingPromptsCount: pendingPrompts.length,
+        blockedTasksCount: swarm.blockedTasks?.length || 0,
       });
     }
     if ((req.method === 'GET' || req.method === 'POST') && pathname === '/wait') {
       const timeoutSec = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('timeout') || 60)));
       const pop = parsedUrl.searchParams.get('pop') === '1' || parsedUrl.searchParams.get('pop') === 'true';
+      const allowParallel = parsedUrl.searchParams.get('allow_parallel') === '1';
+      if (pop && activeTaskId && !allowParallel) {
+        return send(200, {
+          ok: true,
+          busy: true,
+          activeTaskId,
+          prompt: null,
+          prompts: [],
+          remaining: pendingPrompts.length,
+          message: `Finish or release activeTaskId (${activeTaskId}) before claiming another task`,
+        });
+      }
       if (pendingPrompts.length > 0) {
         if (pop) {
-          const claimed = await claimNextPromptAtomically();
+          const claimed = await claimNextPromptAtomically({ allowParallel });
           if (claimed) return send(200, { ok: true, prompt: claimed, remaining: pendingPrompts.length });
         } else {
-          return send(200, { ok: true, prompts: pendingPrompts.slice(), count: pendingPrompts.length });
+          const undelivered = getUndeliveredPrompts();
+          if (undelivered.length > 0) {
+            markPromptsDelivered(undelivered);
+            return send(200, { ok: true, prompts: undelivered, count: undelivered.length });
+          }
         }
       }
       const waiter = {
         pop,
+        allowParallel,
         resolve: (data) => send(200, data),
         timer: null,
       };
@@ -1171,10 +1497,19 @@ const server = http.createServer(async (req, res) => {
       return res.end(currentHtml || '');
     }
     if (req.method === 'GET' && pathname === '/prompts') {
-      return send(200, { ok: true, prompts: pendingPrompts });
+      return send(200, { ok: true, prompts: pendingPrompts, activeTaskId });
     }
     if (req.method === 'POST' && pathname === '/prompts/pop') {
-      const prompt = await claimNextPromptAtomically();
+      const allowParallel = parsedUrl.searchParams.get('allow_parallel') === '1';
+      if (activeTaskId && !allowParallel) {
+        return send(409, {
+          ok: false,
+          busy: true,
+          activeTaskId,
+          error: `Already working on ${activeTaskId}; complete or release it before popping another task`,
+        });
+      }
+      const prompt = await claimNextPromptAtomically({ allowParallel });
       return send(200, { ok: true, prompt });
     }
     if (req.method === 'GET' && pathname === '/chat') {
@@ -1198,7 +1533,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/render-full') {
       const b = await readJson(req);
+      if (!ws || ws.readyState !== 1) {
+        return send(503, {
+          ok: false,
+          delivered: false,
+          error: 'WebSocket disconnected — update was not delivered and task was not marked done',
+        });
+      }
       const html = sanitizeHtml(b.htmlPath ? fs.readFileSync(b.htmlPath, 'utf8') : b.html);
+      const patchId = makePatchId();
       const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
       const meta = {
         version: nextVer,
@@ -1210,19 +1553,46 @@ const server = http.createServer(async (req, res) => {
         kind: 'full',
         createdAt: Date.now(),
       };
-      recordVersion(meta, html);
-      await sendSigned('render_full', { meta, html });
-      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, nextVer);
-      return send(200, { ok: true, version: nextVer, bytes: html.length, stageUrl });
+      const useHostSequencer = hostSeenAt > 0 && b.direct !== true;
+      let delivery;
+      if (useHostSequencer) {
+        delivery = await sendSignedConfirmed(
+          'agent_render_submit',
+          { kind: 'full', patchId, meta, html },
+          { waitForHostAck: true, patchId },
+        );
+      } else {
+        delivery = await sendSignedConfirmed('render_full', { patchId, meta, html });
+        appliedPatchIds.add(patchId);
+        recordVersion(meta, html);
+      }
+      const confirmedVer = Number(delivery.version || nextVer);
+      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, confirmedVer);
+      return send(200, {
+        ok: true,
+        delivered: true,
+        confirmedBy: delivery.confirmedBy,
+        patchId,
+        version: confirmedVer,
+        bytes: html.length,
+        stageUrl,
+      });
     }
     if (req.method === 'POST' && pathname === '/render-patch') {
       const b = await readJson(req);
+      if (!ws || ws.readyState !== 1) {
+        return send(503, {
+          ok: false,
+          delivered: false,
+          error: 'WebSocket disconnected — patch was not delivered and task was not marked done',
+        });
+      }
+      const patchId = makePatchId();
       const baseVersion = currentVersion;
       const baseFullVersion = currentFullVersion;
       const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
       const css = String(b.css || '').trim();
       const js = String(b.js || '').trim();
-      const merged = currentHtml ? mergePatch(currentHtml, { css, js, version: nextVer }) : '';
       const meta = {
         version: nextVer,
         prompt: b.prompt || 'Instant Patch',
@@ -1233,10 +1603,32 @@ const server = http.createServer(async (req, res) => {
         kind: 'patch',
         createdAt: Date.now(),
       };
-      recordVersion(meta, merged);
-      await sendSigned('render_patch', { meta, baseVersion, baseFullVersion, css, js });
-      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, nextVer);
-      return send(200, { ok: true, version: nextVer, baseVersion, stageUrl });
+      const useHostSequencer = hostSeenAt > 0 && b.direct !== true;
+      let delivery;
+      if (useHostSequencer) {
+        // Submit to the single authoritative Host sequencer (prevents duplicate scripts under concurrent agents!)
+        delivery = await sendSignedConfirmed(
+          'agent_render_submit',
+          { kind: 'patch', patchId, meta, baseVersion, baseFullVersion, css, js },
+          { waitForHostAck: true, patchId },
+        );
+      } else {
+        delivery = await sendSignedConfirmed('render_patch', { patchId, meta, baseVersion, baseFullVersion, css, js });
+        appliedPatchIds.add(patchId);
+        const merged = currentHtml ? mergePatch(currentHtml, { css, js, version: nextVer }) : '';
+        recordVersion(meta, merged);
+      }
+      const confirmedVer = Number(delivery.version || nextVer);
+      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, confirmedVer);
+      return send(200, {
+        ok: true,
+        delivered: true,
+        confirmedBy: delivery.confirmedBy,
+        patchId,
+        version: confirmedVer,
+        baseVersion,
+        stageUrl,
+      });
     }
     if (req.method === 'POST' && pathname === '/chat-reply') {
       const b = await readJson(req);
@@ -1281,11 +1673,13 @@ const server = http.createServer(async (req, res) => {
     }
     if ((req.method === 'GET' || req.method === 'POST') && pathname === '/swarm/wait') {
       const timeoutSec = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('timeout') || 60)));
-      if (pendingPrompts.length > 0) {
+      const undelivered = getUndeliveredPrompts();
+      if (undelivered.length > 0) {
+        markPromptsDelivered(undelivered);
         return send(200, {
           ok: true,
           event: 'prompt',
-          prompts: pendingPrompts.slice(),
+          prompts: undelivered,
           pendingPromptsCount: pendingPrompts.length,
           swarm: getMergedSwarmSnapshot(),
         });
@@ -1353,8 +1747,9 @@ const server = http.createServer(async (req, res) => {
         method: 'POST',
         body: patch,
       });
-      if (tid === activeTaskId && (patch.status === 'done' || patch.status === 'review')) activeTaskId = null;
+      if (tid === activeTaskId && patch.status && patch.status !== 'in_progress') activeTaskId = null;
       await syncCoordState({ force: true });
+      await flushPromptWaiters();
       return send(200, { ok: true, ...data });
     }
     if (req.method === 'POST' && pathname === '/swarm/context') {

@@ -81,6 +81,9 @@ export async function createCoordTask({
   assignee = null,
   priority = 'high',
   ownedPaths = [],
+  dependsOn = [],
+  targetRole = '',
+  autoAssign = false,
 } = {}) {
   if (!coordCode || !hostSecret) return null;
   const data = await coordFetch(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks`, {
@@ -93,6 +96,9 @@ export async function createCoordTask({
       priority,
       ...(assignee ? { assignee } : {}),
       ...(ownedPaths.length ? { owned_paths: ownedPaths } : {}),
+      ...(dependsOn.length ? { depends_on: dependsOn } : {}),
+      ...(targetRole ? { target_role: targetRole } : {}),
+      ...(autoAssign ? { auto_assign: true } : {}),
     },
   });
   return data.task || null;

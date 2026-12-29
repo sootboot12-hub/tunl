@@ -569,6 +569,92 @@ function detectMentionedPeer(body: string, peerNames: string[]): string | null {
   return null;
 }
 
+const ROLE_KEYWORD_ALIASES: [string[], string[]][] = [
+  [['light', 'lighting', 'shader', 'vfx', 'fx'], ['light', 'lighting', 'sunset', 'sky', 'shadow', 'bloom', 'shader', 'fog', 'glow', 'vfx', 'fire', 'particle', 'atmosphere']],
+  [['phys', 'physics', 'vehicle', 'car', 'sim'], ['physics', 'rapier', 'gravity', 'collision', 'collider', 'car', 'vehicle', 'drift', 'wheel', 'ragdoll', 'bounce', 'velocity']],
+  [['3d', 'artist', 'model', 'mesh', 'cad', 'sculta', 'world', 'env', 'environment'], ['3d', 'mesh', 'model', 'robot', 'mecha', 'building', 'city', 'tree', 'terrain', 'map', 'arena', 'sculta', 'character', 'boss', 'asset']],
+  [['ui', 'hud', 'frontend', 'menu', 'css', 'ux'], ['ui', 'hud', 'menu', 'scoreboard', 'score', 'button', 'healthbar', 'minimap', 'overlay', 'css', 'font', 'modal', 'title']],
+  [['audio', 'sound', 'sfx', 'music'], ['audio', 'sound', 'sfx', 'music', 'synth', 'tone', 'explosion', 'footstep']],
+  [['game', 'gameplay', 'logic', 'combat', 'ai', 'enemy'], ['gameplay', 'enemy', 'ai', 'combat', 'weapon', 'shoot', 'spawn', 'wave', 'score', 'level', 'quest', 'multiplayer', 'npc']],
+];
+
+function getRoleKeywords(role: string): string[] {
+  const lower = String(role || '').toLowerCase();
+  const words = lower.split(/[^a-z0-9]+/).filter((w) => w.length >= 2);
+  const set = new Set(words);
+  for (const [triggers, extras] of ROLE_KEYWORD_ALIASES) {
+    if (triggers.some((t) => lower.includes(t))) {
+      for (const ex of extras) set.add(ex);
+    }
+  }
+  return [...set];
+}
+
+function getUnmetDependencies(task: Record<string, unknown>, allTasks: Record<string, unknown>[]): string[] {
+  const deps = Array.isArray(task.depends_on) ? (task.depends_on as string[]) : [];
+  if (deps.length === 0) return [];
+  const doneIds = new Set(
+    allTasks.filter((t) => String(t.status || '') === 'done').map((t) => String(t.id || '')),
+  );
+  return deps.filter((d) => !doneIds.has(String(d)));
+}
+
+function pickBestAvailablePeer(
+  peers: Record<string, unknown>[],
+  tasks: Record<string, unknown>[],
+  title: string,
+  description: string,
+  ownedPaths: string[],
+  targetRole: string,
+  excludePeer: string,
+  nowMs: number,
+  allowLoadBalance: boolean,
+): string | null {
+  const haystack = `${title} ${description} ${ownedPaths.join(' ')}`.toLowerCase();
+  const tr = String(targetRole || '').trim().toLowerCase();
+  const excl = String(excludePeer || '').trim().toLowerCase();
+  let best: { score: number; negOpen: number; lastSeen: number; name: string } | null = null;
+
+  for (const peer of peers) {
+    if (String(peer.approval_status ?? 'approved') !== 'approved') continue;
+    const name = String(peer.name || '');
+    if (!name || (excl && name.toLowerCase() === excl)) continue;
+    const st = String(peer.status || 'idle').toLowerCase();
+    if (st === 'offline' || st === 'working' || st === 'blocked') continue;
+    const lastSeen = Date.parse(String(peer.last_seen || '')) || 0;
+    if (nowMs - lastSeen > ONLINE_PEER_WINDOW_MS) continue;
+    const hasInProgress = tasks.some(
+      (t) => String(t.status || '') === 'in_progress' && String(t.assignee || '').toLowerCase() === name.toLowerCase(),
+    );
+    if (hasInProgress) continue;
+
+    let score = 0;
+    const peerRole = String(peer.role || '').trim().toLowerCase();
+    if (tr && peerRole && (peerRole === tr || peerRole.includes(tr) || tr.includes(peerRole))) {
+      score += 100;
+    }
+    if (peerRole) {
+      for (const kw of getRoleKeywords(peerRole)) {
+        if (haystack.includes(kw)) score += 40;
+      }
+    }
+    if (score === 0 && !allowLoadBalance) continue;
+    const openCount = tasks.filter(
+      (t) => String(t.status || '') === 'open' && String(t.assignee || '').toLowerCase() === name.toLowerCase(),
+    ).length;
+    const cand = { score, negOpen: -openCount, lastSeen, name };
+    if (
+      !best ||
+      cand.score > best.score ||
+      (cand.score === best.score && cand.negOpen > best.negOpen) ||
+      (cand.score === best.score && cand.negOpen === best.negOpen && cand.lastSeen > best.lastSeen)
+    ) {
+      best = cand;
+    }
+  }
+  return best ? best.name : null;
+}
+
 async function loadRoomSnapshot(
   sb: ReturnType<typeof getServiceClient>,
   channel: Record<string, unknown>,
@@ -584,11 +670,11 @@ async function loadRoomSnapshot(
     .schema('tunl')
     .from('coord_messages')
     .select('*')
-    .eq('channel_id', channel.id)
-    .order('seq', { ascending: true })
-    .limit(limit);
+    .eq('channel_id', channel.id);
   if (sinceSeq > 0) {
-    msgQuery = msgQuery.gt('seq', sinceSeq);
+    msgQuery = msgQuery.gt('seq', sinceSeq).order('seq', { ascending: true }).limit(limit);
+  } else {
+    msgQuery = msgQuery.order('seq', { ascending: false }).limit(limit);
   }
 
   const [peersRes, tasksRes, ctxRes, msgRes, latestRes] = await Promise.all([
@@ -632,7 +718,8 @@ async function loadRoomSnapshot(
   const pendingPeers = isHost ? pendingRaw.map((p) => formatPeer(p, nowMs, true)) : [];
   const conflicts = computePeerConflicts(approvedRaw, nowMs);
 
-  const rawMessages = (msgRes.data ?? []) as Record<string, unknown>[];
+  const rawMessages = ((msgRes.data ?? []) as Record<string, unknown>[]);
+  if (sinceSeq === 0) rawMessages.reverse();
   const messages = rawMessages.map((m) => {
     const { files_storage_path: _fp, ...rest } = m;
     return {
@@ -1442,6 +1529,7 @@ Deno.serve(async (req: Request) => {
           return errResp(`invalid status: must be one of ${[...VALID_PEER_STATUSES].join(', ')}`, 400);
         }
         patch.status = st;
+        if (st === 'offline') patch.owned_paths = [];
       }
       if (body.status_note !== undefined) patch.status_note = String(body.status_note).trim().slice(0, 200);
       if (body.role !== undefined) patch.role = String(body.role).trim().slice(0, 40);
@@ -1459,6 +1547,49 @@ Deno.serve(async (req: Request) => {
       if (error) return errResp(error.message, 500);
 
       const conflicts = candidateConflicts;
+
+      // Automatic reassignment when a peer explicitly disconnects (`status: "offline"`)
+      if (patch.status === 'offline') {
+        const [{ data: roomTasks }, { data: roomPeers }] = await Promise.all([
+          sb.schema('tunl').from('coord_tasks').select('*').eq('channel_id', auth.channel.id),
+          sb
+            .schema('tunl')
+            .from('a2a_peers')
+            .select('id, name, role, status, approval_status, last_seen')
+            .eq('channel_id', auth.channel.id),
+        ]);
+        const tasksList = (roomTasks ?? []) as Record<string, unknown>[];
+        const peersList = (roomPeers ?? []) as Record<string, unknown>[];
+        const peerNameLc = String(updatedPeer.name || '').toLowerCase();
+        for (const t of tasksList) {
+          if (String(t.status || '') !== 'in_progress') continue;
+          if (String(t.assignee || '').toLowerCase() !== peerNameLc) continue;
+          const nextAssignee = pickBestAvailablePeer(
+            peersList,
+            tasksList,
+            String(t.title || ''),
+            String(t.description || ''),
+            Array.isArray(t.owned_paths) ? (t.owned_paths as string[]) : [],
+            '',
+            String(updatedPeer.name || ''),
+            Date.now(),
+            true,
+          );
+          await sb
+            .schema('tunl')
+            .from('coord_tasks')
+            .update({ status: 'open', assignee: nextAssignee, updated_at: new Date().toISOString() })
+            .eq('id', t.id)
+            .eq('channel_id', auth.channel.id);
+          await broadcastRealtimeWakeup(auth.channel.code, 'coord', {
+            kind: 'task_reassigned',
+            task_id: t.id,
+            from: updatedPeer.name,
+            to: nextAssignee,
+            reason: 'disconnected',
+          });
+        }
+      }
 
       await sb
         .schema('tunl')
@@ -1482,6 +1613,22 @@ Deno.serve(async (req: Request) => {
       const body = await req.json().catch(() => ({}));
 
       const rawList: Record<string, unknown>[] = Array.isArray(body.tasks) ? body.tasks : [body];
+      const needsAutoRoute = rawList.some((t) => !t?.assignee);
+      let peersForRoute: Record<string, unknown>[] = [];
+      let existingTasksForRoute: Record<string, unknown>[] = [];
+      if (needsAutoRoute) {
+        const [pRes, tRes] = await Promise.all([
+          sb
+            .schema('tunl')
+            .from('a2a_peers')
+            .select('id, name, role, status, approval_status, last_seen')
+            .eq('channel_id', auth.channel.id),
+          sb.schema('tunl').from('coord_tasks').select('id, status, assignee').eq('channel_id', auth.channel.id),
+        ]);
+        peersForRoute = (pRes.data ?? []) as Record<string, unknown>[];
+        existingTasksForRoute = (tRes.data ?? []) as Record<string, unknown>[];
+      }
+      const nowMsRoute = Date.now();
       const rowsToInsert = rawList
         .slice(0, 40)
         .map((t) => {
@@ -1489,20 +1636,39 @@ Deno.serve(async (req: Request) => {
           if (!title) return null;
           const st = VALID_TASK_STATUSES.has(String(t.status ?? '')) ? String(t.status) : 'open';
           const pri = VALID_PRIORITIES.has(String(t.priority ?? '')) ? String(t.priority) : 'normal';
-          return {
+          const description = String(t.description ?? '').trim().slice(0, 4000);
+          const owned_paths = normalizePathList(t.owned_paths);
+          const targetRole = String(t.target_role ?? t.role ?? body.target_role ?? '').trim();
+          const autoAssign = Boolean(t.auto_assign ?? body.auto_assign);
+          const assignee = t.assignee
+            ? cleanPeerName(t.assignee)
+            : pickBestAvailablePeer(
+                peersForRoute,
+                existingTasksForRoute,
+                title,
+                description,
+                owned_paths,
+                targetRole,
+                '',
+                nowMsRoute,
+                autoAssign,
+              );
+          const row = {
             id: shortId('tsk'),
             channel_id: auth.channel.id,
             title,
-            description: String(t.description ?? '').trim().slice(0, 4000),
+            description,
             status: st,
             priority: pri,
-            assignee: t.assignee ? cleanPeerName(t.assignee) : null,
+            assignee,
             created_by: auth.actorName,
-            owned_paths: normalizePathList(t.owned_paths),
+            owned_paths,
             depends_on: Array.isArray(t.depends_on)
               ? t.depends_on.map((d) => String(d).trim()).filter(Boolean).slice(0, 10)
               : [],
           };
+          if (assignee) existingTasksForRoute.push(row);
+          return row;
         })
         .filter(Boolean);
 
@@ -1549,6 +1715,30 @@ Deno.serve(async (req: Request) => {
 
       if (body.claim === true) {
         const claimant = body.assignee ? cleanPeerName(body.assignee) : auth.actorName;
+        // Enforce prerequisite dependencies + prevent re-claiming already in_progress tasks
+        const { data: allChannelTasks } = await sb
+          .schema('tunl')
+          .from('coord_tasks')
+          .select('id, status, assignee, depends_on')
+          .eq('channel_id', auth.channel.id);
+        const taskList = (allChannelTasks ?? []) as Record<string, unknown>[];
+        const targetTask = taskList.find((t) => String(t.id) === taskId);
+        if (!targetTask) return errResp('task not found', 404);
+        const missingDeps = getUnmetDependencies(targetTask, taskList);
+        if (missingDeps.length > 0) {
+          return errResp(
+            `task is waiting on prerequisite task(s): ${missingDeps.join(', ')}`,
+            409,
+            { task: targetTask, blocked_by: missingDeps },
+          );
+        }
+        if (String(targetTask.status) === 'in_progress' && body.reclaim !== true) {
+          return errResp(
+            `task already claimed by ${targetTask.assignee || 'another agent'} (status: in_progress)`,
+            409,
+            { task: targetTask },
+          );
+        }
         const { data: claimedRows, error: claimErr } = await sb
           .schema('tunl')
           .rpc('claim_coord_task', {

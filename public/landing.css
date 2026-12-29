@@ -1244,6 +1244,59 @@ body.obs-mode .hud-layer { display: none !important; }
   font-weight: 600;
   color: var(--muted);
 }
+.swarm-summary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.swarm-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border);
+  font-weight: 600;
+}
+.swarm-stat.working { color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); }
+.swarm-stat.waiting { color: var(--green); border-color: rgba(52, 211, 153, 0.3); }
+.swarm-stat.blocked { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
+.swarm-stat.done { color: #c084fc; border-color: rgba(192, 132, 252, 0.3); }
+.agent-chip.is-working { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.14); }
+.agent-chip.is-blocked { border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.12); }
+.agent-chip.is-offline { opacity: 0.55; }
+.agent-chip .state-tag {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+}
+.agent-chip.is-working .state-tag { color: #38bdf8; background: rgba(56, 189, 248, 0.18); }
+.agent-chip.is-waiting .state-tag { color: var(--green); background: rgba(52, 211, 153, 0.16); }
+.agent-chip.is-blocked .state-tag { color: var(--amber); background: rgba(251, 191, 36, 0.18); }
+.agent-chip.is-done .state-tag { color: #c084fc; background: rgba(192, 132, 252, 0.18); }
+.dot.working { background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.8); }
+.dot.blocked { background: var(--amber); }
+.dot.offline { background: rgba(255, 255, 255, 0.25); }
+.task-dep-pill {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 600;
+  background: rgba(251, 191, 36, 0.16);
+  color: var(--amber);
+  vertical-align: middle;
+}
 .swarm-roster-item {
   display: flex;
   align-items: center;

@@ -702,6 +702,8 @@ async function bootViewerMode() {
     }
   }
 
+  const viewerAppliedPatchIds = new Set();
+
   async function handleSigned(packet) {
     let env = null;
     if (hostPub) {
@@ -749,10 +751,17 @@ async function bootViewerMode() {
       showToast(payload.aborted ? 'Build skipped' : `Build error: ${payload.error}`, true);
       return;
     }
+    if (type === 'agent_render_submit' || type === 'render_ack') {
+      // Unsequenced agent submissions & ACKs are Host-only control packets; viewers apply authoritative commits only.
+      return;
+    }
     if (type === 'render_patch') {
+      const pid = String(payload?.patchId || '');
+      if (pid && viewerAppliedPatchIds.has(pid)) return;
       renderBuildOverlay(null);
       const applied = applyHotPatch({ css: payload.css, js: payload.js, version: payload.meta.version, baseVersion: payload.baseVersion, fallbackHtml: payload.html });
       if (applied) {
+        if (pid) viewerAppliedPatchIds.add(pid);
         showToast(`v${payload.meta.version} patched — @${payload.meta.author}`);
       } else {
         transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
@@ -761,6 +770,9 @@ async function bootViewerMode() {
       return;
     }
     if (type === 'render_full') {
+      const pid = String(payload?.patchId || '');
+      if (pid && viewerAppliedPatchIds.has(pid)) return;
+      if (pid) viewerAppliedPatchIds.add(pid);
       renderBuildOverlay(null);
       renderFullSeamless(payload.html, payload.meta.version);
       showToast(`v${payload.meta.version} live — @${payload.meta.author}`);
@@ -1037,6 +1049,7 @@ async function bootHostMode() {
   let coordProvisionPromise = null;
   let coordProvisionRoom = '';
   let patchesSinceFull = 0;
+  const hostAppliedPatchIds = new Map(); // patchId -> committed authoritative version
   let coordRefreshTimer = null;
   let pluginHost = null;
   let pendingPluginPreview = null;
@@ -1531,22 +1544,92 @@ async function bootHostMode() {
       ab.classList.add('hidden');
     }
 
-    // Swarm Agents chip bar (click any agent to target via @ai @AgentName)
+    // Live Swarm Dashboard (working / waiting / blocked / finished per agent + task dependency status)
     const onlineAgents = getOnlineSwarmAgents();
+    const swarmTasks = Array.isArray(coordState.tasks) ? coordState.tasks : [];
+    const doneTaskIds = new Set(swarmTasks.filter((t) => t.status === 'done').map((t) => String(t.id)));
+    const getUnmetDeps = (t) => (Array.isArray(t.depends_on) ? t.depends_on.filter((d) => !doneTaskIds.has(String(d))) : []);
+
+    // Merge online + recently-offline peers from coordState so finished/disconnected agents remain visible
+    const dashPeersByKey = new Map();
+    for (const a of onlineAgents) {
+      dashPeersByKey.set(String(a.name || '').toLowerCase(), { ...a, online: true });
+    }
+    for (const p of coordState.peers || []) {
+      const k = String(p.name || '').toLowerCase();
+      if (!k || dashPeersByKey.has(k)) continue;
+      dashPeersByKey.set(k, {
+        name: p.name,
+        role: p.role || '',
+        status: p.status || 'offline',
+        status_note: p.status_note || '',
+        owned_paths: p.owned_paths || [],
+        online: Boolean(p.online && p.status !== 'offline'),
+      });
+    }
+    const dashPeers = [...dashPeersByKey.values()].map((a) => {
+      const nameLc = String(a.name || '').toLowerCase();
+      const activeTask = swarmTasks.find((t) => t.status === 'in_progress' && String(t.assignee || '').toLowerCase() === nameLc);
+      const blockedTask = swarmTasks.find(
+        (t) =>
+          String(t.assignee || '').toLowerCase() === nameLc &&
+          (t.status === 'blocked' || (t.status === 'open' && getUnmetDeps(t).length > 0)),
+      );
+      const doneCount = swarmTasks.filter((t) => t.status === 'done' && String(t.assignee || '').toLowerCase() === nameLc).length;
+      let liveState = 'waiting';
+      if (!a.online || a.status === 'offline') liveState = doneCount > 0 ? 'done' : 'offline';
+      else if (activeTask || a.status === 'working') liveState = 'working';
+      else if (a.status === 'blocked' || blockedTask) liveState = 'blocked';
+      else if (doneCount > 0 && a.status === 'idle') liveState = 'waiting';
+      return { ...a, liveState, activeTask, blockedTask, doneCount };
+    });
+
     const saWrap = $('swarm-agents-wrap');
     const saRow = $('swarm-agents-row');
     if (saWrap && saRow) {
-      saWrap.classList.toggle('hidden', onlineAgents.length === 0);
+      saWrap.classList.toggle('hidden', dashPeers.length === 0);
       if ($('swarm-room-tag')) $('swarm-room-tag').textContent = state.coordCode || '';
       saRow.innerHTML = '';
-      for (const a of onlineAgents) {
+
+      if (dashPeers.length > 0) {
+        const workingN = dashPeers.filter((p) => p.liveState === 'working').length;
+        const waitingN = dashPeers.filter((p) => p.liveState === 'waiting').length;
+        const blockedN = dashPeers.filter((p) => p.liveState === 'blocked').length;
+        const doneN = swarmTasks.filter((t) => t.status === 'done').length;
+        let summaryEl = saWrap.querySelector('.swarm-summary-bar');
+        if (!summaryEl) {
+          summaryEl = document.createElement('div');
+          summaryEl.className = 'swarm-summary-bar';
+          saWrap.insertBefore(summaryEl, saRow);
+        }
+        summaryEl.innerHTML = '';
+        const mkStat = (cls, txt) => {
+          const sp = document.createElement('span');
+          sp.className = `swarm-stat ${cls}`;
+          sp.textContent = txt;
+          return sp;
+        };
+        summaryEl.append(
+          mkStat('working', `${workingN} working`),
+          mkStat('waiting', `${waitingN} waiting`),
+          ...(blockedN > 0 ? [mkStat('blocked', `${blockedN} blocked`)] : []),
+          ...(doneN > 0 ? [mkStat('done', `${doneN} done`)] : []),
+        );
+      }
+
+      for (const a of dashPeers) {
         const chip = document.createElement('button');
         chip.type = 'button';
-        chip.className = 'agent-chip';
-        chip.title = `Route next prompt to @${a.name}`;
+        chip.className = `agent-chip is-${a.liveState}`;
+        const detail = a.activeTask
+          ? `Working on: ${a.activeTask.title}`
+          : a.blockedTask
+            ? `Blocked on prereq: ${a.blockedTask.title}`
+            : a.status_note || `Route next prompt to @${a.name}`;
+        chip.title = detail;
         chip.dataset.mentionAgent = a.name;
         const dot = document.createElement('span');
-        dot.className = 'dot connected';
+        dot.className = `dot ${a.liveState === 'working' ? 'working' : a.liveState === 'blocked' ? 'blocked' : a.liveState === 'offline' ? 'offline' : 'connected'}`;
         const label = document.createElement('span');
         label.textContent = `@${a.name}`;
         chip.append(dot, label);
@@ -1556,12 +1639,15 @@ async function bootHostMode() {
           r.textContent = a.role;
           chip.appendChild(r);
         }
+        const stTag = document.createElement('span');
+        stTag.className = 'state-tag';
+        stTag.textContent = a.liveState === 'done' ? `done (${a.doneCount})` : a.liveState;
+        chip.appendChild(stTag);
         saRow.appendChild(chip);
       }
     }
 
     // Swarm Tasks & Pinned Scene Contracts (from a2a-relay)
-    const swarmTasks = Array.isArray(coordState.tasks) ? coordState.tasks : [];
     const activeSwarmTasks = swarmTasks.filter((t) => t.status !== 'done');
     const stWrap = $('swarm-tasks-wrap');
     const stList = $('swarm-tasks-list');
@@ -1574,6 +1660,8 @@ async function bootHostMode() {
       stWrap.classList.toggle('hidden', swarmTasks.length === 0);
       stList.innerHTML = '';
       for (const t of swarmTasks.slice(-12).reverse()) {
+        const unmet = getUnmetDeps(t);
+        const effStatus = t.status === 'open' && unmet.length > 0 ? 'blocked' : (t.status || 'open');
         const row = document.createElement('div');
         row.className = 'item-row';
         const meta = document.createElement('div');
@@ -1581,11 +1669,18 @@ async function bootHostMode() {
         const title = document.createElement('div');
         title.className = 'item-title';
         const tdot = document.createElement('span');
-        tdot.className = `task-dot ${t.status || 'open'}`;
+        tdot.className = `task-dot ${effStatus}`;
         title.append(tdot, document.createTextNode(t.title || 'Untitled task'));
+        if (unmet.length > 0 && t.status !== 'done') {
+          const depPill = document.createElement('span');
+          depPill.className = 'task-dep-pill';
+          depPill.textContent = `waiting on ${unmet.length} prereq`;
+          depPill.title = `Depends on: ${unmet.join(', ')}`;
+          title.appendChild(depPill);
+        }
         const sub = document.createElement('div');
         sub.className = 'item-sub';
-        const bits = [t.assignee ? `@${t.assignee}` : 'unassigned', t.status || 'open'];
+        const bits = [t.assignee ? `@${t.assignee}` : 'unassigned', effStatus];
         if (t.result_summary) bits.push(t.result_summary);
         sub.textContent = bits.join(' · ');
         meta.append(title, sub);
@@ -1873,7 +1968,89 @@ async function bootHostMode() {
         return;
       }
 
+      // Authoritative Host Sequencer: orders all concurrent agent updates onto ONE canonical version
+      // timeline, prevents duplicate script injection, broadcasts authoritative commits, and ACKs agents!
+      if (type === 'agent_render_submit' && payload?.meta) {
+        const patchId = String(payload.patchId || '');
+        const aid = payload.meta.agentId || payload.meta.author || 'ai';
+        const aName = payload.meta.author || localAgentName;
+        if (patchId && hostAppliedPatchIds.has(patchId)) {
+          await sendSigned('render_ack', { patchId, version: hostAppliedPatchIds.get(patchId), agentId: aid, ok: true });
+          return;
+        }
+        if (!liveAgents.has(aid)) {
+          liveAgents.set(aid, { agentId: aid, agentName: aName, role: '', peerId: '', lastSeen: Date.now() });
+        }
+        syncLegacyAgentFlags();
+        if (state.aiEngine !== 'local') {
+          state.aiEngine = 'local';
+          persist();
+        }
+        renderHeaderState();
+        activeBuild = null;
+        renderBuildOverlay(null);
+
+        const prevVersion = currentVersion;
+        const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
+
+        if (payload.kind === 'full' && payload.html) {
+          const safeHtml = sanitizeGeneratedHtml(payload.html);
+          const savedVer = { ...payload.meta, version: nextVer, kind: 'full', html: safeHtml, isStarter: false };
+          versions.push(savedVer);
+          if (versions.length > 40) versions.splice(1, 1);
+          currentVersion = nextVer;
+          currentFullVersion = nextVer;
+          patchesSinceFull = 0;
+          if (patchId) hostAppliedPatchIds.set(patchId, nextVer);
+          pushVersionNav(nextVer);
+          renderFullSeamless(safeHtml, nextVer, { alreadySanitized: true });
+          renderQueueAndHistory();
+          showToast(`v${nextVer} live from ${aName}`);
+          await sendSigned('render_full', {
+            patchId,
+            authoritative: true,
+            meta: stripHtml(savedVer),
+            html: safeHtml,
+          });
+          if (patchId) {
+            await sendSigned('render_ack', { patchId, version: nextVer, agentId: aid, ok: true });
+          }
+          return;
+        }
+
+        const baseObj = getCurVer();
+        const cleanPatch = sanitizePatch({ css: payload.css, js: payload.js });
+        const merged = baseObj
+          ? mergePatchIntoHtml(baseObj.html, { css: cleanPatch.css, js: cleanPatch.js, version: nextVer })
+          : (payload.html || '');
+        const savedVer = { ...payload.meta, version: nextVer, kind: 'patch', html: merged, isStarter: false };
+        versions.push(savedVer);
+        if (versions.length > 40) versions.splice(1, 1);
+        currentVersion = nextVer;
+        if (patchId) hostAppliedPatchIds.set(patchId, nextVer);
+        pushVersionNav(nextVer);
+        applyHotPatch({
+          css: cleanPatch.css,
+          js: cleanPatch.js,
+          version: nextVer,
+          baseVersion: prevVersion,
+          fallbackHtml: merged,
+        });
+        renderQueueAndHistory();
+        showToast(`v${nextVer} patched by ${aName}`);
+        await sendSigned(
+          'render_patch',
+          buildRenderPatchPayload(savedVer, prevVersion, cleanPatch, { patchId, authoritative: true }),
+        );
+        if (patchId) {
+          await sendSigned('render_ack', { patchId, version: nextVer, agentId: aid, ok: true });
+        }
+        return;
+      }
+
       if (type === 'render_full' && payload?.html && payload?.meta) {
+        const patchId = String(payload.patchId || '');
+        if (patchId && hostAppliedPatchIds.has(patchId)) return;
         const aid = payload.meta.agentId || payload.meta.author || 'ai';
         const aName = payload.meta.author || localAgentName;
         if (!liveAgents.has(aid)) {
@@ -1894,14 +2071,20 @@ async function bootHostMode() {
         currentVersion = savedVer.version;
         currentFullVersion = savedVer.version;
         patchesSinceFull = 0;
+        if (patchId) hostAppliedPatchIds.set(patchId, savedVer.version);
         pushVersionNav(savedVer.version);
         renderFullSeamless(savedVer.html, savedVer.version);
         renderQueueAndHistory();
         showToast(`v${savedVer.version} live from ${aName}`);
+        if (patchId) {
+          await sendSigned('render_ack', { patchId, version: savedVer.version, agentId: aid, ok: true });
+        }
         return;
       }
 
       if (type === 'render_patch' && payload?.meta) {
+        const patchId = String(payload.patchId || '');
+        if (patchId && hostAppliedPatchIds.has(patchId)) return;
         const aid = payload.meta.agentId || payload.meta.author || 'ai';
         const aName = payload.meta.author || localAgentName;
         if (!liveAgents.has(aid)) {
@@ -1927,6 +2110,7 @@ async function bootHostMode() {
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = savedVer.version;
+        if (patchId) hostAppliedPatchIds.set(patchId, savedVer.version);
         pushVersionNav(savedVer.version);
         applyHotPatch({
           css: payload.css,
@@ -1937,9 +2121,15 @@ async function bootHostMode() {
         });
         renderQueueAndHistory();
         showToast(`v${savedVer.version} patched by ${aName}`);
-        // If two agents patched concurrently and we rebased the version, re-broadcast the composed patch
+        // If two agents patched concurrently and we rebased the version, re-broadcast the composed patch with same patchId
         if (sameBase && nextVer !== Number(payload.meta.version)) {
-          sendSigned('render_patch', buildRenderPatchPayload(savedVer, prevVersion, { css: payload.css, js: payload.js }));
+          sendSigned(
+            'render_patch',
+            buildRenderPatchPayload(savedVer, prevVersion, { css: payload.css, js: payload.js }, { patchId, authoritative: true }),
+          );
+        }
+        if (patchId) {
+          await sendSigned('render_ack', { patchId, version: savedVer.version, agentId: aid, ok: true });
         }
         return;
       }
@@ -2436,7 +2626,7 @@ async function bootHostMode() {
     pushChat({ ...msg, kind: 'chat', note: '' });
   }
 
-  function buildRenderPatchPayload(savedVer, baseVersion, cleanPatch) {
+  function buildRenderPatchPayload(savedVer, baseVersion, cleanPatch, { patchId = '', authoritative = true } = {}) {
     patchesSinceFull += 1;
     const includeCheckpoint = patchesSinceFull >= 20 && Boolean(savedVer.html);
     if (includeCheckpoint) {
@@ -2444,6 +2634,8 @@ async function bootHostMode() {
       currentFullVersion = savedVer.version;
     }
     return {
+      ...(patchId ? { patchId } : {}),
+      authoritative,
       meta: stripHtml(savedVer),
       baseVersion,
       baseFullVersion: currentFullVersion,
@@ -2459,6 +2651,7 @@ async function bootHostMode() {
     const targetSecret = state.coordHostSecret;
     const targetApiBase = state.coordApiBase;
     let taskId = null;
+    let assignedTarget = parsed.targetAgent;
     if (targetCoord && targetSecret) {
       try {
         const task = await createCoordTask({
@@ -2468,11 +2661,13 @@ async function bootHostMode() {
           title: parsed.cleanPrompt,
           description: `Requested by @${item.author} via ${item.source || 'tunl'}`,
           assignee: parsed.targetAgent,
+          autoAssign: !parsed.targetAgent && !parsed.isAll,
           priority: 'high',
         });
         if (state.roomCode !== targetRoom || state.coordCode !== targetCoord) return;
         if (task?.id) {
           taskId = task.id;
+          if (!assignedTarget && task.assignee) assignedTarget = task.assignee;
           refreshCoordState();
         }
       } catch {}
@@ -2482,7 +2677,7 @@ async function bootHostMode() {
       ...item,
       prompt: parsed.cleanPrompt,
       rawPrompt: item.prompt,
-      targetAgent: parsed.targetAgent,
+      targetAgent: assignedTarget,
       isAll: parsed.isAll,
       taskId,
     };
@@ -2879,6 +3074,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     coordProvisionPromise = null;
     coordProvisionRoom = '';
     patchesSinceFull = 0;
+    hostAppliedPatchIds.clear();
     if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
     state.coordCode = '';
     state.coordHostSecret = '';

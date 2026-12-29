@@ -316,6 +316,61 @@ impl CoordStore {
         }
     }
 
+    /// Detect disconnected/stale peers across rooms, release their locks, and automatically
+    /// reassign any orphaned `in_progress` tasks to available peers or back to the open pool.
+    pub fn reap_disconnected_tasks(&self) -> Vec<(String, Vec<Value>)> {
+        let now = Utc::now();
+        let mut out: Vec<(String, Vec<Value>)> = Vec::new();
+        let keys: Vec<String> = self.rooms.iter().map(|e| e.key().clone()).collect();
+        for code in keys {
+            let Some(mut room_entry) = self.rooms.get_mut(&code) else {
+                continue;
+            };
+            let room = room_entry.value_mut();
+            let mut stale_peers: Vec<(String, &'static str)> = Vec::new();
+            for p in &mut room.peers {
+                if p.approval_status != "approved" {
+                    continue;
+                }
+                let timed_out = (now - p.last_seen).num_seconds() > ONLINE_PEER_WINDOW_SECS;
+                if timed_out && p.status != "offline" {
+                    p.status = "offline".to_string();
+                    p.owned_paths.clear();
+                    stale_peers.push((p.name.clone(), "timed out"));
+                } else if p.status == "offline" {
+                    let has_orphan = room.tasks.iter().any(|t| {
+                        t.status == "in_progress"
+                            && t.assignee
+                                .as_deref()
+                                .map(|a| a.eq_ignore_ascii_case(&p.name))
+                                .unwrap_or(false)
+                    });
+                    if has_orphan {
+                        p.owned_paths.clear();
+                        stale_peers.push((p.name.clone(), "went offline"));
+                    }
+                }
+            }
+            if stale_peers.is_empty() {
+                continue;
+            }
+            let prev = room.clone();
+            let mut events = Vec::new();
+            for (peer_name, reason) in stale_peers {
+                events.extend(reassign_orphaned_tasks_for_peer(room, &peer_name, reason, now));
+            }
+            if let Err(e) = self.write_room_record(room_entry.value()) {
+                eprintln!("[tunl-relay] reap_disconnected_tasks persist failed for {code}: {e}");
+                *room_entry.value_mut() = prev;
+                continue;
+            }
+            if !events.is_empty() {
+                out.push((code, events));
+            }
+        }
+        out
+    }
+
     pub fn write_room_record(&self, room: &CoordRoom) -> Result<(), String> {
         let Some(ref db_lock) = self.db else {
             return Ok(());
@@ -832,6 +887,198 @@ fn format_peer_json(peer: &CoordPeer, now: DateTime<Utc>, include_verify: bool) 
     obj
 }
 
+fn unmet_dependencies(task: &CoordTask, tasks: &[CoordTask]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for dep_id in &task.depends_on {
+        let done = tasks.iter().any(|t| t.id == *dep_id && t.status == "done");
+        if !done {
+            missing.push(dep_id.clone());
+        }
+    }
+    missing
+}
+
+fn role_keywords(role: &str) -> Vec<String> {
+    let mut words: Vec<String> = role
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(|w| w.to_string())
+        .collect();
+    let lower = role.to_ascii_lowercase();
+    let aliases: &[(&[&str], &[&str])] = &[
+        (&["light", "lighting", "shader", "vfx", "fx"], &["light", "lighting", "sunset", "sky", "shadow", "bloom", "shader", "fog", "glow", "vfx", "fire", "particle", "atmosphere"]),
+        (&["phys", "physics", "vehicle", "car", "sim"], &["physics", "rapier", "gravity", "collision", "collider", "car", "vehicle", "drift", "wheel", "ragdoll", "bounce", "velocity"]),
+        (&["3d", "artist", "model", "mesh", "cad", "sculta", "world", "env", "environment"], &["3d", "mesh", "model", "robot", "mecha", "building", "city", "tree", "terrain", "map", "arena", "sculta", "character", "boss", "asset"]),
+        (&["ui", "hud", "frontend", "menu", "css", "ux"], &["ui", "hud", "menu", "scoreboard", "score", "button", "healthbar", "minimap", "overlay", "css", "font", "modal", "title"]),
+        (&["audio", "sound", "sfx", "music"], &["audio", "sound", "sfx", "music", "synth", "tone", "explosion", "footstep"]),
+        (&["game", "gameplay", "logic", "combat", "ai", "enemy"], &["gameplay", "enemy", "ai", "combat", "weapon", "shoot", "spawn", "wave", "score", "level", "quest", "multiplayer", "npc"]),
+    ];
+    for (triggers, extras) in aliases {
+        if triggers.iter().any(|t| lower.contains(t)) {
+            for ex in *extras {
+                if !words.iter().any(|w| w == ex) {
+                    words.push((*ex).to_string());
+                }
+            }
+        }
+    }
+    words
+}
+
+fn pick_best_available_peer(
+    room: &CoordRoom,
+    title: &str,
+    description: &str,
+    owned_paths: &[String],
+    target_role: Option<&str>,
+    exclude_peer: Option<&str>,
+    now: DateTime<Utc>,
+    allow_load_balance: bool,
+) -> Option<String> {
+    let haystack = format!(
+        "{} {} {}",
+        title.to_ascii_lowercase(),
+        description.to_ascii_lowercase(),
+        owned_paths.join(" ").to_ascii_lowercase()
+    );
+    let target_role_lc = target_role
+        .map(|r| r.trim().to_ascii_lowercase())
+        .filter(|r| !r.is_empty());
+
+    let mut best: Option<(i32, i32, i64, String)> = None;
+    for peer in &room.peers {
+        if peer.approval_status != "approved" {
+            continue;
+        }
+        if let Some(excl) = exclude_peer {
+            if peer.name.eq_ignore_ascii_case(excl) {
+                continue;
+            }
+        }
+        if matches!(peer.status.as_str(), "offline" | "working" | "blocked") {
+            continue;
+        }
+        if (now - peer.last_seen).num_seconds() > ONLINE_PEER_WINDOW_SECS {
+            continue;
+        }
+        let in_prog = room
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.status == "in_progress"
+                    && t.assignee
+                        .as_deref()
+                        .map(|a| a.eq_ignore_ascii_case(&peer.name))
+                        .unwrap_or(false)
+            })
+            .count();
+        if in_prog > 0 {
+            continue;
+        }
+
+        let mut score: i32 = 0;
+        let peer_role_lc = peer.role.trim().to_ascii_lowercase();
+        if let Some(ref tr) = target_role_lc {
+            if !peer_role_lc.is_empty() && (peer_role_lc == *tr || peer_role_lc.contains(tr.as_str()) || tr.contains(peer_role_lc.as_str())) {
+                score += 100;
+            }
+        }
+        if !peer_role_lc.is_empty() {
+            for kw in role_keywords(&peer_role_lc) {
+                if haystack.contains(&kw) {
+                    score += 40;
+                }
+            }
+        }
+        if score == 0 && !allow_load_balance {
+            continue;
+        }
+        let open_assigned = room
+            .tasks
+            .iter()
+            .filter(|t| {
+                t.status == "open"
+                    && t.assignee
+                        .as_deref()
+                        .map(|a| a.eq_ignore_ascii_case(&peer.name))
+                        .unwrap_or(false)
+            })
+            .count() as i32;
+        let cand = (score, -open_assigned, peer.last_seen.timestamp_millis(), peer.name.clone());
+        if best.as_ref().map(|b| cand > *b).unwrap_or(true) {
+            best = Some(cand);
+        }
+    }
+    best.map(|(_, _, _, name)| name)
+}
+
+fn reassign_orphaned_tasks_for_peer(
+    room: &mut CoordRoom,
+    peer_name: &str,
+    reason: &str,
+    now: DateTime<Utc>,
+) -> Vec<Value> {
+    let mut events = Vec::new();
+    let orphan_indices: Vec<usize> = room
+        .tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            t.status == "in_progress"
+                && t.assignee
+                    .as_deref()
+                    .map(|a| a.eq_ignore_ascii_case(peer_name))
+                    .unwrap_or(false)
+        })
+        .map(|(i, _)| i)
+        .collect();
+
+    for idx in orphan_indices {
+        let title = room.tasks[idx].title.clone();
+        let desc = room.tasks[idx].description.clone();
+        let paths = room.tasks[idx].owned_paths.clone();
+        let task_id = room.tasks[idx].id.clone();
+        let next_assignee = pick_best_available_peer(
+            room,
+            &title,
+            &desc,
+            &paths,
+            None,
+            Some(peer_name),
+            now,
+            true,
+        );
+        room.tasks[idx].status = "open".to_string();
+        room.tasks[idx].assignee = next_assignee.clone();
+        room.tasks[idx].updated_at = now;
+        room.updated_at = now;
+
+        let target_note = match &next_assignee {
+            Some(a) => format!("reassigned to @{a}"),
+            None => "returned to open pool".to_string(),
+        };
+        push_message(
+            room,
+            "system".to_string(),
+            "system".to_string(),
+            next_assignee.clone(),
+            "status".to_string(),
+            format!("Task [{task_id}] \"{title}\" {target_note} after @{peer_name} {reason}"),
+            Some(task_id.clone()),
+            Vec::new(),
+        );
+        events.push(json!({
+            "kind": "task_reassigned",
+            "task_id": task_id,
+            "from": peer_name,
+            "to": next_assignee,
+            "reason": reason,
+        }));
+    }
+    events
+}
+
 fn build_snapshot_json(room: &CoordRoom, since_seq: i64, limit: usize, is_host: bool) -> Value {
     let now = Utc::now();
     let approved: Vec<Value> = room
@@ -852,12 +1099,17 @@ fn build_snapshot_json(room: &CoordRoom, since_seq: i64, limit: usize, is_host: 
     let conflicts = compute_peer_conflicts(&room.peers, now);
     let mut ctx_list: Vec<&CoordContext> = room.context.values().collect();
     ctx_list.sort_by(|a, b| a.key.cmp(&b.key));
-    let messages: Vec<&CoordMessage> = room
-        .messages
-        .iter()
-        .filter(|m| m.seq > since_seq)
-        .take(limit)
-        .collect();
+    let messages: Vec<&CoordMessage> = if since_seq == 0 {
+        // Return the LATEST `limit` messages (in ascending seq order) instead of truncating at seq 80!
+        let skip = room.messages.len().saturating_sub(limit);
+        room.messages.iter().skip(skip).collect()
+    } else {
+        room.messages
+            .iter()
+            .filter(|m| m.seq > since_seq)
+            .take(limit)
+            .collect()
+    };
     let latest_seq = room.messages.last().map(|m| m.seq).unwrap_or(since_seq);
 
     let mut snap = json!({
@@ -1848,13 +2100,18 @@ async fn kick_peer_handler(
         return err_resp(StatusCode::NOT_FOUND, format!("peer \"{target}\" not found"));
     };
     let prev = room.clone();
+    let now = Utc::now();
     let removed = room.peers.remove(idx);
+    let reassigned_events = reassign_orphaned_tasks_for_peer(room, &removed.name, "was removed by host", now);
     if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
         return resp;
     }
     drop(room_entry);
 
     wakeup_room(&state, &code, json!({ "kind": "peer_kicked", "peer": removed.name, "peer_id": removed.id }));
+    for ev in reassigned_events {
+        wakeup_room(&state, &code, ev);
+    }
     Json(json!({ "kicked": true, "peer_id": removed.id, "peer_name": removed.name })).into_response()
 }
 
@@ -1935,11 +2192,20 @@ async fn status_handler(
     if let Some(b) = body.get("branch").and_then(|v| v.as_str()) {
         room.peers[peer_idx].branch = b.trim().chars().take(80).collect();
     }
-    room.peers[peer_idx].owned_paths = next_paths;
+    room.peers[peer_idx].owned_paths = if room.peers[peer_idx].status == "offline" {
+        Vec::new()
+    } else {
+        next_paths
+    };
     room.peers[peer_idx].last_seen = now;
     room.updated_at = now;
 
     let peer_clone = room.peers[peer_idx].clone();
+    let reassigned_events = if peer_clone.status == "offline" {
+        reassign_orphaned_tasks_for_peer(room, &peer_clone.name, "disconnected", now)
+    } else {
+        Vec::new()
+    };
     if let Err(resp) = state.coord.persist_or_rollback(&mut room_entry, prev) {
         return resp;
     }
@@ -1950,6 +2216,9 @@ async fn status_handler(
         &code,
         json!({ "kind": "peer_status", "peer": peer_clone.name, "status": peer_clone.status }),
     );
+    for ev in reassigned_events {
+        wakeup_room(&state, &code, ev);
+    }
     Json(json!({ "peer": format_peer_json(&peer_clone, now, false), "conflicts": conflicts })).into_response()
 }
 
@@ -1993,38 +2262,64 @@ async fn create_tasks_handler(
         }
         let st_raw = t.get("status").and_then(|v| v.as_str()).unwrap_or("open");
         let pri_raw = t.get("priority").and_then(|v| v.as_str()).unwrap_or("normal");
+        let description: String = t
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(4000)
+            .collect();
+        let owned_paths = normalize_path_list(t.get("owned_paths"));
+        let explicit_assignee = t
+            .get("assignee")
+            .and_then(|v| v.as_str())
+            .map(|s| clean_peer_name(s, ""))
+            .filter(|s| !s.is_empty());
+        let target_role = t
+            .get("target_role")
+            .or_else(|| t.get("role"))
+            .or_else(|| body.get("target_role"))
+            .and_then(|v| v.as_str());
+        let auto_assign = t
+            .get("auto_assign")
+            .or_else(|| body.get("auto_assign"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let depends_on: Vec<String> = t
+            .get("depends_on")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty())
+                    .take(10)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let resolved_assignee = explicit_assignee.or_else(|| {
+            pick_best_available_peer(
+                room,
+                &title,
+                &description,
+                &owned_paths,
+                target_role,
+                None,
+                now,
+                auto_assign,
+            )
+        });
         let task = CoordTask {
             id: short_id("tsk"),
             channel_id: room.id.clone(),
             title,
-            description: t
-                .get("description")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .trim()
-                .chars()
-                .take(4000)
-                .collect(),
+            description,
             status: if valid_task_status(st_raw) { st_raw.to_string() } else { "open".to_string() },
             priority: if valid_priority(pri_raw) { pri_raw.to_string() } else { "normal".to_string() },
-            assignee: t
-                .get("assignee")
-                .and_then(|v| v.as_str())
-                .map(|s| clean_peer_name(s, ""))
-                .filter(|s| !s.is_empty()),
+            assignee: resolved_assignee,
             created_by: actor_name.clone(),
-            owned_paths: normalize_path_list(t.get("owned_paths")),
-            depends_on: t
-                .get("depends_on")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                        .filter(|s| !s.is_empty())
-                        .take(10)
-                        .collect()
-                })
-                .unwrap_or_default(),
+            owned_paths,
+            depends_on,
             result_summary: String::new(),
             created_at: now,
             updated_at: now,
@@ -2079,6 +2374,8 @@ async fn update_task_handler(
     };
     let now = Utc::now();
 
+    let mut unblocked_tasks: Vec<String> = Vec::new();
+
     if body.get("claim").and_then(|v| v.as_bool()) == Some(true) {
         let claimant = body
             .get("assignee")
@@ -2086,14 +2383,32 @@ async fn update_task_handler(
             .map(|s| clean_peer_name(s, &actor_name))
             .unwrap_or_else(|| actor_name.clone());
 
+        // Enforce prerequisite dependencies before allowing claim!
+        let missing_deps = unmet_dependencies(&room.tasks[t_idx], &room.tasks);
+        if !missing_deps.is_empty() {
+            return err_resp_extra(
+                StatusCode::CONFLICT,
+                format!(
+                    "task is waiting on prerequisite task(s): {}",
+                    missing_deps.join(", ")
+                ),
+                json!({ "task": room.tasks[t_idx], "blocked_by": missing_deps }),
+            );
+        }
+
         // Atomic check-and-claim while holding exclusive DashMap shard lock!
+        // Only open/blocked tasks can be claimed (refuses duplicate claim of already in_progress tasks
+        // unless explicit `reclaim: true` is provided by the same assignee).
+        let allow_reclaim = body.get("reclaim").and_then(|v| v.as_bool()) == Some(true);
         let can_claim = {
             let t = &room.tasks[t_idx];
             let assignee_ok = match &t.assignee {
                 None => true,
                 Some(a) => a.eq_ignore_ascii_case(&claimant),
             };
-            assignee_ok && matches!(t.status.as_str(), "open" | "blocked" | "in_progress")
+            let status_ok = matches!(t.status.as_str(), "open" | "blocked")
+                || (allow_reclaim && t.status == "in_progress");
+            assignee_ok && status_ok
         };
 
         if !can_claim {
@@ -2166,6 +2481,35 @@ async fn update_task_handler(
         room.tasks[t_idx].updated_at = now;
 
         if let Some(st) = status_changed_to {
+            if st == "done" {
+                // Identify tasks that were waiting on this task and are now completely unblocked!
+                let newly_ready: Vec<usize> = room
+                    .tasks
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, other)| {
+                        *i != t_idx
+                            && matches!(other.status.as_str(), "open" | "blocked")
+                            && other.depends_on.iter().any(|d| d == &task_id)
+                            && unmet_dependencies(other, &room.tasks).is_empty()
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                for u_idx in newly_ready {
+                    if room.tasks[u_idx].status == "blocked" {
+                        room.tasks[u_idx].status = "open".to_string();
+                    }
+                    if room.tasks[u_idx].assignee.is_none() {
+                        let ut = room.tasks[u_idx].title.clone();
+                        let ud = room.tasks[u_idx].description.clone();
+                        let up = room.tasks[u_idx].owned_paths.clone();
+                        room.tasks[u_idx].assignee =
+                            pick_best_available_peer(room, &ut, &ud, &up, None, None, now, false);
+                    }
+                    room.tasks[u_idx].updated_at = now;
+                    unblocked_tasks.push(room.tasks[u_idx].id.clone());
+                }
+            }
             if matches!(st.as_str(), "done" | "blocked" | "review") {
                 let t = &room.tasks[t_idx];
                 let sum_suffix = if t.result_summary.is_empty() {
@@ -2209,9 +2553,10 @@ async fn update_task_handler(
             "status": updated_task.status,
             "assignee": updated_task.assignee,
             "by": actor_name,
+            "unblocked_tasks": unblocked_tasks,
         }),
     );
-    Json(json!({ "task": updated_task, "conflicts": conflicts })).into_response()
+    Json(json!({ "task": updated_task, "conflicts": conflicts, "unblocked_tasks": unblocked_tasks })).into_response()
 }
 
 async fn post_message_handler(
@@ -2595,5 +2940,152 @@ mod tests {
         assert_eq!(store.rooms.get("PRJ-ROLL01").unwrap().goal, "Before failure");
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn snapshot_returns_latest_messages_past_80_and_supports_since_seq() {
+        let now = Utc::now();
+        let mut room = CoordRoom {
+            id: "ch_m".to_string(),
+            code: "PRJ-MSG120".to_string(),
+            name: "Messages".to_string(),
+            goal: String::new(),
+            repo_hint: String::new(),
+            mode: "project".to_string(),
+            join_policy: "open".to_string(),
+            public_read: true,
+            host_secret_hash: "h".to_string(),
+            join_key_hash: "j".to_string(),
+            peers: Vec::new(),
+            tasks: Vec::new(),
+            messages: Vec::new(),
+            context: HashMap::new(),
+            next_seq: 0,
+            created_at: now,
+            updated_at: now,
+            expires_at: now + Duration::days(7),
+        };
+        for i in 1..=120 {
+            push_message(&mut room, "bot".to_string(), "ai".to_string(), None, "chat".to_string(), format!("msg #{i}"), None, Vec::new());
+        }
+        // since_seq=0, limit=80 must return the LATEST 80 messages (41..=120), NOT 1..=80!
+        let snap = build_snapshot_json(&room, 0, 80, true);
+        let msgs = snap["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 80);
+        assert_eq!(msgs.first().unwrap()["seq"].as_i64(), Some(41));
+        assert_eq!(msgs.last().unwrap()["seq"].as_i64(), Some(120));
+
+        // Incremental since_seq=80 must return 81..=120!
+        let inc = build_snapshot_json(&room, 80, 80, true);
+        let inc_msgs = inc["messages"].as_array().unwrap();
+        assert_eq!(inc_msgs.len(), 40);
+        assert_eq!(inc_msgs.first().unwrap()["seq"].as_i64(), Some(81));
+        assert_eq!(inc_msgs.last().unwrap()["seq"].as_i64(), Some(120));
+    }
+
+    #[test]
+    fn role_auto_distribution_dependencies_and_disconnect_reassignment() {
+        let now = Utc::now();
+        let mut room = CoordRoom {
+            id: "ch_sw".to_string(),
+            code: "PRJ-SWARM1".to_string(),
+            name: "Swarm".to_string(),
+            goal: String::new(),
+            repo_hint: String::new(),
+            mode: "project".to_string(),
+            join_policy: "open".to_string(),
+            public_read: true,
+            host_secret_hash: "h".to_string(),
+            join_key_hash: "j".to_string(),
+            peers: vec![
+                CoordPeer {
+                    id: "p1".to_string(),
+                    channel_id: "ch_sw".to_string(),
+                    name: "Lux".to_string(),
+                    role: "lighting".to_string(),
+                    agent_kind: "claude".to_string(),
+                    status: "idle".to_string(),
+                    status_note: String::new(),
+                    branch: String::new(),
+                    owned_paths: Vec::new(),
+                    approval_status: "approved".to_string(),
+                    verify_code: String::new(),
+                    token_hash: "t1".to_string(),
+                    last_seen: now,
+                    created_at: now,
+                },
+                CoordPeer {
+                    id: "p2".to_string(),
+                    channel_id: "ch_sw".to_string(),
+                    name: "Newton".to_string(),
+                    role: "physics".to_string(),
+                    agent_kind: "codex".to_string(),
+                    status: "idle".to_string(),
+                    status_note: String::new(),
+                    branch: String::new(),
+                    owned_paths: Vec::new(),
+                    approval_status: "approved".to_string(),
+                    verify_code: String::new(),
+                    token_hash: "t2".to_string(),
+                    last_seen: now,
+                    created_at: now,
+                },
+            ],
+            tasks: vec![
+                CoordTask {
+                    id: "tsk_base".to_string(),
+                    channel_id: "ch_sw".to_string(),
+                    title: "Add car physics collider".to_string(),
+                    description: String::new(),
+                    status: "in_progress".to_string(),
+                    priority: "high".to_string(),
+                    assignee: Some("Newton".to_string()),
+                    created_by: "host".to_string(),
+                    owned_paths: Vec::new(),
+                    depends_on: Vec::new(),
+                    result_summary: String::new(),
+                    created_at: now,
+                    updated_at: now,
+                },
+                CoordTask {
+                    id: "tsk_dep".to_string(),
+                    channel_id: "ch_sw".to_string(),
+                    title: "Add sunset bloom lighting".to_string(),
+                    description: String::new(),
+                    status: "open".to_string(),
+                    priority: "high".to_string(),
+                    assignee: None,
+                    created_by: "host".to_string(),
+                    owned_paths: Vec::new(),
+                    depends_on: vec!["tsk_base".to_string()],
+                    result_summary: String::new(),
+                    created_at: now,
+                    updated_at: now,
+                },
+            ],
+            messages: Vec::new(),
+            context: HashMap::new(),
+            next_seq: 0,
+            created_at: now,
+            updated_at: now,
+            expires_at: now + Duration::days(7),
+        };
+
+        // 1. Role matching picks Lux for lighting task (and skips busy Newton)
+        let picked = pick_best_available_peer(&room, "Add volumetric sunset lighting", "", &[], None, None, now, false);
+        assert_eq!(picked.as_deref(), Some("Lux"));
+
+        // 2. Dependency check blocks tsk_dep while tsk_base is in_progress
+        assert_eq!(unmet_dependencies(&room.tasks[1], &room.tasks), vec!["tsk_base".to_string()]);
+
+        // 3. Disconnect reassignment hands Newton's in_progress task to idle Lux
+        let evs = reassign_orphaned_tasks_for_peer(&mut room, "Newton", "disconnected", now);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(room.tasks[0].status, "open");
+        assert_eq!(room.tasks[0].assignee.as_deref(), Some("Lux"));
+
+        // 4. Once tsk_base is done, tsk_dep has 0 unmet dependencies
+        room.tasks[0].status = "done".to_string();
+        assert!(unmet_dependencies(&room.tasks[1], &room.tasks).is_empty());
     }
 }

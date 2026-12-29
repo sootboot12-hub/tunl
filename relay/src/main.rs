@@ -187,6 +187,7 @@ impl Config {
 struct PeerEntry {
     tx: mpsc::Sender<Message>,
     broadcast_self: bool,
+    broadcast_ack: bool,
     presence_key: String,
     presence_meta: Option<Value>,
     phx_ref: String,
@@ -816,6 +817,11 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         .pointer("/config/broadcast/self")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
+                    let broadcast_ack = frame
+                        .payload
+                        .pointer("/config/broadcast/ack")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let raw_key = frame
                         .payload
                         .pointer("/config/presence/key")
@@ -884,6 +890,7 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                             PeerEntry {
                                 tx: out_tx.clone(),
                                 broadcast_self,
+                                broadcast_ack,
                                 presence_key,
                                 presence_meta: None,
                                 phx_ref,
@@ -993,13 +1000,20 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
                         "ref": Value::Null,
                     }));
 
+                    let mut wants_ack = false;
                     if let Some(room) = state.rooms.get(&frame.topic) {
+                        if let Some(me) = room.peers.get(&conn_id) {
+                            wants_ack = me.broadcast_ack;
+                        }
                         for (&peer_id, peer) in &room.peers {
                             if peer_id == conn_id && !peer.broadcast_self {
                                 continue;
                             }
                             let _ = peer.tx.try_send(out_msg.clone());
                         }
+                    }
+                    if wants_ack && frame.r#ref.is_some() {
+                        send_reply(&out_tx, &frame.topic, "ok", json!({}), frame.r#ref);
                     }
                 }
             }
@@ -1041,6 +1055,12 @@ async fn main() {
                 entry.value_mut().prune_expired(ts);
             }
             reaper_state.coord.prune_expired();
+            for (room_code, events) in reaper_state.coord.reap_disconnected_tasks() {
+                let topic = format!("realtime:a2a:{room_code}");
+                for ev in events {
+                    reaper_state.broadcast_topic_event(&topic, "coord", ev);
+                }
+            }
             reaper_state.live_cache.prune_expired();
         }
     });
