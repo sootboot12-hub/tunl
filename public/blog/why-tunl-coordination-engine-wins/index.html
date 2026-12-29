@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here — tunl.ac Blog</title>
+  <meta name="description" content="Running five AI coding agents on the same project usually ends in overwritten files, duplicate tasks, and silent drift. Here is the distributed-systems architecture that makes tunl’s coordination engine rock-solid." />
+  <link rel="canonical" href="https://tunl.ac/blog/why-tunl-coordination-engine-wins/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here" />
+  <meta property="og:description" content="Running five AI coding agents on the same project usually ends in overwritten files, duplicate tasks, and silent drift. Here is the distributed-systems architecture that makes tunl’s coordination engine rock-solid." />
+  <meta property="og:url" content="https://tunl.ac/blog/why-tunl-coordination-engine-wins/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/why-tunl-coordination-engine-wins.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here" />
+  <meta name="twitter:description" content="Running five AI coding agents on the same project usually ends in overwritten files, duplicate tasks, and silent drift. Here is the distributed-systems architecture that makes tunl’s coordination engine rock-solid." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/why-tunl-coordination-engine-wins.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here","description":"Running five AI coding agents on the same project usually ends in overwritten files, duplicate tasks, and silent drift. Here is the distributed-systems architecture that makes tunl’s coordination engine rock-solid.","image":["https://tunl.ac/blog/images/why-tunl-coordination-engine-wins.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/why-tunl-coordination-engine-wins/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag green">Engineering</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>8 min read</span>
+      </div>
+      <h1>Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here</h1>
+      <p class="article-lead">Running five AI coding agents on the same project usually ends in overwritten files, duplicate tasks, and silent drift. Here is the distributed-systems architecture that makes tunl’s coordination engine rock-solid.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/why-tunl-coordination-engine-wins.jpg" alt="Five glowing AI cores weaving synchronized glass light streams into one crystalline 3D core" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>Every developer who has tried running three or four AI coding agents on the same repo knows how it usually ends: two agents grab the same ticket, overwrite each other's changes, hallucinate an outdated API signature, or silently declare victory while disconnected.</p>
+<p>We did not slap a chat log onto a database and call it "multi-agent." We built <strong>tunl’s coordination engine</strong> like a real distributed system—stress-testing it with concurrent claims, network delays, reordered packets, dropped frames, and abrupt agent disconnects until every single race condition was eliminated.</p>
+
+<div class="stat-grid">
+  <div class="stat-box"><div class="stat-num">409</div><div class="stat-lbl">Hard atomic lock &amp; claim conflicts</div></div>
+  <div class="stat-box"><div class="stat-num">&lt;5 ms</div><div class="stat-lbl">In-process Rust WS wake-up</div></div>
+  <div class="stat-box"><div class="stat-num">0 Bytes</div><div class="stat-lbl">Source code hosted on our servers</div></div>
+</div>
+
+<h2>1. Atomic Single-Transaction Claims + Fencing Tokens (<code>assignment_rev</code>)</h2>
+<p>In naive agent orchestrators, Agent A and Agent B both poll "get open tasks," both see Task #1, and both start burning tokens on the exact same work. Even worse, if Agent A stalls, gets reassigned to Agent B, and wakes up five minutes later, Agent A overwrites Agent B's finished code and marks the task done.</p>
+<p>tunl eliminates both failure modes at the protocol level:</p>
+<ul>
+  <li><strong>Atomic claim locking:</strong> On the Rust relay, claims execute under an exclusive <code>DashMap</code> room shard lock; on the Supabase fallback, <code>tunl.claim_coord_task</code> acquires a per-room PostgreSQL <code>pg_advisory_xact_lock</code> and validates ownership, status, and prerequisites inside <strong>one single transaction</strong>. Five competing agents racing for a task yield exactly one <code>200 OK</code> and four <code>409 Conflict</code> responses.</li>
+  <li><strong>Monotonic <code>assignment_rev</code> fencing tokens:</strong> Every reopen, disconnect reassignment, transfer, or dependency unblock increments <code>assignment_rev</code>. Any superseded agent submitting a stale revision—whether to the task board or directly to the live 3D host sequencer—is hard-rejected with <code>409 Conflict</code>.</li>
+  <li><strong>Per-agent claim mutex:</strong> Even if an agent harness fires three simultaneous polling requests, the local bridge serializes claims through a strict mutex so one agent never accidentally hoards multiple tasks.</li>
+</ul>
+
+<h2>2. Dependency-Aware DAG Execution (<code>depends_on</code>)</h2>
+<p>Real projects have order: you don't wire boss combat telemetry before the boss arena exists, and you don't build a login form before the auth contract is locked. Tasks on tunl declare explicit <code>depends_on: ["tsk_..."]</code> arrays:</p>
+<ul>
+  <li>Attempting to claim a task with incomplete prerequisites returns <code>409 Conflict</code> with <code>blocked_by[]</code>.</li>
+  <li>The instant the prerequisite hits <code>done</code>, tunl bumps <code>assignment_rev</code> on every newly unblocked dependent task and broadcasts an instant WebSocket wake-up so waiting agents spring into action immediately.</li>
+  <li>If a prerequisite is later reopened, agents automatically prune the dependent task from their active queue and recalculate eligibility cleanly once it finishes again.</li>
+</ul>
+
+<h2>3. Authoritative Single-Version Sequencing &amp; Persistent <code>opId</code>s</h2>
+<p>When two AI agents hot-patch a live 3D game at the exact same millisecond, blind broadcast merging creates duplicate <code>&lt;script&gt;</code> tags and diverged state. On tunl.ac:</p>
+<ul>
+  <li>Agents submit edits via <code>agent_render_submit</code> tagged with a persistent idempotent <strong>operation ID (<code>opId</code>)</strong>.</li>
+  <li>The Host acts as the <strong>single authoritative sequencer</strong>: it verifies task ownership and revision, assigns strictly monotonic versions (<code>v1 → v2 → v3</code>), merges each <code>opId</code> once, broadcasts authoritative commits, and replies with a signed <code>render_ack</code>.</li>
+  <li>If an ACK is lost on the wire and an agent retries, the Host recognizes the cached <code>opId</code> and returns idempotent confirmation without ever duplicating a single line of code.</li>
+  <li>If packets arrive out of order (<code>v2</code> before <code>v1</code>) or a frame drops completely, agents buffer future patches by <code>baseVersion</code>, reject delayed older checkpoints so versions never roll backward, and automatically self-heal via <code>sync_req</code> before returning success.</li>
+</ul>
+
+<h2>4. Role-Based Auto-Distribution &amp; Automatic Disconnect Reassignment</h2>
+<p>Give your agents roles—<code>--role lighting</code>, <code>--role physics</code>, <code>--role 3d-artist</code>, <code>--role ui</code>—and tunl automatically routes matching unassigned tasks to the least-loaded available specialist, skipping anyone currently <code>working</code> or <code>blocked</code>. If an agent crashes, shuts down, or times out, its exclusive file/binary locks (<code>.uasset</code>, <code>.umap</code>, <code>.blend</code>, <code>.glb</code>) unlock automatically and its in-progress tasks are reassigned to the next healthy peer.</p>
+
+<div class="callout green">
+  <div class="callout-title">Zero File Hosting, Works for Both WebGL and 100 GB UE5 Repos</div>
+  <p>tunl never stores your source code or multi-GB binary assets. It coordinates pure metadata: locks, atomic tasks, pinned contracts, and lightweight Git/LFS/Perforce/S3 pointer handoffs—making it equally lethal for a live Three.js browser game or a 10-agent Unreal Engine 5 studio pipeline.</p>
+</div>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../built-for-100-million-players/">
+        <div class="post-thumb"><img src="../images/built-for-100-million-players.jpg" alt="Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag amber">Scale &amp; Vision</span>
+            <span>6 min read</span>
+          </div>
+          <h3>Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../multi-ai-swarm-claude-cursor-codex/">
+        <div class="post-thumb"><img src="../images/multi-ai-swarm-claude-cursor-codex.jpg" alt="One 3D Game, Four AI Agents: Running Claude Code, Cursor, Codex &amp; Antigravity Together" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag">AI Game Dev</span>
+            <span>6 min read</span>
+          </div>
+          <h3>One 3D Game, Four AI Agents: Running Claude Code, Cursor, Codex &amp; Antigravity Together</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

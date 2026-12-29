@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games — tunl.ac Blog</title>
+  <meta name="description" content="Most real-time multiplayer startups burn thousands a month on managed WebSocket fees before they even find product-market fit. Here are the exact numbers behind tunl.ac’s $0 starter stack and $6/month Rust + SQLite WAL VPS upgrade path." />
+  <link rel="canonical" href="https://tunl.ac/blog/rust-relay-sqlite-wal-five-dollar-vps/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games" />
+  <meta property="og:description" content="Most real-time multiplayer startups burn thousands a month on managed WebSocket fees before they even find product-market fit. Here are the exact numbers behind tunl.ac’s $0 starter stack and $6/month Rust + SQLite WAL VPS upgrade path." />
+  <meta property="og:url" content="https://tunl.ac/blog/rust-relay-sqlite-wal-five-dollar-vps/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/rust-relay-sqlite-wal-five-dollar-vps.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games" />
+  <meta name="twitter:description" content="Most real-time multiplayer startups burn thousands a month on managed WebSocket fees before they even find product-market fit. Here are the exact numbers behind tunl.ac’s $0 starter stack and $6/month Rust + SQLite WAL VPS upgrade path." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/rust-relay-sqlite-wal-five-dollar-vps.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games","description":"Most real-time multiplayer startups burn thousands a month on managed WebSocket fees before they even find product-market fit. Here are the exact numbers behind tunl.ac’s $0 starter stack and $6/month Rust + SQLite WAL VPS upgrade path.","image":["https://tunl.ac/blog/images/rust-relay-sqlite-wal-five-dollar-vps.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/rust-relay-sqlite-wal-five-dollar-vps/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag amber">Scale &amp; Vision</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>6 min read</span>
+      </div>
+      <h1>From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games</h1>
+      <p class="article-lead">Most real-time multiplayer startups burn thousands a month on managed WebSocket fees before they even find product-market fit. Here are the exact numbers behind tunl.ac’s $0 starter stack and $6/month Rust + SQLite WAL VPS upgrade path.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/rust-relay-sqlite-wal-five-dollar-vps.jpg" alt="Minimalist obsidian micro-server cube with a glowing orange-rust and violet core powering floating 3D arenas" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>Real-time multiplayer has a notorious pricing trap: managed realtime SaaS platforms are generous on day one, then suddenly slap you with massive concurrent-connection and egress overage bills the week one of your games goes viral.</p>
+<p>We built <strong>tunl.ac</strong> with a two-gear infrastructure architecture so you pay <strong>$0/month</strong> while building and launching—and when traffic explodes, you flip a single Cloudflare Worker flag to move every shipped game and AI swarm onto a <strong>€5.49/month (~$6) Rust VPS</strong> with zero client rebuilds.</p>
+
+<h2>Gear 1: The $0 Launch Stack</h2>
+<ul>
+  <li><strong>Frontend &amp; 3D Engine Bundles:</strong> Hosted free on GitHub Pages behind Cloudflare CDN, with SHA-256 content-hashed vendor caching so repeat visits hit local cache at 0 egress.</li>
+  <li><strong>AI Compute:</strong> Bring-your-own API key or bring-your-own coding agent (Claude Code / Cursor / Codex / Antigravity) — <strong>$0 server LLM cost</strong> to the platform.</li>
+  <li><strong>Realtime &amp; Swarm API:</strong> Cloudflare Worker Free proxying to Supabase Free tier—enough for live development, streams, and early multiplayer lobbies at literally $0/month.</li>
+</ul>
+
+<h2>Gear 2: One-Command Cutover to a $6 Rust + SQLite WAL VPS</h2>
+<p>When your concurrent players outgrow free tiers, you deploy our standalone Rust binary (<code>relay/</code>) onto a single 2 vCPU / 4 GB RAM VPS (such as a €5.49/mo Hetzner Cloud CX23 with 20 TB monthly bandwidth or a $5 Lightsail regional node) with one command:</p>
+<pre><code># 1. On your Ubuntu VPS: builds Rust relay + systemd hardening + Caddy auto-TLS
+DOMAIN=ws.tunl.ac REGION=eu bash relay/deploy-vps.sh
+
+# 2. Cut over EVERY browser tab, shipped game &amp; AI agent with zero rebuilds
+node worker/deploy.mjs --vps</code></pre>
+
+<h2>Honest Measured Capacity on One 2 vCPU / 4 GB VPS</h2>
+<p>We don't publish made-up "100,000 CCU per box" marketing claims. Because multiplayer broadcast fan-out scales as <code>N × (N − 1) × Hz</code>, real capacity depends on room size. Here are realistic production capacities for a single 2 vCPU / 4 GB Rust relay running <code>tunl-relay</code>:</p>
+
+<table>
+  <thead>
+    <tr><th>Workload Type</th><th>Realistic Concurrent Users (Single $6 VPS)</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Live 3D viewers, chat &amp; AI swarms</td><td><strong>15,000+</strong> concurrent connections</td></tr>
+    <tr><td>1v1 / 2-player 20 Hz multiplayer</td><td><strong>3,000 – 5,000</strong> concurrent players</td></tr>
+    <tr><td>4-player 20 Hz multiplayer</td><td><strong>1,200 – 2,000</strong> concurrent players</td></tr>
+    <tr><td>10-player 20 Hz multiplayer</td><td><strong>450 – 700</strong> concurrent players</td></tr>
+    <tr><td>20-player 20 Hz multiplayer</td><td><strong>200 – 350</strong> concurrent players</td></tr>
+  </tbody>
+</table>
+
+<h2>Why Rust + SQLite WAL Beats Bloated Microservices</h2>
+<ul>
+  <li><strong>Zero-copy fan-out:</strong> One serialized WebSocket frame is wrapped in refcounted <code>Utf8Bytes</code> and cloned cheaply across every peer in the room, with bounded per-socket queues (<code>try_send</code>) so a stalled mobile client never blocks the room.</li>
+  <li><strong>Per-room SQLite WAL persistence:</strong> Instead of rewriting a multi-megabyte JSON file on every edit (or paying for a separate managed Postgres cluster), each room update performs a ~2 KB atomic SQLite WAL upsert with fail-closed rollback on disk error.</li>
+  <li><strong>Zero-downtime background discovery:</strong> Browsers hydrate runtime endpoints synchronously from <code>sessionStorage</code> (0 ms startup block) and discover <code>ws.tunl.ac</code> automatically in the background—connecting players straight to the Rust VPS without Cloudflare Free POP detours.</li>
+</ul>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../billion-dollar-ai-gaming-investment-thesis/">
+        <div class="post-thumb"><img src="../images/billion-dollar-ai-gaming-investment-thesis.jpg" alt="Why $1.5B+ Is Pouring Into AI Games &amp; World Models — And Why Browser-Native Coordination Wins" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag amber">Scale &amp; Vision</span>
+            <span>6 min read</span>
+          </div>
+          <h3>Why $1.5B+ Is Pouring Into AI Games &amp; World Models — And Why Browser-Native Coordination Wins</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../what-1-5-billion-ai-gaming-buys-vs-6-dollar-vps/">
+        <div class="post-thumb"><img src="../images/what-1-5-billion-ai-gaming-buys-vs-6-dollar-vps.jpg" alt="What a $1.5 Billion AI Gaming Round Actually Funds — Versus What You Can Ship Today on a $6 VPS" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag green">Engineering</span>
+            <span>6 min read</span>
+          </div>
+          <h3>What a $1.5 Billion AI Gaming Round Actually Funds — Versus What You Can Ship Today on a $6 VPS</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

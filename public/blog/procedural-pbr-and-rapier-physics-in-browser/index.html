@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AAA Lighting, Procedural PBR &amp; Rapier3D Physics — All Running at 60 FPS in One Browser Tab — tunl.ac Blog</title>
+  <meta name="description" content="Browser 3D games do not have to look like flat untextured cubes. Here is how tunl.ac combines window.AAA studio post-processing, 6.7× faster canvas-cached PBR textures, lazy Rapier3D Rust/WASM physics, and off-thread Sculta CAD." />
+  <link rel="canonical" href="https://tunl.ac/blog/procedural-pbr-and-rapier-physics-in-browser/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="AAA Lighting, Procedural PBR &amp; Rapier3D Physics — All Running at 60 FPS in One Browser Tab" />
+  <meta property="og:description" content="Browser 3D games do not have to look like flat untextured cubes. Here is how tunl.ac combines window.AAA studio post-processing, 6.7× faster canvas-cached PBR textures, lazy Rapier3D Rust/WASM physics, and off-thread Sculta CAD." />
+  <meta property="og:url" content="https://tunl.ac/blog/procedural-pbr-and-rapier-physics-in-browser/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/procedural-pbr-and-rapier-physics-in-browser.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="AAA Lighting, Procedural PBR &amp; Rapier3D Physics — All Running at 60 FPS in One Browser Tab" />
+  <meta name="twitter:description" content="Browser 3D games do not have to look like flat untextured cubes. Here is how tunl.ac combines window.AAA studio post-processing, 6.7× faster canvas-cached PBR textures, lazy Rapier3D Rust/WASM physics, and off-thread Sculta CAD." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/procedural-pbr-and-rapier-physics-in-browser.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"AAA Lighting, Procedural PBR & Rapier3D Physics — All Running at 60 FPS in One Browser Tab","description":"Browser 3D games do not have to look like flat untextured cubes. Here is how tunl.ac combines window.AAA studio post-processing, 6.7× faster canvas-cached PBR textures, lazy Rapier3D Rust/WASM physics, and off-thread Sculta CAD.","image":["https://tunl.ac/blog/images/procedural-pbr-and-rapier-physics-in-browser.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/procedural-pbr-and-rapier-physics-in-browser/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag green">Engineering</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>7 min read</span>
+      </div>
+      <h1>AAA Lighting, Procedural PBR &amp; Rapier3D Physics — All Running at 60 FPS in One Browser Tab</h1>
+      <p class="article-lead">Browser 3D games do not have to look like flat untextured cubes. Here is how tunl.ac combines window.AAA studio post-processing, 6.7× faster canvas-cached PBR textures, lazy Rapier3D Rust/WASM physics, and off-thread Sculta CAD.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/procedural-pbr-and-rapier-physics-in-browser.jpg" alt="Macro 3D render of a chrome sphere shattering glass cubes beside procedural mossy stone and molten lava" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>Most browser 3D prototypes look unmistakably "AI-generated" within half a second: flat primary-colored boxes, harsh default lighting, zero surface roughness, and fake <code>y += velocity</code> physics that clips straight through walls.</p>
+<p>We bundled a complete zero-external-asset studio graphics and Rust/WASM simulation toolkit straight into <strong>tunl.ac</strong> so every single game—even a 100-line prompt—can look and feel like a real 3D title at 60 FPS.</p>
+
+<div class="stat-grid">
+  <div class="stat-box"><div class="stat-num">6.7×</div><div class="stat-lbl">Faster procedural PBR (512px in ~75 ms)</div></div>
+  <div class="stat-box"><div class="stat-num">0.07 ms</div><div class="stat-lbl">Canvas-cached repeat changes</div></div>
+  <div class="stat-box"><div class="stat-num">60 FPS</div><div class="stat-lbl">Off-thread Sculta CAD Web Worker</div></div>
+</div>
+
+<h2>1. <code>window.AAA</code>: HDR Bloom, Physical Sky &amp; Procedural PBR Maps</h2>
+<p>Bundled right inside <code>/vendor/three.min.js</code> (content-hashed and persistently cached by the service worker), <code>window.AAA</code> gives every scene studio visuals in three calls:</p>
+<pre><code>// ACES Filmic tone mapping + UnrealBloom + subtle vignette
+const pipeline = AAA.createPipeline(renderer, scene, camera, { bloom: 0.55, exposure: 1.12 });
+
+// Physically based atmospheric sky + PMREM environment reflections + soft shadows
+const sky = AAA.setupSky(renderer, scene, { elevation: 14, azimuth: 165 });
+
+// Procedural Albedo + Sobel Normal + Roughness PBR material (zero external texture downloads!)
+const groundMat = AAA.material('moss_stone', { size: 256, repeat: [12, 12], normalStrength: 3.5 });</code></pre>
+<p>Under the hood, we replaced slow trigonometric noise with 32-bit <code>Math.imul</code> Wang/Murmur hashing, branch-free power-of-2 Sobel normal filtering, and two-tier canvas caching (<code>preset:size:normalStrength</code> separate from UV <code>repeat</code>). Generating a 512×512 three-map PBR set dropped from <strong>505 ms down to ~75–100 ms</strong> in pure JS, and reusing the same texture with a different tile repeat takes <strong>0.07 ms with zero pixel regeneration</strong>.</p>
+
+<h2>2. Lazy-Loaded Rapier3D Rust/WASM Physics</h2>
+<p>Not every 3D scene needs a 4 MB physics engine—so we never make single-scene viewers pay for it upfront. When a game calls <code>const RAPIER = await window.loadRapier();</code>, tunl dynamically loads Rapier3D v0.21 (Rust compiled to WebAssembly) and unlocks:</p>
+<ul>
+  <li>Rigidbodies, convex hulls, trimesh terrain colliders, and realistic restitution/friction.</li>
+  <li>Built-in <strong>Kinematic Character Controllers</strong> (stair climbing, slope limits, ground snapping).</li>
+  <li>Built-in <strong>Dynamic Raycast Vehicle Controllers</strong> (4-wheel suspension, steering, engine force, and handbrake drifting).</li>
+</ul>
+
+<h2>3. Off-Main-Thread Sculta Rust/WASM CAD Sculpting</h2>
+<p>Primitive boxes and spheres only get you so far. Calling <code>await window.SCULTA.mesh(pipeScript)</code> runs the Rust/WASM Sculta CAD engine inside a dedicated <strong>Web Worker</strong> (<code>sculta-worker.js</code>), compiles chamfered, lofted, and boolean-sculpted 3D geometry into a binary GLB, transfers the <code>ArrayBuffer</code> zero-copy back to the main thread, and parses it straight into a shadow-casting Three.js mesh—without dropping a single render frame.</p>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../build-gta-style-open-world-sandbox-in-browser/">
+        <div class="post-thumb"><img src="../images/build-gta-style-open-world-sandbox-in-browser.jpg" alt="Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag">AI Game Dev</span>
+            <span>7 min read</span>
+          </div>
+          <h3>Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../p256-cryptographic-security-live-3d-rooms/">
+        <div class="post-thumb"><img src="../images/p256-cryptographic-security-live-3d-rooms.jpg" alt="Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag green">Engineering</span>
+            <span>5 min read</span>
+          </div>
+          <h3>Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

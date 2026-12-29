@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>How People Are Building Playable 3D AI Games in Minutes (And How You Can Do It on tunl.ac) — tunl.ac Blog</title>
+  <meta name="description" content="Game development just collapsed from months of engine installs and boilerplate to a single live browser tab. Here is how creators are prompting full Three.js + Rapier3D games on tunl.ac—and sharing a playable link in under 60 seconds." />
+  <link rel="canonical" href="https://tunl.ac/blog/how-people-make-ai-games-with-tunl/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="How People Are Building Playable 3D AI Games in Minutes (And How You Can Do It on tunl.ac)" />
+  <meta property="og:description" content="Game development just collapsed from months of engine installs and boilerplate to a single live browser tab. Here is how creators are prompting full Three.js + Rapier3D games on tunl.ac—and sharing a playable link in under 60 seconds." />
+  <meta property="og:url" content="https://tunl.ac/blog/how-people-make-ai-games-with-tunl/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/how-people-make-ai-games-with-tunl.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="How People Are Building Playable 3D AI Games in Minutes (And How You Can Do It on tunl.ac)" />
+  <meta name="twitter:description" content="Game development just collapsed from months of engine installs and boilerplate to a single live browser tab. Here is how creators are prompting full Three.js + Rapier3D games on tunl.ac—and sharing a playable link in under 60 seconds." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/how-people-make-ai-games-with-tunl.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"How People Are Building Playable 3D AI Games in Minutes (And How You Can Do It on tunl.ac)","description":"Game development just collapsed from months of engine installs and boilerplate to a single live browser tab. Here is how creators are prompting full Three.js + Rapier3D games on tunl.ac—and sharing a playable link in under 60 seconds.","image":["https://tunl.ac/blog/images/how-people-make-ai-games-with-tunl.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/how-people-make-ai-games-with-tunl/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag">AI Game Dev</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>6 min read</span>
+      </div>
+      <h1>How People Are Building Playable 3D AI Games in Minutes (And How You Can Do It on tunl.ac)</h1>
+      <p class="article-lead">Game development just collapsed from months of engine installs and boilerplate to a single live browser tab. Here is how creators are prompting full Three.js + Rapier3D games on tunl.ac—and sharing a playable link in under 60 seconds.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/how-people-make-ai-games-with-tunl.jpg" alt="Holographic 3D cyberpunk arena sculpted live from a glass chat panel on tunl.ac" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>Two years ago, making a 3D multiplayer game meant downloading a 40 GB engine, fighting shader pipelines for a weekend, writing your own netcode, paying for hosting, and praying your friends actually bothered to install a 2 GB build just to playtest for five minutes.</p>
+<p>Today, an entire wave of solo builders, Twitch streamers, and weekend creators is skipping all of it. They open a single browser tab, type one sentence in chat, watch a lit 3D world assemble live in WebGL, hot-patch new mechanics without ever refreshing the page, and drop a link that runs instantly on any laptop or phone.</p>
+
+<div class="stat-grid">
+  <div class="stat-box"><div class="stat-num">0 MB</div><div class="stat-lbl">Player download required</div></div>
+  <div class="stat-box"><div class="stat-num">0 ms</div><div class="stat-lbl">Live hot-patch flicker</div></div>
+  <div class="stat-box"><div class="stat-num">3 Steps</div><div class="stat-lbl">From blank tab to playable 3D</div></div>
+</div>
+
+<h2>Why AI Game Making Finally Crossed the "Actually Playable" Threshold</h2>
+<p>Early AI game demos had a fatal flaw: they produced static HTML toys that broke the moment you asked for a second change. Ask for a boss fight and it rewrote the entire file, wiping out your controls, camera physics, and lighting. Even worse, nobody else could join or play what you built without deploying it somewhere else.</p>
+<p><strong>tunl.ac</strong> solves both halves of the problem at once by giving AI models a real, pre-wired 3D studio runtime right inside the browser:</p>
+<ul>
+  <li><strong>Studio-grade 3D graphics out of the box (<code>window.AAA</code>):</strong> HDR UnrealBloom, physical sky IBL lighting, volumetric sun rays, and canvas-cached procedural PBR normal/roughness maps (stone, metal, wood, moss, lava, concrete) in three lines of code.</li>
+  <li><strong>Real Rust/WASM physics on demand (<code>window.loadRapier()</code>):</strong> Full Rapier3D rigidbodies, character controllers, and raycast vehicle suspension lazy-loaded only when a game needs physics.</li>
+  <li><strong>Off-thread Rust/WASM 3D CAD sculpting (<code>window.SCULTA.mesh</code>):</strong> Procedural mechs, weapons, buildings, and vehicles compiled to GLB inside a Web Worker so your frame rate stays locked at 60 FPS.</li>
+  <li><strong>Instant multiplayer (<code>window.MP</code>):</strong> Real-time 20 Hz state sync, host election, and late-joiner sync inside sandboxed iframes—with zero backend setup.</li>
+</ul>
+
+<h2>How to Build Your First Playable 3D Game in 60 Seconds</h2>
+<p>You do not need an account, a credit card, or a local build environment to start on <a href="../../">tunl.ac</a>.</p>
+<ol>
+  <li><strong>Open <a href="../../">tunl.ac</a>:</strong> A live double-buffered 3D stage boots immediately with your own private session room.</li>
+  <li><strong>Click <em>Connect AI</em>:</strong> Choose the easiest path for your setup:
+    <ul>
+      <li><strong>Use your AI coding agent:</strong> Click <em>Copy for AI</em> and paste straight into <strong>Claude Code, Cursor, Codex, or Antigravity</strong>. Your agent connects automatically and listens for chat prompts.</li>
+      <li><strong>Or use an API key:</strong> Paste any Gemini, OpenAI, Claude, or OpenRouter key right into Settings (or directly into chat—tunl detects it locally and never broadcasts it).</li>
+    </ul>
+  </li>
+  <li><strong>Prompt iteratively with <code>@ai</code>:</strong> Start with the core loop, then layer upgrades live without wiping the scene.</li>
+</ol>
+
+<pre><code>@ai build a neon rooftop hover-kart arena with Rapier3D physics, boost pads, and window.MP multiplayer
+@ai add sunset HDR bloom lighting and rain reflections on the track
+@ai spawn a giant Sculta 3D mecha referee in the center that launches shockwaves every 12 seconds</code></pre>
+
+<div class="callout">
+  <div class="callout-title">Pro Workflow: Thin Hot-Patches + Instant Undo</div>
+  <p>Because tunl.ac separates full scene builds from surgical JS/CSS hot-patches, small tweaks like tuning gravity, adding weapons, or swapping sky shaders apply in milliseconds with zero flash—and if a wild idea breaks the game, hit <strong>Ctrl+Z</strong> (or Undo) to roll back the entire live room immediately.</p>
+</div>
+
+<h2>Share One Link, Get Instant Playtesters</h2>
+<p>The moment your game feels fun, click <strong>Share</strong> and pick who gets what level of access:</p>
+<ul>
+  <li><strong>Play Game:</strong> Public play-and-chat link—friends on phones or desktops drop straight into your 3D world with zero ability to hijack prompts.</li>
+  <li><strong>Build Together:</strong> Collective creation link where viewers can queue <code>@ai</code> prompts filtered by your cooldowns and moderation rules.</li>
+  <li><strong>Co-Dev Access:</strong> Invite a teammate to edit the exact same live stage side-by-side.</li>
+</ul>
+<p>The gap between "I have a crazy game idea" and "four friends are playing it together in 3D" is no longer six months. It is literally one browser tab.</p>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../make-stream-games-like-xqc-chat-plays/">
+        <div class="post-thumb"><img src="../images/make-stream-games-like-xqc-chat-plays.jpg" alt="How to Build &amp; Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint)" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag cyan">Streaming</span>
+            <span>7 min read</span>
+          </div>
+          <h3>How to Build &amp; Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint)</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../why-tunl-coordination-engine-wins/">
+        <div class="post-thumb"><img src="../images/why-tunl-coordination-engine-wins.jpg" alt="Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag green">Engineering</span>
+            <span>8 min read</span>
+          </div>
+          <h3>Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

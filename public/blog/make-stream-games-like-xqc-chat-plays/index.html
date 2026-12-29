@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>How to Build &amp; Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint) — tunl.ac Blog</title>
+  <meta name="description" content="Why high-energy variety streams like xQc’s explode when chat controls chaotic physics games—and the exact tunl.ac setup (OBS overlay, Twitch bridge, cooldowns, mod queue, and instant undo) to run live chat-built 3D chaos without getting hijacked." />
+  <link rel="canonical" href="https://tunl.ac/blog/make-stream-games-like-xqc-chat-plays/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="How to Build &amp; Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint)" />
+  <meta property="og:description" content="Why high-energy variety streams like xQc’s explode when chat controls chaotic physics games—and the exact tunl.ac setup (OBS overlay, Twitch bridge, cooldowns, mod queue, and instant undo) to run live chat-built 3D chaos without getting hijacked." />
+  <meta property="og:url" content="https://tunl.ac/blog/make-stream-games-like-xqc-chat-plays/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/make-stream-games-like-xqc-chat-plays.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="How to Build &amp; Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint)" />
+  <meta name="twitter:description" content="Why high-energy variety streams like xQc’s explode when chat controls chaotic physics games—and the exact tunl.ac setup (OBS overlay, Twitch bridge, cooldowns, mod queue, and instant undo) to run live chat-built 3D chaos without getting hijacked." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/make-stream-games-like-xqc-chat-plays.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"How to Build & Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint)","description":"Why high-energy variety streams like xQc’s explode when chat controls chaotic physics games—and the exact tunl.ac setup (OBS overlay, Twitch bridge, cooldowns, mod queue, and instant undo) to run live chat-built 3D chaos without getting hijacked.","image":["https://tunl.ac/blog/images/make-stream-games-like-xqc-chat-plays.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/make-stream-games-like-xqc-chat-plays/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag cyan">Streaming</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>7 min read</span>
+      </div>
+      <h1>How to Build &amp; Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint)</h1>
+      <p class="article-lead">Why high-energy variety streams like xQc’s explode when chat controls chaotic physics games—and the exact tunl.ac setup (OBS overlay, Twitch bridge, cooldowns, mod queue, and instant undo) to run live chat-built 3D chaos without getting hijacked.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/make-stream-games-like-xqc-chat-plays.jpg" alt="Neon livestream desk with a chaotic 3D physics arena where glowing chat crystals morph into obstacles" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>Watch any peak variety moment from top streamers like xQc—ragdoll climbs, scuffed physics racetracks, custom lobby minigames, or chat-driven chaos—and you notice the exact same formula every single time: <strong>the funniest clips happen when the game breaks expectations in real time and chat feels like it is in the room causing the mayhem.</strong></p>
+<p>Traditionally, streamers had to hunt Steam for a new indie rage game every night or commission a custom mod weeks in advance. With <strong>tunl.ac</strong>, your chat <em>is</em> the game studio—live on air, morphing a playable 3D physics world every 30 seconds while you and your viewers play inside it.</p>
+
+<h2>The 5-Minute Streamer Setup on tunl.ac</h2>
+<p>tunl.ac was engineered from the ground up as "Twitch for Game Devs," which means the hard streaming guardrails are already built in:</p>
+
+<ol>
+  <li><strong>Connect your AI engine:</strong> Open <a href="../../">tunl.ac</a>, click <strong>Connect AI</strong>, and either hook up your local coding AI (Claude Code / Cursor / Codex / Antigravity) or drop in a fast Gemini/OpenAI/Claude API key.</li>
+  <li><strong>Connect Twitch chat via the sandboxed plugin:</strong> Open <strong>Settings → Add Plugin</strong> to bridge your live Twitch chat straight into your room's collective feed (plugins run in opaque-origin iframes with zero access to your keys).</li>
+  <li><strong>Drop the transparent OBS Overlay into OBS:</strong> Click <strong>Share → OBS Overlay</strong> and add it as a Browser Source at <code>1920×1080</code>. Your viewers see the live full-screen 3D world and clean build notifications without your private settings drawer ever touching the broadcast.</li>
+  <li><strong>Lock down Chat Rules before going live:</strong> Open <strong>Settings → Chat Rules &amp; Mods</strong>:
+    <ul>
+      <li>Set a <strong>12s–30s per-user cooldown</strong> so one chatter can't spam the queue.</li>
+      <li>Limit prompts to <strong>Subscribers / VIPs / Mods</strong> (or toggle <strong>Manual Approval</strong> so your mods click <em>OK / No</em> before any prompt builds).</li>
+      <li>Add blocked words and instant user bans directly from the drawer.</li>
+    </ul>
+  </li>
+</ol>
+
+<div class="callout cyan">
+  <div class="callout-title">Stream-Safe By Default</div>
+  <p>Your private session secret (<code>#k=</code>) stays masked on screen, swarm rooms start <strong>Locked &amp; Private</strong> so leaking a room code on stream never lets trolls hijack your AI agents, and tunl.ac's public-chat firewall automatically blocks anyone from accidentally pasting an API key into chat.</p>
+</div>
+
+<h2>4 Proven Stream Formats That Print Clips</h2>
+<table>
+  <thead>
+    <tr><th>Format</th><th>Starter Prompt</th><th>How Chat Escalates It</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Chat Sabotage Climb</strong></td>
+      <td><code>@ai build a 3D physics parkour tower with swinging hammers and checkpoint flags</code></td>
+      <td>Every time you reach a checkpoint, chat prompts one new trap—ice floors, wind cannons, or giant rolling boulders.</td>
+    </tr>
+    <tr>
+      <td><strong>20-Player Scuffed Kart Chaos</strong></td>
+      <td><code>@ai build a floating sky racetrack with Rapier3D drift cars and window.MP multiplayer</code></td>
+      <td>Drop the <strong>Play Game</strong> link in chat so viewers race you live while VIPs hot-patch ramps, low gravity, and boost rings mid-race.</td>
+    </tr>
+    <tr>
+      <td><strong>Survive Chat's Bosses</strong></td>
+      <td><code>@ai build a neon gladiator arena with dash, sword slash, and boss HP bar</code></td>
+      <td>Let subs design the next 3D Sculta boss every round—laser crabs, dual-wield mechs, teleporting meteors.</td>
+    </tr>
+    <tr>
+      <td><strong>10-Minute Game Jam Showdown</strong></td>
+      <td>Connect 2 AI agents (<code>@Claude</code> &amp; <code>@Codex</code>)</td>
+      <td>Put a 10-minute timer on stream and let chat vote on wild feature mutations while two AI agents build the game in parallel.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>What Happens When Chat Inevitably Breaks the Game?</h2>
+<p>Real stream chaos needs a panic button. Every build on tunl.ac is versioned in the <strong>History</strong> tab and synchronized over cryptographically signed P-256 packets:</p>
+<ul>
+  <li><strong>Hit Undo (<code>Ctrl+Z</code>):</strong> Instantly rolls the host stage AND every connected viewer back to the last working version in one click.</li>
+  <li><strong>Click Skip:</strong> Aborts a runaway or slow generation mid-stream without stalling your queue.</li>
+  <li><strong>Toggle Pause:</strong> Freezes the build queue while you actually play and react to the current version with chat.</li>
+</ul>
+<p>Instead of waiting for the next viral rage game to drop on Steam, you can invent ten of them on a single Friday stream—and send your community home with a playable link to the funniest one.</p>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../why-tunl-coordination-engine-wins/">
+        <div class="post-thumb"><img src="../images/why-tunl-coordination-engine-wins.jpg" alt="Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag green">Engineering</span>
+            <span>8 min read</span>
+          </div>
+          <h3>Inside the tunl Coordination Engine: Why Multi-AI Swarms Never Collide Here</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../built-for-100-million-players/">
+        <div class="post-thumb"><img src="../images/built-for-100-million-players.jpg" alt="Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag amber">Scale &amp; Vision</span>
+            <span>6 min read</span>
+          </div>
+          <h3>Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

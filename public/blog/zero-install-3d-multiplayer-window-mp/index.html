@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Instant 3D Multiplayer in 5 Lines of Code: How window.MP Works Inside Sandboxed Games — tunl.ac Blog</title>
+  <meta name="description" content="Every 3D game on tunl.ac runs inside a strict connect-src none sandbox—yet still supports real-time 20 Hz multiplayer, host migration, and late-joiner sync in five lines of JavaScript. Here is how window.MP pulls it off." />
+  <link rel="canonical" href="https://tunl.ac/blog/zero-install-3d-multiplayer-window-mp/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="Instant 3D Multiplayer in 5 Lines of Code: How window.MP Works Inside Sandboxed Games" />
+  <meta property="og:description" content="Every 3D game on tunl.ac runs inside a strict connect-src none sandbox—yet still supports real-time 20 Hz multiplayer, host migration, and late-joiner sync in five lines of JavaScript. Here is how window.MP pulls it off." />
+  <meta property="og:url" content="https://tunl.ac/blog/zero-install-3d-multiplayer-window-mp/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/zero-install-3d-multiplayer-window-mp.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Instant 3D Multiplayer in 5 Lines of Code: How window.MP Works Inside Sandboxed Games" />
+  <meta name="twitter:description" content="Every 3D game on tunl.ac runs inside a strict connect-src none sandbox—yet still supports real-time 20 Hz multiplayer, host migration, and late-joiner sync in five lines of JavaScript. Here is how window.MP pulls it off." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/zero-install-3d-multiplayer-window-mp.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Instant 3D Multiplayer in 5 Lines of Code: How window.MP Works Inside Sandboxed Games","description":"Every 3D game on tunl.ac runs inside a strict connect-src none sandbox—yet still supports real-time 20 Hz multiplayer, host migration, and late-joiner sync in five lines of JavaScript. Here is how window.MP pulls it off.","image":["https://tunl.ac/blog/images/zero-install-3d-multiplayer-window-mp.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/zero-install-3d-multiplayer-window-mp/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag green">Engineering</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>6 min read</span>
+      </div>
+      <h1>Instant 3D Multiplayer in 5 Lines of Code: How window.MP Works Inside Sandboxed Games</h1>
+      <p class="article-lead">Every 3D game on tunl.ac runs inside a strict connect-src none sandbox—yet still supports real-time 20 Hz multiplayer, host migration, and late-joiner sync in five lines of JavaScript. Here is how window.MP pulls it off.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/zero-install-3d-multiplayer-window-mp.jpg" alt="Four neon hover-karts racing in a futuristic glass 3D stadium connected by glowing sync trails" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>Building multiplayer is usually where weekend game projects go to die. Standing up WebSocket servers, handling disconnects, preventing stale ghosts, electing an authoritative host for NPCs and pickups, and syncing late joiners easily burns a week of engineering.</p>
+<p>On <strong>tunl.ac</strong>, any AI-generated or hand-coded 3D game gets real-time multiplayer in <strong>five lines of JavaScript</strong> through <code>window.MP</code>—even though the game iframe itself runs under a zero-network Content Security Policy (<code>connect-src 'none'</code>).</p>
+
+<h2>How Sandboxed Multiplayer Works Safely</h2>
+<p>Because generated games can never make raw network requests or read your browser storage, <code>window.MP</code> communicates over a strictly bounded <code>postMessage</code> bridge to the parent page's <code>TunlMpBridge</code>:</p>
+<ul>
+  <li><strong>Lazy connection:</strong> Single-player games open <strong>zero</strong> multiplayer sockets. The instant a game calls <code>MP.setState()</code>, <code>MP.onPlayers()</code>, or <code>MP.emit()</code>, the parent bridge joins the room's multiplayer topic on the existing multiplexed WebSocket.</li>
+  <li><strong>20 Hz auto-throttled state sync:</strong> Games can call <code>MP.setState({ x, y, z, ry })</code> every animation frame without flooding the wire—the bridge automatically caps outgoing broadcasts at 20 Hz with trailing flush and payload size bounds (2 KB max per player state).</li>
+  <li><strong>Per-frame batching:</strong> Even in a 20-player room, incoming peer updates coalesce inside <code>requestAnimationFrame</code> so the game iframe receives at most <strong>one</strong> clean player snapshot per frame instead of 700+ noisy postMessages per second.</li>
+  <li><strong>Deterministic host election &amp; migration:</strong> The oldest connected player automatically becomes <code>MP.isHost === true</code> to simulate shared enemies, coins, or round timers via <code>MP.setShared(...)</code>. If the host closes their tab, the next peer seamlessly takes over and syncs late joiners automatically.</li>
+</ul>
+
+<h2>Drop-In 5-Line Multiplayer Example</h2>
+<pre><code>// 1. Send your player transform (auto-throttled to 20 Hz)
+MP.setState({ x: player.position.x, y: player.position.y, z: player.position.z, ry: player.rotation.y });
+
+// 2. Render every remote player smoothly with built-in exponential interpolation
+MP.onPlayers((players) =&gt; syncAvatars(players.filter((p) =&gt; !p.isSelf)));
+
+// 3. Fire instant custom events (projectiles, horns, scoring)
+MP.emit('laser_hit', { targetId, dmg: 25 });
+MP.onEvent('laser_hit', (data, from) =&gt; spawnHitSpark(data, from));
+
+// 4. Authoritative shared world state (host only, auto-synced to late joiners)
+if (MP.isHost) MP.setShared({ wave: 3, bossHp: 420 });
+MP.onShared((world) =&gt; updateBossHud(world));</code></pre>
+
+<div class="callout cyan">
+  <div class="callout-title">Sub-Millisecond Local Multi-Tab Testing</div>
+  <p>Want to playtest a 2-player game by yourself? Open your <strong>Play Game</strong> link in a second browser tab. <code>TunlMpBridge</code> pairs WebSocket transport with a deduplicated same-browser <code>BroadcastChannel</code> (<code>_mid</code> dedupe ensures scoring events never double-fire), giving you instant &lt;1 ms local multiplayer testing.</p>
+</div>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../procedural-pbr-and-rapier-physics-in-browser/">
+        <div class="post-thumb"><img src="../images/procedural-pbr-and-rapier-physics-in-browser.jpg" alt="AAA Lighting, Procedural PBR &amp; Rapier3D Physics — All Running at 60 FPS in One Browser Tab" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag green">Engineering</span>
+            <span>7 min read</span>
+          </div>
+          <h3>AAA Lighting, Procedural PBR &amp; Rapier3D Physics — All Running at 60 FPS in One Browser Tab</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../build-gta-style-open-world-sandbox-in-browser/">
+        <div class="post-thumb"><img src="../images/build-gta-style-open-world-sandbox-in-browser.jpg" alt="Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag">AI Game Dev</span>
+            <span>7 min read</span>
+          </div>
+          <h3>Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

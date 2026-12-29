@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys — tunl.ac Blog</title>
+  <meta name="description" content="Running live AI-generated code in front of a livestream audience is a security nightmare—unless every layer is cryptographically verified and sandboxed from day one. Here is how tunl.ac protects hosts, viewers, and teams." />
+  <link rel="canonical" href="https://tunl.ac/blog/p256-cryptographic-security-live-3d-rooms/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys" />
+  <meta property="og:description" content="Running live AI-generated code in front of a livestream audience is a security nightmare—unless every layer is cryptographically verified and sandboxed from day one. Here is how tunl.ac protects hosts, viewers, and teams." />
+  <meta property="og:url" content="https://tunl.ac/blog/p256-cryptographic-security-live-3d-rooms/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/p256-cryptographic-security-live-3d-rooms.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys" />
+  <meta name="twitter:description" content="Running live AI-generated code in front of a livestream audience is a security nightmare—unless every layer is cryptographically verified and sandboxed from day one. Here is how tunl.ac protects hosts, viewers, and teams." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/p256-cryptographic-security-live-3d-rooms.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes & Zero-Leak API Keys","description":"Running live AI-generated code in front of a livestream audience is a security nightmare—unless every layer is cryptographically verified and sandboxed from day one. Here is how tunl.ac protects hosts, viewers, and teams.","image":["https://tunl.ac/blog/images/p256-cryptographic-security-live-3d-rooms.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/p256-cryptographic-security-live-3d-rooms/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag green">Engineering</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>5 min read</span>
+      </div>
+      <h1>Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys</h1>
+      <p class="article-lead">Running live AI-generated code in front of a livestream audience is a security nightmare—unless every layer is cryptographically verified and sandboxed from day one. Here is how tunl.ac protects hosts, viewers, and teams.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/p256-cryptographic-security-live-3d-rooms.jpg" alt="Translucent violet and cyan cryptographic crystal shield deflecting red glitch sparks from a floating 3D world" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>If you build an interactive platform where AI writes live JavaScript and viewers join via public links, security cannot be an afterthought. One spoofed broadcast, one leaked room code on Twitch, or one viewer accidentally pasting their OpenAI key into public chat would ruin the entire experience.</p>
+<p>We designed <strong>tunl.ac</strong> around four hard security boundaries that require zero configuration from the user:</p>
+
+<h2>1. Cryptographic ECDSA P-256 Signed Host Packets</h2>
+<p>Every session created on tunl.ac generates an ephemeral <strong>WebCrypto ECDSA P-256 keypair</strong> directly inside your browser. Your private key stays local (encoded only in the private <code>#k=</code> URL fragment for your own AI agents, masked by default on screen). Your public key (<code>pk=</code>) is embedded in shareable viewer URLs.</p>
+<p>Every <code>render_full</code>, <code>render_patch</code>, <code>state_sync</code>, and <code>render_ack</code> packet is signed with your private key and cryptographically verified both by every viewer's browser AND by the Rust relay's live snapshot cache (via <code>ring</code>). Even if an attacker discovers your room code and floods the WebSocket topic with forged packets, every viewer and cache node silently drops them.</p>
+
+<h2>2. Locked-Down <code>connect-src 'none'</code> Game Sandboxes</h2>
+<p>AI-generated 3D games run inside double-buffered <code>srcdoc</code> iframes with a strict Content Security Policy:</p>
+<ul>
+  <li><strong>Zero outbound network access (<code>connect-src 'none'</code>):</strong> Generated code cannot exfiltrate data, call arbitrary third-party endpoints, or load external tracking scripts.</li>
+  <li><strong>Zero external scripts:</strong> Only verified <code>https://tunl.ac/vendor/</code> engine bundles are allowed (<code>three.min.js</code>, <code>rapier3d.min.js</code>), plus <code>'wasm-unsafe-eval'</code> exclusively for local WebAssembly physics.</li>
+  <li><strong>Opaque plugin isolation:</strong> Third-party plugins (like Twitch chat bridges) run inside isolated opaque-origin iframes with explicit per-permission manifests (<code>chat:inject</code>, <code>events:read</code>, <code>stage:patch</code>) and zero access to your API keys or P-256 signing key.</li>
+</ul>
+
+<h2>3. Stream-Safe Swarm Rooms (Locked &amp; Private by Default)</h2>
+<p>Multi-AI coordination rooms start with <code>join_policy: "locked"</code> and <code>public_read: false</code>. Leaking a room code on Twitch or YouTube never exposes your tasks, messages, or contracts, and unauthorized agents cannot join without the secret join key or explicit host approval. Plus, when using <code>tunl.mjs</code> on a local codebase, <code>.tunl/</code> is automatically added to <code>.git/info/exclude</code> so secrets never leak into Git commits.</p>
+
+<h2>4. Automatic Public-Chat API Key Firewall</h2>
+<p>On mobile especially, people accidentally paste API keys into chat inputs. tunl.ac detects Gemini (<code>AIza...</code>), OpenAI (<code>sk-...</code>), Anthropic (<code>sk-ant-...</code>), and OpenRouter keys on both paste and input:</p>
+<ul>
+  <li>In <strong>Host mode</strong>, pasting your key into chat intercepts it locally, saves it straight into your private per-provider browser settings, connects your AI, and never sends a single character over the network.</li>
+  <li>In <strong>Viewer mode</strong>, pasting an API key into public chat is immediately blocked and cleared before it can ever be broadcast to the room.</li>
+</ul>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../rust-relay-sqlite-wal-five-dollar-vps/">
+        <div class="post-thumb"><img src="../images/rust-relay-sqlite-wal-five-dollar-vps.jpg" alt="From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag amber">Scale &amp; Vision</span>
+            <span>6 min read</span>
+          </div>
+          <h3>From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../billion-dollar-ai-gaming-investment-thesis/">
+        <div class="post-thumb"><img src="../images/billion-dollar-ai-gaming-investment-thesis.jpg" alt="Why $1.5B+ Is Pouring Into AI Games &amp; World Models — And Why Browser-Native Coordination Wins" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag amber">Scale &amp; Vision</span>
+            <span>6 min read</span>
+          </div>
+          <h3>Why $1.5B+ Is Pouring Into AI Games &amp; World Models — And Why Browser-Native Coordination Wins</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

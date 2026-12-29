@@ -11,7 +11,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "build:vendor": "node scripts/build-three-vendor.mjs"
+    "build:vendor": "node scripts/build-three-vendor.mjs",
+    "build:blog": "node scripts/build-blog.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

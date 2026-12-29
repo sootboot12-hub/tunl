@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac — tunl.ac Blog</title>
+  <meta name="description" content="Over 100 million people play web games, watch livestreams, and carry WebGL-capable phones every single day—yet almost every 3D game engine still forces multi-gigabyte downloads. Here is how tunl.ac is architected to reach that 100M-player audience from a single URL." />
+  <link rel="canonical" href="https://tunl.ac/blog/built-for-100-million-players/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac" />
+  <meta property="og:description" content="Over 100 million people play web games, watch livestreams, and carry WebGL-capable phones every single day—yet almost every 3D game engine still forces multi-gigabyte downloads. Here is how tunl.ac is architected to reach that 100M-player audience from a single URL." />
+  <meta property="og:url" content="https://tunl.ac/blog/built-for-100-million-players/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/built-for-100-million-players.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac" />
+  <meta name="twitter:description" content="Over 100 million people play web games, watch livestreams, and carry WebGL-capable phones every single day—yet almost every 3D game engine still forces multi-gigabyte downloads. Here is how tunl.ac is architected to reach that 100M-player audience from a single URL." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/built-for-100-million-players.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac","description":"Over 100 million people play web games, watch livestreams, and carry WebGL-capable phones every single day—yet almost every 3D game engine still forces multi-gigabyte downloads. Here is how tunl.ac is architected to reach that 100M-player audience from a single URL.","image":["https://tunl.ac/blog/images/built-for-100-million-players.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/built-for-100-million-players/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag amber">Scale &amp; Vision</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>6 min read</span>
+      </div>
+      <h1>Built for 100 Million Players: How Zero-Install Browser 3D Gaming Scales on tunl.ac</h1>
+      <p class="article-lead">Over 100 million people play web games, watch livestreams, and carry WebGL-capable phones every single day—yet almost every 3D game engine still forces multi-gigabyte downloads. Here is how tunl.ac is architected to reach that 100M-player audience from a single URL.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/built-for-100-million-players.jpg" alt="Orbital view of an obsidian planet surrounded by glowing interconnected floating 3D game worlds" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>Every month, hundreds of millions of players open links from Twitch, YouTube, Discord, X, and group chats on phones and laptops that already ship with hardware-accelerated WebGL and WebAssembly. Yet traditional 3D game distribution still demands a 5 GB installer, an app store review queue, and a 40-minute setup before anyone clicks Play.</p>
+<p><strong>The next 100 million game creators and players will not download an SDK. They will click a link.</strong></p>
+<p>We did not wait until viral scale broke everything to think about architecture. Every layer of <strong>tunl.ac</strong> is deliberately engineered so a zero-install browser 3D platform can scale cleanly toward a 100-million-player ecosystem without burning millions of dollars on bloated servers.</p>
+
+<div class="stat-grid">
+  <div class="stat-box"><div class="stat-num">1 Click</div><div class="stat-lbl">URL to live 3D WebGL stage</div></div>
+  <div class="stat-box"><div class="stat-num">3× Fewer</div><div class="stat-lbl">WebSockets via topic multiplexing</div></div>
+  <div class="stat-box"><div class="stat-num">90%+</div><div class="stat-lbl">Static edge cache hit rate</div></div>
+</div>
+
+<h2>Why Zero-Install Distribution Changes Everything</h2>
+<p>Think about conversion funnels in gaming. Send a friend an executable download link and maybe 2% install it. Send a friend a playable <code>https://tunl.ac/?room=...&amp;mode=play</code> link and <strong>anyone with Chrome, Safari, or Firefox is inside your 3D world in under two seconds</strong>.</p>
+<p>When creation and distribution live in the exact same browser tab, every single game becomes instantly remixable, streamable, and shareable across the entire open web—unlocking the massive 100M+ audience of casual web gamers, livestream communities, students, and mobile players that desktop-only engines completely leave behind.</p>
+
+<h2>Five Engineering Choices Built for Planetary Scale</h2>
+<p>Scaling real-time 3D games to millions of sessions is impossible if your servers are doing work that belongs on the edge or on the player's own GPU. Here is how tunl.ac flips the cost curve:</p>
+
+<ol>
+  <li><strong>Content-hashed immutable engine caching:</strong> The 3D engine stack (Three.js + <code>window.AAA</code>, lazy Rapier3D WASM, and Sculta CAD WASM) is served from global static edge CDNs with per-file SHA-256 content hashes and a persistent service worker vendor cache (<code>tunl-vendor-v1</code>). App updates never force returning players to re-download engine bytes.</li>
+  <li><strong>Client-side GPU &amp; off-thread WASM execution:</strong> Rendering, procedural PBR texture synthesis (6.7× optimized in pure JS), Rapier3D rigidbody physics, and Sculta CAD boolean modeling all run directly on the user's device—with zero cloud GPU streaming bills per player.</li>
+  <li><strong>3-topic WebSocket multiplexing &amp; room sharding:</strong> Live stage updates, <code>window.MP</code> multiplayer, and AI swarm wake-ups all share <strong>one</strong> WebSocket and one heartbeat per browser tab, sharded cleanly by <code>?room=</code> so traffic scales horizontally across regional Rust relay nodes.</li>
+  <li><strong>Frame-batched multiplayer &amp; zero-copy Rust fan-out:</strong> Incoming 20 Hz peer bursts collapse into a single <code>requestAnimationFrame</code> update per frame on the client, while the Rust relay fans out frames with refcounted <code>Utf8Bytes</code> clones and bounded per-socket queues so one slow mobile connection never stalls a lobby.</li>
+  <li><strong>P-256 verified offline snapshot caching:</strong> Even after a creator closes their browser tab, the Rust relay replays cryptographically verified live snapshots over HTTP in under 50 ms—meaning shared game links keep working for thousands of players without needing the creator online.</li>
+</ol>
+
+<div class="callout">
+  <div class="callout-title">Built Lean Today, Ready to Scale Tomorrow</div>
+  <p>Because tunl.ac separates static edge delivery, stateless proxy cutover (<code>ws.tunl.ac</code>), and horizontally shardable Rust + SQLite WAL relays, a single €5.49/mo node serves thousands of concurrent players—and scaling to regional fleets across EU, US, and Asia is pure DNS/edge routing with zero client rebuilds.</p>
+</div>
+
+<p>You don't reach 100 million players by locking games behind walled gardens and gigabyte downloads. You reach them by making every 3D world as lightweight, instant, and shareable as a webpage.</p>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../multi-ai-swarm-claude-cursor-codex/">
+        <div class="post-thumb"><img src="../images/multi-ai-swarm-claude-cursor-codex.jpg" alt="One 3D Game, Four AI Agents: Running Claude Code, Cursor, Codex &amp; Antigravity Together" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag">AI Game Dev</span>
+            <span>6 min read</span>
+          </div>
+          <h3>One 3D Game, Four AI Agents: Running Claude Code, Cursor, Codex &amp; Antigravity Together</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../zero-install-3d-multiplayer-window-mp/">
+        <div class="post-thumb"><img src="../images/zero-install-3d-multiplayer-window-mp.jpg" alt="Instant 3D Multiplayer in 5 Lines of Code: How window.MP Works Inside Sandboxed Games" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag green">Engineering</span>
+            <span>6 min read</span>
+          </div>
+          <h3>Instant 3D Multiplayer in 5 Lines of Code: How window.MP Works Inside Sandboxed Games</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

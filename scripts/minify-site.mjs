@@ -7,6 +7,7 @@ const siteDir = process.argv[2] || '_site';
 const targets = [
   'landing.js',
   'landing.css',
+  'blog/blog.css',
   'home.js',
   'sw.js',
   'live/runtime-config.js',

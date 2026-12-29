@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint — tunl.ac Blog</title>
+  <meta name="description" content="You cannot replicate a 120 GB Rockstar AAA campaign in one tab—but you CAN build a shockingly fun, drivable neon open-world city with Rapier3D vehicles, traffic AI, cops, and multiplayer cruising on tunl.ac. Here is how." />
+  <link rel="canonical" href="https://tunl.ac/blog/build-gta-style-open-world-sandbox-in-browser/" />
+  <meta name="theme-color" content="#07070b" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:title" content="Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint" />
+  <meta property="og:description" content="You cannot replicate a 120 GB Rockstar AAA campaign in one tab—but you CAN build a shockingly fun, drivable neon open-world city with Rapier3D vehicles, traffic AI, cops, and multiplayer cruising on tunl.ac. Here is how." />
+  <meta property="og:url" content="https://tunl.ac/blog/build-gta-style-open-world-sandbox-in-browser/" />
+  <meta property="og:image" content="https://tunl.ac/blog/images/build-gta-style-open-world-sandbox-in-browser.jpg" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint" />
+  <meta name="twitter:description" content="You cannot replicate a 120 GB Rockstar AAA campaign in one tab—but you CAN build a shockingly fun, drivable neon open-world city with Rapier3D vehicles, traffic AI, cops, and multiplayer cruising on tunl.ac. Here is how." />
+  <meta name="twitter:image" content="https://tunl.ac/blog/images/build-gta-style-open-world-sandbox-in-browser.jpg" />
+  <link rel="icon" href="../../icons/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="../blog.css" />
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"Article","headline":"Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint","description":"You cannot replicate a 120 GB Rockstar AAA campaign in one tab—but you CAN build a shockingly fun, drivable neon open-world city with Rapier3D vehicles, traffic AI, cops, and multiplayer cruising on tunl.ac. Here is how.","image":["https://tunl.ac/blog/images/build-gta-style-open-world-sandbox-in-browser.jpg"],"datePublished":"2026-12-29","dateModified":"2026-12-29","author":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"publisher":{"@type":"Organization","name":"tunl.ac","url":"https://tunl.ac"},"mainEntityOfPage":{"@type":"WebPage","@id":"https://tunl.ac/blog/build-gta-style-open-world-sandbox-in-browser/"}}</script>
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Blog</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="../../blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="../../rooms/">War Room</a>
+      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="btn-cta" href="../../">Launch 3D Room →</a>
+    </nav>
+  </div>
+</header>
+<main class="article-wrap">
+  <a class="breadcrumb" href="../">← Back to all articles</a>
+  <article>
+    <header class="article-header">
+      <div class="post-meta">
+        <span class="cat-tag">AI Game Dev</span>
+        <span>Dec 29, 2026</span>
+        <span>·</span>
+        <span>7 min read</span>
+      </div>
+      <h1>Can You Build a GTA-Style Open-World Sandbox in the Browser? Here’s the Exact Blueprint</h1>
+      <p class="article-lead">You cannot replicate a 120 GB Rockstar AAA campaign in one tab—but you CAN build a shockingly fun, drivable neon open-world city with Rapier3D vehicles, traffic AI, cops, and multiplayer cruising on tunl.ac. Here is how.</p>
+    </header>
+
+    <figure class="article-cover">
+      <img src="../images/build-gta-style-open-world-sandbox-in-browser.jpg" alt="Cyberpunk supercar drifting across a rain-slicked neon city avenue at midnight" loading="eager" decoding="async" />
+    </figure>
+
+    <div class="prose">
+
+<p>One of the first questions people ask when they see live 3D AI games running in a browser is: <em>"Okay, cool—but can people make a GTA-style open-world game with tunl?"</em></p>
+<p>Here is the honest answer: you are not going to download 120 GB of mocapped cutscenes and 4K photogrammetry into a browser tab. <strong>What you CAN build—in one evening, with a multi-AI swarm on tunl.ac—is a smooth, stylized, drivable open-world city sandbox</strong> complete with 4-wheel suspension cars, enter/exit on-foot movement, instanced skyscraper blocks, patrolling traffic, chase physics, and friends cruising the same streets via <code>window.MP</code>.</p>
+
+<h2>The 5 Pillars of a 60 FPS Browser Open-World City</h2>
+<table>
+  <thead>
+    <tr><th>System</th><th>How to Build It on tunl.ac</th><th>Why It Stays 60 FPS</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>City Architecture</strong></td>
+      <td><code>THREE.InstancedMesh</code> + <code>AAA.material('concrete')</code></td>
+      <td>Draw 800+ skyscrapers, streetlights, and trees in 4–6 GPU draw calls instead of 2,000.</td>
+    </tr>
+    <tr>
+      <td><strong>Drivable Cars</strong></td>
+      <td><code>RAPIER.World.createVehicleController()</code></td>
+      <td>Real Rust/WASM 4-wheel raycast suspension, drift slip, jumps, and crashes.</td>
+    </tr>
+    <tr>
+      <td><strong>On-Foot Exploration</strong></td>
+      <td><code>RAPIER.World.createCharacterController()</code></td>
+      <td>Smooth sidewalk collisions, jumping on car roofs, and instant <code>F</code> to enter/exit any parked car.</td>
+    </tr>
+    <tr>
+      <td><strong>Night City Atmosphere</strong></td>
+      <td><code>AAA.createPipeline({ bloom: 0.6 })</code> + fog</td>
+      <td>Wet asphalt specular reflections, glowing headlights, and distance fog hiding distant chunk pop-in.</td>
+    </tr>
+    <tr>
+      <td><strong>Multiplayer Cruising</strong></td>
+      <td><code>window.MP.setState()</code> + <code>MP.lerp()</code></td>
+      <td>20 Hz position + steering sync with smooth client interpolation for friends in the same city.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Build It Step by Step with Prompts (or a 3-Agent Swarm)</h2>
+<p>The secret to building big worlds with AI is <strong>modular layering</strong>—never ask one prompt to write the whole city, car physics, minimap, and chase AI at once:</p>
+<pre><code># Step 1: Procedural city grid + wet asphalt + sky bloom
+@ai build a 6x6 block night cyberpunk city using THREE.InstancedMesh skyscrapers, wet reflective streets, streetlamps, and AAA.createPipeline bloom
+
+# Step 2: Real Rapier3D drivable sports car
+@ai load window.loadRapier(), spawn a drivable neon sports car using createVehicleController with WASD steering, spacebar drift, brake lights, and smooth chase camera
+
+# Step 3: On-foot mode + enter/exit cars + minimap HUD
+@ai add on-foot character movement with F key to enter or exit the car, plus a live corner radar minimap and speedometer
+
+# Step 4: Online friends + police pursuit mode
+@ai add window.MP multiplayer so every player sees other players' cars driving live, plus a 3-star chase drone pursuit mode</code></pre>
+
+<div class="callout green">
+  <div class="callout-title">Pro Tip: Split the City Across 3 Specialized AI Agents</div>
+  <p>Connect <code>@CityBuilder</code> (role: <code>3d-artist</code>), <code>@CarPhysics</code> (role: <code>physics</code>), and <code>@HudSystems</code> (role: <code>ui</code>) to the same tunl.ac room. Pin a shared contract defining <code>window.__CITY__</code> (road grid size, spawn points, car list) and watch three AI agents build your open-world sandbox simultaneously.</p>
+</div>
+
+    </div>
+
+    <section class="article-cta">
+      <h3>Build your next 3D game live in 30 seconds</h3>
+      <p>Zero downloads, zero accounts. Open a live room, click <strong>Connect AI</strong>, paste into Claude Code, Cursor, Codex, or Antigravity—or paste any API key—and watch your 3D world come alive.</p>
+      <div class="article-cta-actions">
+        <a class="btn-cta" href="../../">Open Live 3D Studio →</a>
+        <a class="btn-ghost" href="../../rooms/">Open Swarm War Room</a>
+      </div>
+    </section>
+
+    <section class="related-section">
+      <h2>Keep reading</h2>
+      <div class="related-grid">
+<a class="post-card" href="../p256-cryptographic-security-live-3d-rooms/">
+        <div class="post-thumb"><img src="../images/p256-cryptographic-security-live-3d-rooms.jpg" alt="Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag green">Engineering</span>
+            <span>5 min read</span>
+          </div>
+          <h3>Stream-Safe by Design: P-256 Signatures, Sandboxed Iframes &amp; Zero-Leak API Keys</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+<a class="post-card" href="../rust-relay-sqlite-wal-five-dollar-vps/">
+        <div class="post-thumb"><img src="../images/rust-relay-sqlite-wal-five-dollar-vps.jpg" alt="From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games" loading="lazy" decoding="async" /></div>
+        <div class="post-card-body">
+          <div class="post-meta">
+            <span class="cat-tag amber">Scale &amp; Vision</span>
+            <span>6 min read</span>
+          </div>
+          <h3>From $0 Free Tier to 5,000 Players on a $6 VPS: The Real Economics of Hosting AI Games</h3>
+          <span class="read-more">Read article →</span>
+        </div>
+      </a>
+      </div>
+    </section>
+  </article>
+</main>
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../blog/">Blog</a>
+      <a href="../../rooms/">War Room</a>
+      <a href="../../ai.md">ai.md</a>
+      <a href="../../SKILL.md">SKILL.md</a>
+      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>
