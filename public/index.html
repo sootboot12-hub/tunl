@@ -443,12 +443,12 @@
 
   <!-- Connect AI Agent Modal / Mobile Bottom Sheet -->
   <div id="ai-backdrop" class="backdrop hidden"></div>
-  <div id="ai-modal" class="modal sheet hidden" role="dialog" aria-label="Connect AI agent">
+  <div id="ai-modal" class="modal sheet hidden" role="dialog" aria-label="Connect AI">
     <div class="sheet-handle" aria-hidden="true"><span></span></div>
     <div class="modal-head">
       <div class="modal-title-row">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="#bf94ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
-        <h2>Connect AI Agent</h2>
+        <h2>Connect AI</h2>
       </div>
       <button id="btn-close-ai" class="icon-btn" type="button" title="Close" aria-label="Close">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -457,60 +457,72 @@
     <div class="modal-body">
       <div class="agent-status-row">
         <span id="ai-modal-dot" class="dot warn"></span>
-        <span id="ai-modal-status">Waiting for AI agent to connect...</span>
+        <span id="ai-modal-status">Not connected yet</span>
         <span id="ai-modal-room" class="meta-pill mono" style="margin-left:auto;">LIVE-000000</span>
       </div>
 
       <div class="share-option ai-hero-box">
-        <div class="share-opt-top">
-          <strong>Session URL</strong>
-        </div>
-        <p class="help">
-          Paste this URL into <b>1 or multiple AI agents</b> (Antigravity, Claude Code, Codex, Cursor) to form a coordinated swarm with atomic task claims, locks &amp; shared contracts.
-        </p>
-        <div class="ai-url-row">
-          <input id="ai-session-url" class="ai-url-input mono" type="text" readonly />
-          <button id="btn-ai-toggle-reveal" class="icon-btn" type="button" title="Show/hide secret key" aria-label="Toggle visibility">
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
-          </button>
-          <button id="btn-ai-copy-url" class="btn primary sm" type="button">
-            <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
-            <span>Copy URL</span>
-          </button>
-        </div>
-        <p class="help warn-txt">Secret <code>#k=</code> stays masked on screen. Each tab gets its own session URL.</p>
-      </div>
-
-      <div class="row wrap">
-        <button id="btn-ai-new-session" class="btn secondary sm" type="button">
-          <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
-          <span>New URL</span>
+        <ol class="ai-steps">
+          <li><span class="ai-step-num">1</span><span>Click <b>Copy for AI</b> below</span></li>
+          <li><span class="ai-step-num">2</span><span>Paste into <b>Claude Code, Cursor, Codex, or Antigravity</b></span></li>
+          <li><span class="ai-step-num">3</span><span>Type <code>@ai</code> in chat here to build live</span></li>
+        </ol>
+        <button id="btn-ai-copy-url" class="btn primary ai-copy-cta" type="button">
+          <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          <span>Copy for AI</span>
         </button>
-        <button id="btn-ai-copy-cli" class="btn secondary sm" type="button">
-          <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          <span>Copy CLI</span>
-        </button>
-        <button id="btn-ai-open-api" class="btn ghost sm" type="button">
-          <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
-          <span>API Key</span>
-        </button>
-        <a id="btn-ai-war-room" class="btn ghost sm hidden" href="./rooms/" target="_blank" rel="noopener">
-          <span>War Room ↗</span>
-        </a>
+        <p class="help ai-tip">Tip: Paste the same link into 2+ AIs so they build together. Keep it private.</p>
       </div>
 
       <div id="ai-swarm-wrap" class="ai-recent-wrap hidden">
         <div class="group-title">
-          <span>Connected Swarm</span>
+          <span>Connected AIs</span>
           <span id="ai-swarm-code" class="mono"></span>
         </div>
         <div id="ai-swarm-list" class="ai-recent-list"></div>
       </div>
 
-      <div id="ai-recent-wrap" class="ai-recent-wrap hidden">
-        <div class="group-title">Recent sessions</div>
-        <div id="ai-recent-list" class="ai-recent-list"></div>
-      </div>
+      <div class="ai-or-divider"><span>or</span></div>
+
+      <button id="btn-ai-open-api" class="share-pill ai-api-pill" type="button">
+        <span class="set-ic ic-api" aria-hidden="true">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+        </span>
+        <span class="set-copy">
+          <span class="set-title">Use an API Key instead</span>
+          <span class="set-sub">Gemini, OpenAI, Claude, or OpenRouter</span>
+        </span>
+        <svg class="ic share-copy-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
+
+      <details class="ai-more">
+        <summary>More options</summary>
+        <div class="ai-more-body">
+          <div class="ai-url-row">
+            <input id="ai-session-url" class="ai-url-input mono" type="text" readonly />
+            <button id="btn-ai-toggle-reveal" class="icon-btn" type="button" title="Show/hide secret key" aria-label="Toggle visibility">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
+          <div class="row wrap">
+            <button id="btn-ai-copy-cli" class="btn secondary sm" type="button">
+              <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              <span>Terminal command</span>
+            </button>
+            <button id="btn-ai-new-session" class="btn secondary sm" type="button">
+              <svg class="ic ic-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+              <span>New room link</span>
+            </button>
+            <a id="btn-ai-war-room" class="btn ghost sm hidden" href="./rooms/" target="_blank" rel="noopener">
+              <span>War Room ↗</span>
+            </a>
+          </div>
+          <div id="ai-recent-wrap" class="ai-recent-wrap hidden">
+            <div class="group-title">Recent sessions</div>
+            <div id="ai-recent-list" class="ai-recent-list"></div>
+          </div>
+        </div>
+      </details>
     </div>
   </div>
 

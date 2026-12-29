@@ -1564,12 +1564,10 @@ async function bootHostMode() {
 
     // Connect AI Modal + Settings Local AI fields
     const statusText = onlineAgents.length >= 2
-      ? `${onlineAgents.length} AI agents connected (${onlineAgents.map((a) => a.name).join(', ')})`
+      ? `${onlineAgents.length} AIs connected (${onlineAgents.map((a) => a.name).join(', ')})`
       : onlineAgents.length === 1
-        ? `${onlineAgents[0].name} connected to ${state.roomCode}`
-        : state.coordCode
-          ? `Swarm ${state.coordCode} ready — waiting for AI agents...`
-          : 'Waiting for AI agent to connect...';
+        ? `${onlineAgents[0].name} is connected`
+        : 'Not connected yet';
     const dotClass = `dot ${onlineAgents.length > 0 ? 'connected' : 'warn'}`;
 
     if ($('ai-modal-dot')) $('ai-modal-dot').className = dotClass;
@@ -3320,15 +3318,20 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     if (!state.coordCode || !state.coordJoinKey) {
       await ensureCoordRoom();
     }
-    const ok = await copyToClipboard(getAgentSessionUrl());
+    const promptText = `Connect to my live tunl.ac 3D room: ${getAgentSessionUrl()}`;
+    const ok = await copyToClipboard(promptText);
     if (!ok) return showToast('Could not copy to clipboard', true);
     if (btn) {
       const labelEl = btn.querySelector('span') || btn;
       const prev = labelEl.textContent;
-      labelEl.textContent = 'Copied ✓';
-      setTimeout(() => { labelEl.textContent = prev; }, 1800);
+      btn.classList.add('is-copied');
+      labelEl.textContent = 'Copied ✓ — now paste into your AI';
+      setTimeout(() => {
+        btn.classList.remove('is-copied');
+        labelEl.textContent = prev;
+      }, 2800);
     }
-    showToast(`Copied ${state.roomCode} swarm URL — paste into 1 or more AI agents!`);
+    showToast('Copied! Paste into Claude Code, Cursor, Codex, or Antigravity');
   }
 
   $('btn-open-settings').addEventListener('click', () => openDrawer());
