@@ -703,6 +703,63 @@ async function bootViewerMode() {
   }
 
   const viewerAppliedPatchIds = new Set();
+  const viewerBufferedPatches = new Map(); // baseVersion -> render_patch payload
+  let viewerGapTimer = null;
+
+  function getViewerHeadVersion() {
+    if (pendingFullVersion !== null) {
+      return pendingPatches.length > 0
+        ? pendingPatches[pendingPatches.length - 1].version
+        : pendingFullVersion;
+    }
+    return loadedVersion;
+  }
+
+  function drainViewerBufferedPatches() {
+    let drained = false;
+    while (true) {
+      const head = getViewerHeadVersion();
+      if (!viewerBufferedPatches.has(head)) break;
+      const nextP = viewerBufferedPatches.get(head);
+      viewerBufferedPatches.delete(head);
+      const pid = String(nextP?.patchId || '');
+      if (pid && viewerAppliedPatchIds.has(pid)) continue;
+      const ok = applyHotPatch({
+        css: nextP.css,
+        js: nextP.js,
+        version: nextP.meta.version,
+        baseVersion: nextP.baseVersion,
+        fallbackHtml: nextP.html,
+      });
+      if (!ok) {
+        viewerBufferedPatches.set(head, nextP);
+        break;
+      }
+      if (pid) viewerAppliedPatchIds.add(pid);
+      drained = true;
+      showToast(`v${nextP.meta.version} patched — @${nextP.meta.author}`);
+    }
+    const curHead = getViewerHeadVersion();
+    for (const [bVer, p] of viewerBufferedPatches.entries()) {
+      if (Number(p?.meta?.version) <= curHead) viewerBufferedPatches.delete(bVer);
+    }
+    if (viewerBufferedPatches.size === 0 && viewerGapTimer) {
+      clearTimeout(viewerGapTimer);
+      viewerGapTimer = null;
+    }
+    return drained;
+  }
+
+  function scheduleViewerGapResync() {
+    if (viewerGapTimer) return;
+    viewerGapTimer = setTimeout(() => {
+      viewerGapTimer = null;
+      if (viewerBufferedPatches.size > 0) {
+        transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
+        showToast('Syncing latest 3D version...');
+      }
+    }, 250);
+  }
 
   async function handleSigned(packet) {
     let env = null;
@@ -729,6 +786,7 @@ async function bootViewerMode() {
       renderBuildOverlay(payload.activeBuild, false);
       if (payload.html && (payload.currentVersion !== loadedVersion || loadedVersion < 0)) {
         renderFullSeamless(payload.html, payload.currentVersion);
+        drainViewerBufferedPatches();
       }
       if (Array.isArray(payload.chat)) {
         payload.chat.forEach(appendChatRow);
@@ -763,9 +821,21 @@ async function bootViewerMode() {
       if (applied) {
         if (pid) viewerAppliedPatchIds.add(pid);
         showToast(`v${payload.meta.version} patched — @${payload.meta.author}`);
+        drainViewerBufferedPatches();
       } else {
-        transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
-        showToast('Syncing latest 3D version...');
+        const baseVer = Number(payload.baseVersion);
+        const headVer = getViewerHeadVersion();
+        if (Number.isFinite(baseVer) && baseVer > headVer && headVer >= 0) {
+          // Out-of-order future patch: buffer briefly before requesting full resync
+          if (viewerBufferedPatches.size >= 32) {
+            viewerBufferedPatches.delete(viewerBufferedPatches.keys().next().value);
+          }
+          viewerBufferedPatches.set(baseVer, payload);
+          scheduleViewerGapResync();
+        } else {
+          transport.send({ type: 'sync_req', room: paramRoom, pk: paramPk });
+          showToast('Syncing latest 3D version...');
+        }
       }
       return;
     }
@@ -775,6 +845,7 @@ async function bootViewerMode() {
       if (pid) viewerAppliedPatchIds.add(pid);
       renderBuildOverlay(null);
       renderFullSeamless(payload.html, payload.meta.version);
+      drainViewerBufferedPatches();
       showToast(`v${payload.meta.version} live — @${payload.meta.author}`);
     }
   }

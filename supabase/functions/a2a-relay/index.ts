@@ -1575,10 +1575,16 @@ Deno.serve(async (req: Request) => {
             Date.now(),
             true,
           );
+          const nextRev = Math.max(1, Number(t.assignment_rev || 1)) + 1;
           await sb
             .schema('tunl')
             .from('coord_tasks')
-            .update({ status: 'open', assignee: nextAssignee, updated_at: new Date().toISOString() })
+            .update({
+              status: 'open',
+              assignee: nextAssignee,
+              assignment_rev: nextRev,
+              updated_at: new Date().toISOString(),
+            })
             .eq('id', t.id)
             .eq('channel_id', auth.channel.id);
           await broadcastRealtimeWakeup(auth.channel.code, 'coord', {
@@ -1586,6 +1592,7 @@ Deno.serve(async (req: Request) => {
             task_id: t.id,
             from: updatedPeer.name,
             to: nextAssignee,
+            assignment_rev: nextRev,
             reason: 'disconnected',
           });
         }
@@ -1715,48 +1722,34 @@ Deno.serve(async (req: Request) => {
 
       if (body.claim === true) {
         const claimant = body.assignee ? cleanPeerName(body.assignee) : auth.actorName;
-        // Enforce prerequisite dependencies + prevent re-claiming already in_progress tasks
-        const { data: allChannelTasks } = await sb
-          .schema('tunl')
-          .from('coord_tasks')
-          .select('id, status, assignee, depends_on')
-          .eq('channel_id', auth.channel.id);
-        const taskList = (allChannelTasks ?? []) as Record<string, unknown>[];
-        const targetTask = taskList.find((t) => String(t.id) === taskId);
-        if (!targetTask) return errResp('task not found', 404);
-        const missingDeps = getUnmetDependencies(targetTask, taskList);
-        if (missingDeps.length > 0) {
-          return errResp(
-            `task is waiting on prerequisite task(s): ${missingDeps.join(', ')}`,
-            409,
-            { task: targetTask, blocked_by: missingDeps },
-          );
-        }
-        if (String(targetTask.status) === 'in_progress' && body.reclaim !== true) {
-          return errResp(
-            `task already claimed by ${targetTask.assignee || 'another agent'} (status: in_progress)`,
-            409,
-            { task: targetTask },
-          );
-        }
+        // Single-transaction PostgreSQL claim validation (assignee + open/blocked + depends_on)
         const { data: claimedRows, error: claimErr } = await sb
           .schema('tunl')
           .rpc('claim_coord_task', {
             p_channel_id: auth.channel.id,
             p_task_id: taskId,
             p_peer_name: claimant,
+            p_allow_reclaim: body.reclaim === true,
           });
         if (claimErr) return errResp(claimErr.message, 500);
         const claimed = Array.isArray(claimedRows) ? claimedRows[0] : claimedRows;
         if (!claimed) {
-          const { data: existing } = await sb
+          const { data: allChannelTasks } = await sb
             .schema('tunl')
             .from('coord_tasks')
             .select('*')
-            .eq('id', taskId)
-            .eq('channel_id', auth.channel.id)
-            .maybeSingle();
+            .eq('channel_id', auth.channel.id);
+          const taskList = (allChannelTasks ?? []) as Record<string, unknown>[];
+          const existing = taskList.find((t) => String(t.id) === taskId);
           if (!existing) return errResp('task not found', 404);
+          const missingDeps = getUnmetDependencies(existing, taskList);
+          if (missingDeps.length > 0) {
+            return errResp(
+              `task is waiting on prerequisite task(s): ${missingDeps.join(', ')}`,
+              409,
+              { task: existing, blocked_by: missingDeps },
+            );
+          }
           return errResp(
             `task already claimed by ${existing.assignee || 'another agent'} (status: ${existing.status})`,
             409,
@@ -1813,6 +1806,26 @@ Deno.serve(async (req: Request) => {
         }
         if (body.result_summary !== undefined || body.summary !== undefined) {
           patch.result_summary = String(body.result_summary ?? body.summary ?? '').trim().slice(0, 4000);
+        }
+
+        // Bump assignment_rev when reopening a task or changing its assignee so agents re-queue reliably
+        if (patch.status === 'open' || patch.assignee !== undefined) {
+          const { data: curRow } = await sb
+            .schema('tunl')
+            .from('coord_tasks')
+            .select('status, assignee, assignment_rev')
+            .eq('id', taskId)
+            .eq('channel_id', auth.channel.id)
+            .maybeSingle();
+          if (curRow) {
+            const reopened = patch.status === 'open' && String(curRow.status || '') !== 'open';
+            const reassigned =
+              patch.assignee !== undefined &&
+              String(curRow.assignee || '').toLowerCase() !== String(patch.assignee || '').toLowerCase();
+            if (reopened || reassigned) {
+              patch.assignment_rev = Math.max(1, Number(curRow.assignment_rev || 1)) + 1;
+            }
+          }
         }
 
         const { data: row, error } = await sb

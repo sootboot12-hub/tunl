@@ -84,6 +84,10 @@ pub struct CoordPeer {
     pub created_at: DateTime<Utc>,
 }
 
+fn default_assignment_rev() -> i64 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoordTask {
     pub id: String,
@@ -96,6 +100,8 @@ pub struct CoordTask {
     pub created_by: String,
     pub owned_paths: Vec<String>,
     pub depends_on: Vec<String>,
+    #[serde(default = "default_assignment_rev")]
+    pub assignment_rev: i64,
     pub result_summary: String,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -1051,6 +1057,8 @@ fn reassign_orphaned_tasks_for_peer(
         );
         room.tasks[idx].status = "open".to_string();
         room.tasks[idx].assignee = next_assignee.clone();
+        room.tasks[idx].assignment_rev = room.tasks[idx].assignment_rev.max(1) + 1;
+        let next_rev = room.tasks[idx].assignment_rev;
         room.tasks[idx].updated_at = now;
         room.updated_at = now;
 
@@ -1073,6 +1081,7 @@ fn reassign_orphaned_tasks_for_peer(
             "task_id": task_id,
             "from": peer_name,
             "to": next_assignee,
+            "assignment_rev": next_rev,
             "reason": reason,
         }));
     }
@@ -1527,6 +1536,7 @@ async fn create_room_handler(
                             .collect()
                     })
                     .unwrap_or_default(),
+                assignment_rev: 1,
                 result_summary: String::new(),
                 created_at: now,
                 updated_at: now,
@@ -2320,6 +2330,7 @@ async fn create_tasks_handler(
             created_by: actor_name.clone(),
             owned_paths,
             depends_on,
+            assignment_rev: 1,
             result_summary: String::new(),
             created_at: now,
             updated_at: now,
@@ -2441,6 +2452,8 @@ async fn update_task_handler(
             }
         }
     } else {
+        let prev_status = room.tasks[t_idx].status.clone();
+        let prev_assignee = room.tasks[t_idx].assignee.clone();
         let mut status_changed_to: Option<String> = None;
         if let Some(st) = body.get("status").and_then(|v| v.as_str()) {
             let s = st.trim().to_ascii_lowercase();
@@ -2464,6 +2477,15 @@ async fn update_task_handler(
                 Value::String(s) => Some(clean_peer_name(s, "")),
                 _ => room.tasks[t_idx].assignee.clone(),
             };
+        }
+        let reopened = room.tasks[t_idx].status == "open" && prev_status != "open";
+        let reassigned = match (&prev_assignee, &room.tasks[t_idx].assignee) {
+            (Some(a), Some(b)) => !a.eq_ignore_ascii_case(b),
+            (None, None) => false,
+            _ => true,
+        };
+        if reopened || reassigned {
+            room.tasks[t_idx].assignment_rev = room.tasks[t_idx].assignment_rev.max(1) + 1;
         }
         if let Some(title) = body.get("title").and_then(|v| v.as_str()) {
             let s: String = title.trim().chars().take(160).collect();
@@ -2496,15 +2518,22 @@ async fn update_task_handler(
                     .map(|(i, _)| i)
                     .collect();
                 for u_idx in newly_ready {
+                    let mut bumped = false;
                     if room.tasks[u_idx].status == "blocked" {
                         room.tasks[u_idx].status = "open".to_string();
+                        bumped = true;
                     }
                     if room.tasks[u_idx].assignee.is_none() {
                         let ut = room.tasks[u_idx].title.clone();
                         let ud = room.tasks[u_idx].description.clone();
                         let up = room.tasks[u_idx].owned_paths.clone();
-                        room.tasks[u_idx].assignee =
-                            pick_best_available_peer(room, &ut, &ud, &up, None, None, now, false);
+                        if let Some(next_peer) = pick_best_available_peer(room, &ut, &ud, &up, None, None, now, false) {
+                            room.tasks[u_idx].assignee = Some(next_peer);
+                            bumped = true;
+                        }
+                    }
+                    if bumped {
+                        room.tasks[u_idx].assignment_rev = room.tasks[u_idx].assignment_rev.max(1) + 1;
                     }
                     room.tasks[u_idx].updated_at = now;
                     unblocked_tasks.push(room.tasks[u_idx].id.clone());
@@ -3043,6 +3072,7 @@ mod tests {
                     created_by: "host".to_string(),
                     owned_paths: Vec::new(),
                     depends_on: Vec::new(),
+                    assignment_rev: 1,
                     result_summary: String::new(),
                     created_at: now,
                     updated_at: now,
@@ -3058,6 +3088,7 @@ mod tests {
                     created_by: "host".to_string(),
                     owned_paths: Vec::new(),
                     depends_on: vec!["tsk_base".to_string()],
+                    assignment_rev: 1,
                     result_summary: String::new(),
                     created_at: now,
                     updated_at: now,
@@ -3078,11 +3109,13 @@ mod tests {
         // 2. Dependency check blocks tsk_dep while tsk_base is in_progress
         assert_eq!(unmet_dependencies(&room.tasks[1], &room.tasks), vec!["tsk_base".to_string()]);
 
-        // 3. Disconnect reassignment hands Newton's in_progress task to idle Lux
+        // 3. Disconnect reassignment hands Newton's in_progress task to idle Lux & bumps assignment_rev
         let evs = reassign_orphaned_tasks_for_peer(&mut room, "Newton", "disconnected", now);
         assert_eq!(evs.len(), 1);
         assert_eq!(room.tasks[0].status, "open");
         assert_eq!(room.tasks[0].assignee.as_deref(), Some("Lux"));
+        assert_eq!(room.tasks[0].assignment_rev, 2);
+        assert_eq!(evs[0]["assignment_rev"].as_i64(), Some(2));
 
         // 4. Once tsk_base is done, tsk_dep has 0 unmet dependencies
         room.tasks[0].status = "done".to_string();

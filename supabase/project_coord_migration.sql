@@ -34,10 +34,14 @@ create table if not exists tunl.coord_tasks (
   created_by text not null,
   owned_paths jsonb not null default '[]'::jsonb,
   depends_on jsonb not null default '[]'::jsonb,
+  assignment_rev integer not null default 1,
   result_summary text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table tunl.coord_tasks
+  add column if not exists assignment_rev integer not null default 1;
 
 create index if not exists idx_tunl_coord_tasks_channel
   on tunl.coord_tasks (channel_id, status, created_at asc);
@@ -80,11 +84,14 @@ alter table tunl.coord_tasks enable row level security;
 alter table tunl.coord_messages enable row level security;
 alter table tunl.coord_context enable row level security;
 
--- 7. Atomic task claim RPC (prevents two AI agents from claiming the same task simultaneously)
+-- 7. Atomic transactional task claim RPC (serializes per room, enforces assignee,
+--    open/blocked status, and prerequisite `depends_on` completion inside ONE transaction)
+drop function if exists tunl.claim_coord_task(uuid, text, text);
 create or replace function tunl.claim_coord_task(
   p_channel_id uuid,
   p_task_id text,
-  p_peer_name text
+  p_peer_name text,
+  p_allow_reclaim boolean default false
 )
 returns setof tunl.coord_tasks
 language plpgsql
@@ -92,21 +99,38 @@ security definer
 set search_path = tunl
 as $$
 begin
+  -- Serialize claims & dependency checks per channel inside this single transaction
+  perform pg_advisory_xact_lock(hashtext(p_channel_id::text));
+
   return query
-  update tunl.coord_tasks
+  update tunl.coord_tasks t
   set
     assignee = p_peer_name,
     status = 'in_progress',
     updated_at = now()
-  where id = p_task_id
-    and channel_id = p_channel_id
+  where t.id = p_task_id
+    and t.channel_id = p_channel_id
     and (
-      assignee is null
-      or lower(assignee) = lower(p_peer_name)
+      t.assignee is null
+      or lower(t.assignee) = lower(p_peer_name)
     )
-    and status in ('open', 'blocked', 'in_progress')
-  returning *;
+    and (
+      t.status in ('open', 'blocked')
+      or (p_allow_reclaim and t.status = 'in_progress')
+    )
+    and not exists (
+      select 1
+      from jsonb_array_elements_text(coalesce(t.depends_on, '[]'::jsonb)) as dep(dep_id)
+      where not exists (
+        select 1
+        from tunl.coord_tasks prereq
+        where prereq.channel_id = p_channel_id
+          and prereq.id = dep.dep_id
+          and prereq.status = 'done'
+      )
+    )
+  returning t.*;
 end;
 $$;
 
-grant execute on function tunl.claim_coord_task(uuid, text, text) to service_role;
+grant execute on function tunl.claim_coord_task(uuid, text, text, boolean) to service_role;

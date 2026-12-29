@@ -293,12 +293,22 @@ let coordSnapshot = {
   latest_seq: 0,
 };
 let activeTaskId = null;
-const seenTaskIds = new Set();
+const seenTaskRevs = new Map(); // taskId -> revKey (allows reliable redelivery on reopen / transfer!)
 const deliveredPromptIds = new Set();
 const livePeers = new Map(); // agentId -> { agentId, agentName, role, lastSeen }
 
+function taskRevKey(t) {
+  const rev = Number(t?.assignment_rev || 0);
+  const assignee = String(t?.assignee || '').trim().toLowerCase();
+  const updated = String(t?.updated_at || '');
+  return rev > 0 ? `r${rev}:${assignee}` : `${assignee}:${updated}`;
+}
+
 function promptKey(p) {
-  return String(p?.taskId || p?.id || '');
+  if (p?.taskId) {
+    return `${p.taskId}@${p.assignmentRev || ''}`;
+  }
+  return String(p?.id || '');
 }
 
 function areTaskDepsMet(task, allTasks) {
@@ -350,17 +360,19 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
     if (mineInProgress) activeTaskId = String(mineInProgress.id);
   }
 
-  // Prune pendingPrompts whose server task is no longer open or was assigned to another agent
+  // Prune pendingPrompts whose server task is no longer open, reassigned, or superseded by a newer revision
   for (let i = pendingPrompts.length - 1; i >= 0; i--) {
     const tid = String(pendingPrompts[i]?.taskId || '');
     if (!tid) continue;
     const srv = byId.get(tid);
     if (!srv) continue;
     const srvAssignee = String(srv.assignee || '').trim().toLowerCase();
+    const srvRev = taskRevKey(srv);
     if (
       srv.status !== 'open' ||
       (srvAssignee && srvAssignee !== meLc) ||
-      !areTaskDepsMet(srv, allTasks)
+      !areTaskDepsMet(srv, allTasks) ||
+      (pendingPrompts[i].assignmentRev && pendingPrompts[i].assignmentRev !== srvRev)
     ) {
       pendingPrompts.splice(i, 1);
     }
@@ -369,34 +381,37 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
   let hasNewTask = false;
   for (const t of allTasks) {
     const tid = String(t.id);
+    const revKey = taskRevKey(t);
     if (t.status !== 'open') {
-      seenTaskIds.add(tid);
+      seenTaskRevs.set(tid, revKey);
       continue;
     }
     const assignee = String(t.assignee || '').trim();
     if (assignee && assignee.toLowerCase() !== meLc) {
-      // Do NOT add to seenTaskIds — if that peer disconnects and this task is reassigned to us, we want it!
+      // Assigned to another agent at this revision — do not queue
+      seenTaskRevs.set(tid, revKey);
       continue;
     }
     // Dependency-aware execution: keep waiting until all prerequisite tasks are `done`
     if (!areTaskDepsMet(t, allTasks)) {
       continue;
     }
-    if (seenTaskIds.has(tid) || tid === activeTaskId) continue;
-    // Skip unassigned tasks we created ourselves (unless explicitly assigned to us)
-    if (!assignee && String(t.created_by || '').toLowerCase() === meLc) {
-      seenTaskIds.add(tid);
+    if (seenTaskRevs.get(tid) === revKey || tid === activeTaskId) continue;
+    // Skip unassigned tasks we created ourselves at their initial revision (still allows later reassignment back to us!)
+    if (!assignee && Number(t.assignment_rev || 1) <= 1 && String(t.created_by || '').toLowerCase() === meLc) {
+      seenTaskRevs.set(tid, revKey);
       continue;
     }
-    // Skip if already queued by taskId
-    if (pendingPrompts.some((p) => String(p.taskId || '') === tid)) {
-      seenTaskIds.add(tid);
+    // Skip if already queued at the same revision
+    if (pendingPrompts.some((p) => String(p.taskId || '') === tid && p.assignmentRev === revKey)) {
+      seenTaskRevs.set(tid, revKey);
       continue;
     }
-    seenTaskIds.add(tid);
+    seenTaskRevs.set(tid, revKey);
     pendingPrompts.push({
-      id: tid,
+      id: `${tid}@${revKey}`,
       taskId: tid,
+      assignmentRev: revKey,
       prompt: t.description ? `${t.title}\n${t.description}` : t.title,
       author: t.created_by || 'swarm',
       source: 'swarm',
@@ -406,7 +421,7 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
     });
     hasNewTask = true;
     const tag = isJoin ? 'SWARM ASSIGNED ON JOIN' : 'SWARM TASK';
-    console.log(`\n[${tag} ${tid}] from @${t.created_by || 'swarm'}: ${t.title}`);
+    console.log(`\n[${tag} ${tid} ${revKey}] from @${t.created_by || 'swarm'}: ${t.title}`);
   }
   return hasNewTask;
 }
@@ -847,13 +862,115 @@ let closing = false;
 const chunkBuffers = new Map();
 const seenIds = new Set();
 const appliedPatchIds = new Set();
+const bufferedPatches = new Map(); // baseVersion -> out-of-order render_patch payload
+const versionWaiters = []; // { targetVer, resolve, timer }
 const pendingRelayAcks = new Map(); // ref -> { resolve, reject, timer }
 const pendingRenderAcks = new Map(); // patchId -> { resolve, reject, timer }
+let liveJoinRef = null;
+let gapResyncTimer = null;
+let lastGapSyncAt = 0;
 let hostSeenAt = 0;
 let patchSeq = 0;
 
 function makePatchId() {
   return `p_${agentId}_${++patchSeq}_${Date.now().toString(36)}`;
+}
+
+function notifyVersionWaiters() {
+  for (let i = versionWaiters.length - 1; i >= 0; i--) {
+    const w = versionWaiters[i];
+    if (currentHtml && currentVersion >= w.targetVer) {
+      clearTimeout(w.timer);
+      versionWaiters.splice(i, 1);
+      w.resolve(true);
+    }
+  }
+}
+
+function scheduleGapResync(delayMs = 220) {
+  if (gapResyncTimer) return;
+  gapResyncTimer = setTimeout(() => {
+    gapResyncTimer = null;
+    const stillMissing = bufferedPatches.size > 0 || versionWaiters.length > 0;
+    if (!stillMissing || !ws || ws.readyState !== 1) return;
+    const now = Date.now();
+    if (now - lastGapSyncAt < 350) {
+      scheduleGapResync(350);
+      return;
+    }
+    lastGapSyncAt = now;
+    wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
+  }, delayMs);
+}
+
+function drainBufferedPatches() {
+  while (currentHtml && bufferedPatches.has(currentVersion)) {
+    const nextP = bufferedPatches.get(currentVersion);
+    bufferedPatches.delete(currentVersion);
+    const pid = String(nextP?.patchId || '');
+    if (pid && appliedPatchIds.has(pid)) continue;
+    const nextVer = Number(nextP?.meta?.version);
+    if (Number.isFinite(nextVer) && nextVer <= currentVersion) continue;
+    const merged = nextP.html || mergePatch(currentHtml, { css: nextP.css, js: nextP.js, version: nextP.meta.version });
+    if (pid) appliedPatchIds.add(pid);
+    recordVersion(nextP.meta, merged);
+  }
+  for (const [bVer, p] of bufferedPatches.entries()) {
+    if (Number(p?.meta?.version) <= currentVersion) bufferedPatches.delete(bVer);
+  }
+  if (bufferedPatches.size === 0 && gapResyncTimer && versionWaiters.length === 0) {
+    clearTimeout(gapResyncTimer);
+    gapResyncTimer = null;
+  }
+  notifyVersionWaiters();
+}
+
+function applyIncomingPatch(payload) {
+  const pid = String(payload.patchId || '');
+  if (pid && appliedPatchIds.has(pid)) return;
+  if (payload.html) {
+    if (pid) appliedPatchIds.add(pid);
+    recordVersion(payload.meta, payload.html);
+    drainBufferedPatches();
+    return;
+  }
+  const baseVer = Number(payload.baseVersion);
+  const nextVer = Number(payload.meta?.version);
+  if (Number.isFinite(nextVer) && nextVer <= currentVersion) return;
+
+  if (currentHtml && Number.isFinite(baseVer) && baseVer === currentVersion) {
+    const merged = mergePatch(currentHtml, { css: payload.css, js: payload.js, version: payload.meta.version });
+    if (pid) appliedPatchIds.add(pid);
+    recordVersion(payload.meta, merged);
+    drainBufferedPatches();
+    return;
+  }
+
+  // Out-of-order or missing base version: NEVER silently merge onto stale currentHtml!
+  // Buffer by baseVersion and automatically trigger sync_req if the missing predecessor doesn't arrive.
+  if (Number.isFinite(baseVer)) {
+    if (bufferedPatches.size >= 64) {
+      bufferedPatches.delete(bufferedPatches.keys().next().value);
+    }
+    bufferedPatches.set(baseVer, payload);
+  }
+  scheduleGapResync(220);
+}
+
+function waitForLocalVersion(targetVer, timeoutMs = 4500) {
+  if (!Number.isFinite(targetVer) || (currentHtml && currentVersion >= targetVer)) {
+    return Promise.resolve(true);
+  }
+  scheduleGapResync(180);
+  return new Promise((resolve) => {
+    const waiter = { targetVer, resolve, timer: null };
+    waiter.timer = setTimeout(() => {
+      const idx = versionWaiters.indexOf(waiter);
+      if (idx !== -1) versionWaiters.splice(idx, 1);
+      resolve(Boolean(currentHtml && currentVersion >= targetVer));
+    }, timeoutMs);
+    versionWaiters.push(waiter);
+  });
 }
 
 function rejectPendingDeliveries(reason) {
@@ -915,7 +1032,7 @@ async function claimNextPromptAtomically({ allowParallel = false } = {}) {
       const srvTask = allTasks.find((t) => String(t.id) === String(p.taskId));
       if (srvTask && !areTaskDepsMet(srvTask, allTasks)) {
         // Prerequisite task not done yet — do not claim prematurely
-        seenTaskIds.delete(String(p.taskId));
+        seenTaskRevs.delete(String(p.taskId));
         continue;
       }
       try {
@@ -930,7 +1047,7 @@ async function claimNextPromptAtomically({ allowParallel = false } = {}) {
         if (err.status === 409 || err.status === 404) {
           if (Array.isArray(err.data?.blocked_by) && err.data.blocked_by.length > 0) {
             // Re-unlock automatically when prerequisite completes
-            seenTaskIds.delete(String(p.taskId));
+            seenTaskRevs.delete(String(p.taskId));
           }
           console.log(`[tunl-agent] Skipped task ${p.taskId} (${err.message})`);
           continue;
@@ -1255,14 +1372,16 @@ async function handleIncoming(msg) {
       }
       if (p.taskId) {
         const tid = String(p.taskId);
+        const revKey = p.assignmentRev ? String(p.assignmentRev) : `r1:${String(p.targetAgent || '').toLowerCase()}`;
         if (
-          seenTaskIds.has(tid) ||
+          seenTaskRevs.get(tid) === revKey ||
           tid === activeTaskId ||
           pendingPrompts.some((x) => String(x.taskId || '') === tid)
         ) {
           return;
         }
-        seenTaskIds.add(tid);
+        seenTaskRevs.set(tid, revKey);
+        p.assignmentRev = revKey;
       }
       if (p.id !== undefined && p.id !== null) {
         const pid = String(p.id);
@@ -1287,6 +1406,7 @@ async function handleIncoming(msg) {
           createdAt: Date.now(),
         };
         recordVersion(meta, env.payload.html);
+        drainBufferedPatches();
       }
     } else if (env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
       if (env.payload.authoritative) hostSeenAt = Date.now();
@@ -1294,21 +1414,10 @@ async function handleIncoming(msg) {
       if (pid && appliedPatchIds.has(pid)) return;
       if (pid) appliedPatchIds.add(pid);
       recordVersion(env.payload.meta, env.payload.html);
+      drainBufferedPatches();
     } else if (env.type === 'render_patch' && env.payload?.meta) {
       if (env.payload.authoritative) hostSeenAt = Date.now();
-      const pid = String(env.payload.patchId || '');
-      if (pid && appliedPatchIds.has(pid)) return;
-      if (pid) appliedPatchIds.add(pid);
-      if (env.payload.html) {
-        recordVersion(env.payload.meta, env.payload.html);
-      } else if (currentHtml) {
-        const baseObj = versions.find((v) => v.version === Number(env.payload.baseVersion));
-        const baseHtml = baseObj?.html || currentHtml;
-        const merged = mergePatch(baseHtml, { css: env.payload.css, js: env.payload.js, version: env.payload.meta.version });
-        recordVersion(env.payload.meta, merged);
-      } else {
-        wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
-      }
+      applyIncomingPatch(env.payload);
     } else if (env.type === 'chat' && env.payload) {
       chatLog.push(env.payload);
       if (chatLog.length > 50) chatLog.shift();
@@ -1319,11 +1428,13 @@ async function handleIncoming(msg) {
 function connectWs() {
   if (closing) return;
   wsStatus = 'connecting';
+  liveJoinRef = null;
   const sep = WS_URL.includes('?') ? '&' : '?';
   const shardedWsUrl = /[?&]room=/.test(WS_URL) ? WS_URL : `${WS_URL}${sep}room=live:${encodeURIComponent(roomCode)}`;
   ws = new WebSocket(shardedWsUrl);
   ws.addEventListener('open', () => {
-    ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: true } } }, ref: String(wsRef++) }));
+    liveJoinRef = String(wsRef++);
+    ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: true } } }, ref: liveJoinRef }));
     if (coordTopic) {
       ws.send(JSON.stringify({ topic: coordTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
     }
@@ -1335,23 +1446,32 @@ function connectWs() {
   ws.addEventListener('message', (ev) => {
     try {
       const f = JSON.parse(String(ev.data || '{}'));
-      if (f.event === 'phx_reply' && f.ref !== undefined && f.ref !== null) {
-        const refKey = String(f.ref);
-        const pendingAck = pendingRelayAcks.get(refKey);
-        if (pendingAck) {
+      if (f.event === 'phx_reply') {
+        const refKey = f.ref !== undefined && f.ref !== null ? String(f.ref) : '';
+        if (refKey && pendingRelayAcks.has(refKey)) {
+          const pendingAck = pendingRelayAcks.get(refKey);
           clearTimeout(pendingAck.timer);
           pendingRelayAcks.delete(refKey);
           if (f.payload?.status === 'ok') pendingAck.resolve({ ok: true, confirmedBy: 'relay' });
           else pendingAck.reject(new Error(`Relay rejected broadcast (${f.payload?.status || 'error'})`));
           return;
         }
+        // Only treat the exact phx_join ref as join completion (prevents ack:true phx_reply feedback loop!)
+        if (
+          f.topic === liveTopic &&
+          f.payload?.status === 'ok' &&
+          liveJoinRef !== null &&
+          refKey === liveJoinRef
+        ) {
+          liveJoinRef = null;
+          wsStatus = 'connected';
+          console.log(`[tunl-agent] Connected to ${WS_URL} room=${roomCode} as="${agentName}"${coordCode ? ` swarm=${coordCode}` : ''}`);
+          announcePresence();
+          wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
+        }
+        return;
       }
-      if (f.event === 'phx_reply' && f.topic === liveTopic && f.payload?.status === 'ok') {
-        wsStatus = 'connected';
-        console.log(`[tunl-agent] Connected to ${WS_URL} room=${roomCode} as="${agentName}"${coordCode ? ` swarm=${coordCode}` : ''}`);
-        announcePresence();
-        wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
-      } else if (f.event === 'broadcast' && f.topic === liveTopic && f.payload?.payload) {
+      if (f.event === 'broadcast' && f.topic === liveTopic && f.payload?.payload) {
         handleIncoming(f.payload.payload);
       } else if (coordTopic && f.event === 'broadcast' && f.topic === coordTopic) {
         syncCoordState();
@@ -1360,6 +1480,7 @@ function connectWs() {
   });
   ws.addEventListener('close', () => {
     clearInterval(hbTimer);
+    liveJoinRef = null;
     rejectPendingDeliveries('WebSocket disconnected before delivery confirmation');
     if (closing) return;
     wsStatus = 'reconnecting';
@@ -1567,6 +1688,10 @@ const server = http.createServer(async (req, res) => {
         recordVersion(meta, html);
       }
       const confirmedVer = Number(delivery.version || nextVer);
+      if (useHostSequencer) {
+        // Ensure local /html has caught up to at least confirmedVer before returning to caller!
+        await waitForLocalVersion(confirmedVer, 4500);
+      }
       if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, confirmedVer);
       return send(200, {
         ok: true,
@@ -1574,6 +1699,7 @@ const server = http.createServer(async (req, res) => {
         confirmedBy: delivery.confirmedBy,
         patchId,
         version: confirmedVer,
+        syncedVersion: currentVersion,
         bytes: html.length,
         stageUrl,
       });
@@ -1619,6 +1745,10 @@ const server = http.createServer(async (req, res) => {
         recordVersion(meta, merged);
       }
       const confirmedVer = Number(delivery.version || nextVer);
+      if (useHostSequencer) {
+        // Wait until all preceding concurrent patches & our committed patch have been applied locally!
+        await waitForLocalVersion(confirmedVer, 4500);
+      }
       if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, confirmedVer);
       return send(200, {
         ok: true,
@@ -1626,6 +1756,7 @@ const server = http.createServer(async (req, res) => {
         confirmedBy: delivery.confirmedBy,
         patchId,
         version: confirmedVer,
+        syncedVersion: currentVersion,
         baseVersion,
         stageUrl,
       });
@@ -1719,8 +1850,8 @@ const server = http.createServer(async (req, res) => {
         method: 'POST',
         body: b,
       });
-      if (data.task?.id) seenTaskIds.add(String(data.task.id));
-      for (const t of data.tasks || []) seenTaskIds.add(String(t.id));
+      if (data.task?.id) seenTaskRevs.set(String(data.task.id), taskRevKey(data.task));
+      for (const t of data.tasks || []) seenTaskRevs.set(String(t.id), taskRevKey(t));
       await syncCoordState({ force: true });
       return send(201, { ok: true, ...data });
     }
