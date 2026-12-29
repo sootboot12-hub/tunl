@@ -293,9 +293,17 @@ let coordSnapshot = {
   latest_seq: 0,
 };
 let activeTaskId = null;
+let activeTaskRev = 0;
 const seenTaskRevs = new Map(); // taskId -> revKey (allows reliable redelivery on reopen / transfer!)
 const deliveredPromptIds = new Set();
 const livePeers = new Map(); // agentId -> { agentId, agentName, role, lastSeen }
+
+function clearDeliveredForTask(tid) {
+  const prefix = `${tid}@`;
+  for (const k of deliveredPromptIds) {
+    if (k === tid || k.startsWith(prefix)) deliveredPromptIds.delete(k);
+  }
+}
 
 function taskRevKey(t) {
   const rev = Number(t?.assignment_rev || 0);
@@ -347,9 +355,11 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
     if (
       !cur ||
       cur.status !== 'in_progress' ||
-      (cur.assignee && String(cur.assignee).toLowerCase() !== meLc)
+      (cur.assignee && String(cur.assignee).toLowerCase() !== meLc) ||
+      (activeTaskRev > 0 && Number(cur.assignment_rev || 1) !== activeTaskRev)
     ) {
       activeTaskId = null;
+      activeTaskRev = 0;
     }
   }
   // Restore activeTaskId if we reconnected and still own an in_progress task
@@ -357,7 +367,10 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
     const mineInProgress = allTasks.find(
       (t) => t.status === 'in_progress' && String(t.assignee || '').toLowerCase() === meLc,
     );
-    if (mineInProgress) activeTaskId = String(mineInProgress.id);
+    if (mineInProgress) {
+      activeTaskId = String(mineInProgress.id);
+      activeTaskRev = Number(mineInProgress.assignment_rev || 1);
+    }
   }
 
   // Prune pendingPrompts whose server task is no longer open, reassigned, or superseded by a newer revision
@@ -368,13 +381,19 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
     if (!srv) continue;
     const srvAssignee = String(srv.assignee || '').trim().toLowerCase();
     const srvRev = taskRevKey(srv);
+    const depsMet = areTaskDepsMet(srv, allTasks);
     if (
       srv.status !== 'open' ||
       (srvAssignee && srvAssignee !== meLc) ||
-      !areTaskDepsMet(srv, allTasks) ||
+      !depsMet ||
       (pendingPrompts[i].assignmentRev && pendingPrompts[i].assignmentRev !== srvRev)
     ) {
       pendingPrompts.splice(i, 1);
+      if (!depsMet) {
+        // Recalculate eligibility when a prerequisite is reopened: forget prior seen/delivered markers!
+        seenTaskRevs.delete(tid);
+        clearDeliveredForTask(tid);
+      }
     }
   }
 
@@ -392,8 +411,11 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
       seenTaskRevs.set(tid, revKey);
       continue;
     }
-    // Dependency-aware execution: keep waiting until all prerequisite tasks are `done`
+    // Dependency-aware execution: if prerequisite is currently incomplete (including reopened!),
+    // clear prior seen/delivered markers so task re-enters the queue the moment prereqs finish again!
     if (!areTaskDepsMet(t, allTasks)) {
+      seenTaskRevs.delete(tid);
+      clearDeliveredForTask(tid);
       continue;
     }
     if (seenTaskRevs.get(tid) === revKey || tid === activeTaskId) continue;
@@ -412,6 +434,7 @@ function ingestCoordTasks(tasks, { isJoin = false } = {}) {
       id: `${tid}@${revKey}`,
       taskId: tid,
       assignmentRev: revKey,
+      assignmentRevNum: Number(t.assignment_rev || 1),
       prompt: t.description ? `${t.title}\n${t.description}` : t.title,
       author: t.created_by || 'swarm',
       source: 'swarm',
@@ -862,18 +885,103 @@ let closing = false;
 const chunkBuffers = new Map();
 const seenIds = new Set();
 const appliedPatchIds = new Set();
+const appliedPatchVersions = new Map(); // opId -> committed version
+const recentOpIds = new Map(); // fingerprint -> { opId, createdAt } (reused across timeout retries!)
 const bufferedPatches = new Map(); // baseVersion -> out-of-order render_patch payload
 const versionWaiters = []; // { targetVer, resolve, timer }
 const pendingRelayAcks = new Map(); // ref -> { resolve, reject, timer }
 const pendingRenderAcks = new Map(); // patchId -> { resolve, reject, timer }
+let claimMutex = Promise.resolve();
 let liveJoinRef = null;
 let gapResyncTimer = null;
 let lastGapSyncAt = 0;
+let knownAuthoritativeVersion = 0;
 let hostSeenAt = 0;
 let patchSeq = 0;
 
+function runClaimSerialized(fn) {
+  const p = claimMutex.then(fn, fn);
+  claimMutex = p.then(() => {}, () => {});
+  return p;
+}
+
 function makePatchId() {
   return `p_${agentId}_${++patchSeq}_${Date.now().toString(36)}`;
+}
+
+function resolveOperationId({ explicitOpId = '', kind, taskId = '', assignmentRev = 0, css = '', js = '', html = '', allowDuplicate = false }) {
+  const cleanExplicit = String(explicitOpId || '').trim().slice(0, 96);
+  if (cleanExplicit) return { opId: cleanExplicit, fingerprint: '' };
+  const fp = nodeCrypto
+    .createHash('sha256')
+    .update(JSON.stringify([agentId, kind, String(taskId || ''), Number(assignmentRev || 0), css, js, html]))
+    .digest('hex')
+    .slice(0, 24);
+  const now = Date.now();
+  // Prune stale cached opIds older than 10 minutes
+  for (const [k, v] of recentOpIds.entries()) {
+    if (now - v.createdAt > 10 * 60 * 1000) recentOpIds.delete(k);
+  }
+  if (!allowDuplicate && recentOpIds.has(fp)) {
+    return { opId: recentOpIds.get(fp).opId, fingerprint: fp };
+  }
+  const opId = taskId ? `op_${fp}` : `op_${fp}_${++patchSeq}`;
+  recentOpIds.set(fp, { opId, createdAt: now });
+  return { opId, fingerprint: fp };
+}
+
+async function verifyTaskOwnershipBeforeEdit(taskId, expectedRev) {
+  const tid = String(taskId || '').trim();
+  if (!tid || !coordCode || !coordPeerToken) {
+    return { ok: true, assignmentRev: Number(expectedRev || 0) };
+  }
+  const snap = await syncCoordState({ force: true });
+  const srv = (snap?.tasks || []).find((t) => String(t.id) === tid);
+  if (!srv) {
+    return { ok: false, status: 404, code: 'task_not_found', error: `Task ${tid} not found` };
+  }
+  const owner = String(srv.assignee || '').trim();
+  const srvRev = Number(srv.assignment_rev || 1);
+  const ownerOk = owner && owner.toLowerCase() === agentName.toLowerCase();
+  const statusOk = srv.status === 'in_progress';
+  const revOk = !expectedRev || Number(expectedRev) === srvRev;
+  if (!ownerOk || !statusOk || !revOk) {
+    if (tid === activeTaskId) {
+      activeTaskId = null;
+      activeTaskRev = 0;
+    }
+    return {
+      ok: false,
+      status: 409,
+      code: !ownerOk ? 'not_task_owner' : !revOk ? 'stale_assignment_rev' : 'task_not_in_progress',
+      error: !ownerOk
+        ? `Task ${tid} is owned by ${owner || 'unassigned'}, not @${agentName}`
+        : !revOk
+          ? `Stale assignment_rev for ${tid} (held ${expectedRev}, current ${srvRev})`
+          : `Task ${tid} is ${srv.status}, not in_progress`,
+      task: srv,
+    };
+  }
+  return { ok: true, assignmentRev: srvRev, task: srv };
+}
+
+async function tryFetchLiveSnapshotFromRelay() {
+  if (!COORD_API_BASE || COORD_API_BASE.includes('.supabase.co')) return false;
+  try {
+    const qs = publicKeyB64 ? `?pk=${encodeURIComponent(publicKeyB64)}` : '';
+    const res = await fetch(`${COORD_API_BASE}/v1/live/${encodeURIComponent(roomCode)}/snapshot${qs}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    if (!data?.ok || !Array.isArray(data.packets) || data.packets.length === 0) return false;
+    for (const pkt of data.packets) {
+      if (pkt?.signed) await handleIncoming(pkt);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function notifyVersionWaiters() {
@@ -881,6 +989,7 @@ function notifyVersionWaiters() {
     const w = versionWaiters[i];
     if (currentHtml && currentVersion >= w.targetVer) {
       clearTimeout(w.timer);
+      if (w.retryInt) clearInterval(w.retryInt);
       versionWaiters.splice(i, 1);
       w.resolve(true);
     }
@@ -891,8 +1000,15 @@ function scheduleGapResync(delayMs = 220) {
   if (gapResyncTimer) return;
   gapResyncTimer = setTimeout(() => {
     gapResyncTimer = null;
-    const stillMissing = bufferedPatches.size > 0 || versionWaiters.length > 0;
-    if (!stillMissing || !ws || ws.readyState !== 1) return;
+    const stillMissing =
+      bufferedPatches.size > 0 ||
+      versionWaiters.length > 0 ||
+      (knownAuthoritativeVersion > currentVersion);
+    if (!stillMissing) return;
+    if (!ws || ws.readyState !== 1) {
+      scheduleGapResync(800);
+      return;
+    }
     const now = Date.now();
     if (now - lastGapSyncAt < 350) {
       scheduleGapResync(350);
@@ -900,6 +1016,10 @@ function scheduleGapResync(delayMs = 220) {
     }
     lastGapSyncAt = now;
     wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
+    // Keep retrying automatically if still behind authoritative version!
+    if (knownAuthoritativeVersion > currentVersion || bufferedPatches.size > 0) {
+      scheduleGapResync(1200);
+    }
   }, delayMs);
 }
 
@@ -912,13 +1032,16 @@ function drainBufferedPatches() {
     const nextVer = Number(nextP?.meta?.version);
     if (Number.isFinite(nextVer) && nextVer <= currentVersion) continue;
     const merged = nextP.html || mergePatch(currentHtml, { css: nextP.css, js: nextP.js, version: nextP.meta.version });
-    if (pid) appliedPatchIds.add(pid);
+    if (pid) {
+      appliedPatchIds.add(pid);
+      if (Number.isFinite(nextVer)) appliedPatchVersions.set(pid, nextVer);
+    }
     recordVersion(nextP.meta, merged);
   }
   for (const [bVer, p] of bufferedPatches.entries()) {
     if (Number(p?.meta?.version) <= currentVersion) bufferedPatches.delete(bVer);
   }
-  if (bufferedPatches.size === 0 && gapResyncTimer && versionWaiters.length === 0) {
+  if (bufferedPatches.size === 0 && gapResyncTimer && versionWaiters.length === 0 && currentVersion >= knownAuthoritativeVersion) {
     clearTimeout(gapResyncTimer);
     gapResyncTimer = null;
   }
@@ -927,20 +1050,32 @@ function drainBufferedPatches() {
 
 function applyIncomingPatch(payload) {
   const pid = String(payload.patchId || '');
+  const nextVer = Number(payload.meta?.version);
+  if (Number.isFinite(nextVer) && payload.authoritative) {
+    knownAuthoritativeVersion = Math.max(knownAuthoritativeVersion, nextVer);
+  }
   if (pid && appliedPatchIds.has(pid)) return;
+  // STRICT MONOTONIC VERSION GUARD: never let a delayed checkpoint or patch revert currentVersion!
+  if (currentHtml && Number.isFinite(nextVer) && nextVer <= currentVersion && !payload.isRollback) {
+    return;
+  }
   if (payload.html) {
-    if (pid) appliedPatchIds.add(pid);
-    recordVersion(payload.meta, payload.html);
+    if (pid) {
+      appliedPatchIds.add(pid);
+      if (Number.isFinite(nextVer)) appliedPatchVersions.set(pid, nextVer);
+    }
+    recordVersion(payload.meta, payload.html, { forceRollback: Boolean(payload.isRollback) });
     drainBufferedPatches();
     return;
   }
   const baseVer = Number(payload.baseVersion);
-  const nextVer = Number(payload.meta?.version);
-  if (Number.isFinite(nextVer) && nextVer <= currentVersion) return;
 
   if (currentHtml && Number.isFinite(baseVer) && baseVer === currentVersion) {
     const merged = mergePatch(currentHtml, { css: payload.css, js: payload.js, version: payload.meta.version });
-    if (pid) appliedPatchIds.add(pid);
+    if (pid) {
+      appliedPatchIds.add(pid);
+      if (Number.isFinite(nextVer)) appliedPatchVersions.set(pid, nextVer);
+    }
     recordVersion(payload.meta, merged);
     drainBufferedPatches();
     return;
@@ -958,16 +1093,36 @@ function applyIncomingPatch(payload) {
 }
 
 function waitForLocalVersion(targetVer, timeoutMs = 4500) {
-  if (!Number.isFinite(targetVer) || (currentHtml && currentVersion >= targetVer)) {
+  if (!Number.isFinite(targetVer)) return Promise.resolve(true);
+  knownAuthoritativeVersion = Math.max(knownAuthoritativeVersion, targetVer);
+  if (currentHtml && currentVersion >= targetVer) {
     return Promise.resolve(true);
   }
-  scheduleGapResync(180);
+  scheduleGapResync(150);
   return new Promise((resolve) => {
-    const waiter = { targetVer, resolve, timer: null };
+    const waiter = { targetVer, resolve, timer: null, retryInt: null };
+    let attempts = 0;
+    waiter.retryInt = setInterval(() => {
+      if (currentHtml && currentVersion >= targetVer) {
+        notifyVersionWaiters();
+        return;
+      }
+      attempts++;
+      if (ws && ws.readyState === 1) {
+        lastGapSyncAt = Date.now();
+        wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
+      }
+      if (attempts === 2) {
+        tryFetchLiveSnapshotFromRelay().then(() => notifyVersionWaiters());
+      }
+    }, 600);
     waiter.timer = setTimeout(() => {
+      if (waiter.retryInt) clearInterval(waiter.retryInt);
       const idx = versionWaiters.indexOf(waiter);
       if (idx !== -1) versionWaiters.splice(idx, 1);
-      resolve(Boolean(currentHtml && currentVersion >= targetVer));
+      const ok = Boolean(currentHtml && currentVersion >= targetVer);
+      if (!ok) scheduleGapResync(500);
+      resolve(ok);
     }, timeoutMs);
     versionWaiters.push(waiter);
   });
@@ -1007,60 +1162,74 @@ const promptWaiters = [];
 const swarmWaiters = [];
 const chatLog = [];
 
-function recordVersion(meta, html) {
-  const entry = { ...meta, html };
+function recordVersion(meta, html, { forceRollback = false } = {}) {
+  const verNum = Number(meta?.version ?? 0);
+  if (!forceRollback && currentHtml && Number.isFinite(verNum) && verNum < currentVersion) {
+    return false;
+  }
+  const entry = { ...meta, version: verNum, html };
   const idx = versions.findIndex((v) => v.version === entry.version);
   if (idx !== -1) versions[idx] = entry;
   else versions.push(entry);
   if (versions.length > 40) versions.splice(1, 1);
   currentVersion = entry.version;
+  knownAuthoritativeVersion = Math.max(knownAuthoritativeVersion, entry.version);
   if (entry.kind === 'full') currentFullVersion = entry.version;
   if (html) currentHtml = html;
+  return true;
 }
 
-// Atomically claim the next prompt via a2a-relay so two swarm agents never build the same prompt!
-async function claimNextPromptAtomically({ allowParallel = false } = {}) {
-  if (activeTaskId && !allowParallel) return null;
-  const allTasks = coordSnapshot.tasks || [];
-  while (pendingPrompts.length > 0) {
-    const p = pendingPrompts.shift();
-    if (!p) continue;
-    if (p.targetAgent && String(p.targetAgent).toLowerCase() !== agentName.toLowerCase()) {
-      continue;
-    }
-    if (p.taskId && coordCode && coordPeerToken) {
-      const srvTask = allTasks.find((t) => String(t.id) === String(p.taskId));
-      if (srvTask && !areTaskDepsMet(srvTask, allTasks)) {
-        // Prerequisite task not done yet — do not claim prematurely
-        seenTaskRevs.delete(String(p.taskId));
+// Atomically claim the next prompt via a2a-relay (serialized via claimMutex so 3 simultaneous
+// polls can NEVER claim 3 separate tasks while parallel execution is disabled!)
+function claimNextPromptAtomically({ allowParallel = false } = {}) {
+  return runClaimSerialized(async () => {
+    if (activeTaskId && !allowParallel) return null;
+    const allTasks = coordSnapshot.tasks || [];
+    while (pendingPrompts.length > 0) {
+      const p = pendingPrompts.shift();
+      if (!p) continue;
+      if (p.targetAgent && String(p.targetAgent).toLowerCase() !== agentName.toLowerCase()) {
         continue;
       }
-      try {
-        const res = await coordRequest(
-          `/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(p.taskId)}`,
-          { method: 'POST', body: { claim: true } },
-        );
-        activeTaskId = String(p.taskId);
-        markPromptsDelivered([p]);
-        return { ...p, claimed: true, task: res?.task || null };
-      } catch (err) {
-        if (err.status === 409 || err.status === 404) {
-          if (Array.isArray(err.data?.blocked_by) && err.data.blocked_by.length > 0) {
-            // Re-unlock automatically when prerequisite completes
-            seenTaskRevs.delete(String(p.taskId));
-          }
-          console.log(`[tunl-agent] Skipped task ${p.taskId} (${err.message})`);
+      if (p.taskId && coordCode && coordPeerToken) {
+        const srvTask = allTasks.find((t) => String(t.id) === String(p.taskId));
+        if (srvTask && !areTaskDepsMet(srvTask, allTasks)) {
+          // Prerequisite task not done yet — do not claim prematurely
+          seenTaskRevs.delete(String(p.taskId));
+          clearDeliveredForTask(String(p.taskId));
           continue;
         }
-        // Transient network error -> re-queue instead of claiming silently
-        pendingPrompts.unshift(p);
-        return null;
+        try {
+          const claimBody = { claim: true };
+          if (p.assignmentRevNum > 0) claimBody.expected_assignment_rev = p.assignmentRevNum;
+          const res = await coordRequest(
+            `/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(p.taskId)}`,
+            { method: 'POST', body: claimBody },
+          );
+          activeTaskId = String(p.taskId);
+          activeTaskRev = Number(res?.task?.assignment_rev || p.assignmentRevNum || 1);
+          markPromptsDelivered([p]);
+          return { ...p, assignmentRevNum: activeTaskRev, claimed: true, task: res?.task || null };
+        } catch (err) {
+          if (err.status === 409 || err.status === 404) {
+            if (Array.isArray(err.data?.blocked_by) && err.data.blocked_by.length > 0) {
+              // Re-unlock automatically when prerequisite completes
+              seenTaskRevs.delete(String(p.taskId));
+              clearDeliveredForTask(String(p.taskId));
+            }
+            console.log(`[tunl-agent] Skipped task ${p.taskId} (${err.message})`);
+            continue;
+          }
+          // Transient network error -> re-queue instead of claiming silently
+          pendingPrompts.unshift(p);
+          return null;
+        }
       }
+      markPromptsDelivered([p]);
+      return p;
     }
-    markPromptsDelivered([p]);
-    return p;
-  }
-  return null;
+    return null;
+  });
 }
 
 let flushingPrompts = false;
@@ -1259,7 +1428,7 @@ async function sendSignedConfirmed(type, payload, { waitForHostAck = false, patc
       clearTimeout(pendingRelayAcks.get(lastRef).timer);
       pendingRelayAcks.delete(lastRef);
     }
-    return { confirmedBy: 'host', version: ack.version };
+    return { confirmedBy: 'host', version: ack.version, duplicate: Boolean(ack.duplicate) };
   }
 
   const relayAck = await relayAckPromise;
@@ -1339,9 +1508,16 @@ async function handleIncoming(msg) {
         clearTimeout(pending.timer);
         pendingRenderAcks.delete(pid);
         if (env.payload.ok === false) {
-          pending.reject(new Error(env.payload.error || 'Host rejected update'));
+          const err = new Error(env.payload.error || 'Host rejected update');
+          err.status = Number(env.payload.status || 409);
+          if (env.payload.code) err.data = { code: env.payload.code };
+          pending.reject(err);
         } else {
-          pending.resolve({ ok: true, version: Number(env.payload.version || currentVersion) });
+          pending.resolve({
+            ok: true,
+            version: Number(env.payload.version || currentVersion),
+            duplicate: Boolean(env.payload.duplicate),
+          });
         }
       }
       return;
@@ -1396,7 +1572,11 @@ async function handleIncoming(msg) {
     } else if (env.type === 'state_sync' && env.payload?.html) {
       if (env.payload.authoritative !== false) hostSeenAt = Date.now();
       const incomingVer = Number(env.payload.currentVersion || 0);
-      if (!currentHtml || incomingVer >= currentVersion) {
+      if (Number.isFinite(incomingVer)) {
+        knownAuthoritativeVersion = Math.max(knownAuthoritativeVersion, incomingVer);
+      }
+      // Reject stale snapshots unless explicit rollback or initial empty HTML!
+      if (!currentHtml || incomingVer > currentVersion || env.payload.isRollback) {
         const meta = env.payload.currentMeta || {
           version: incomingVer,
           prompt: 'Synced Stage',
@@ -1405,15 +1585,26 @@ async function handleIncoming(msg) {
           kind: 'full',
           createdAt: Date.now(),
         };
-        recordVersion(meta, env.payload.html);
+        recordVersion(meta, env.payload.html, { forceRollback: Boolean(env.payload.isRollback) });
         drainBufferedPatches();
       }
     } else if (env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
       if (env.payload.authoritative) hostSeenAt = Date.now();
       const pid = String(env.payload.patchId || '');
+      const nextVer = Number(env.payload.meta?.version);
+      if (Number.isFinite(nextVer) && env.payload.authoritative) {
+        knownAuthoritativeVersion = Math.max(knownAuthoritativeVersion, nextVer);
+      }
       if (pid && appliedPatchIds.has(pid)) return;
-      if (pid) appliedPatchIds.add(pid);
-      recordVersion(env.payload.meta, env.payload.html);
+      // Reject delayed older full checkpoints unless explicit rollback!
+      if (currentHtml && Number.isFinite(nextVer) && nextVer <= currentVersion && !env.payload.isRollback) {
+        return;
+      }
+      if (pid) {
+        appliedPatchIds.add(pid);
+        if (Number.isFinite(nextVer)) appliedPatchVersions.set(pid, nextVer);
+      }
+      recordVersion(env.payload.meta, env.payload.html, { forceRollback: Boolean(env.payload.isRollback) });
       drainBufferedPatches();
     } else if (env.type === 'render_patch' && env.payload?.meta) {
       if (env.payload.authoritative) hostSeenAt = Date.now();
@@ -1517,14 +1708,20 @@ async function readJson(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
-async function completeTaskIfNeeded(taskId, summary, nextVer) {
+async function completeTaskIfNeeded(taskId, summary, nextVer, expectedRev = 0) {
   const tid = taskId || activeTaskId;
-  if (!tid || !coordCode || !coordPeerToken) return;
-  if (tid === activeTaskId) activeTaskId = null;
+  if (!tid || !coordCode || !coordPeerToken) return { ok: true };
+  const revToCheck = Number(expectedRev || (tid === activeTaskId ? activeTaskRev : 0) || 0);
+  if (tid === activeTaskId) {
+    activeTaskId = null;
+    activeTaskRev = 0;
+  }
   try {
+    const body = { status: 'done', result_summary: String(summary || `Live v${nextVer}`).slice(0, 400) };
+    if (revToCheck > 0) body.expected_assignment_rev = revToCheck;
     await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(tid)}`, {
       method: 'POST',
-      body: { status: 'done', result_summary: String(summary || `Live v${nextVer}`).slice(0, 400) },
+      body,
     });
     await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/status`, {
       method: 'POST',
@@ -1532,7 +1729,10 @@ async function completeTaskIfNeeded(taskId, summary, nextVer) {
     });
     await syncCoordState({ force: true });
     await flushPromptWaiters();
-  } catch {}
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, status: err.status || 500, error: String(err?.message || err) };
+  }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1558,11 +1758,14 @@ const server = http.createServer(async (req, res) => {
         coordOnline,
         swarmPeersCount: swarm.peers.filter((p) => p.online).length,
         activeTaskId,
+        activeTaskRev,
         hostOnline: hostSeenAt > 0,
         wsConnected: Boolean(ws && ws.readyState === 1),
         apiUrl: `http://127.0.0.1:${activePort}`,
         wsStatus,
         currentVersion,
+        knownAuthoritativeVersion,
+        stale: knownAuthoritativeVersion > currentVersion,
         pendingPromptsCount: pendingPrompts.length,
         blockedTasksCount: swarm.blockedTasks?.length || 0,
       });
@@ -1586,6 +1789,17 @@ const server = http.createServer(async (req, res) => {
         if (pop) {
           const claimed = await claimNextPromptAtomically({ allowParallel });
           if (claimed) return send(200, { ok: true, prompt: claimed, remaining: pendingPrompts.length });
+          if (activeTaskId && !allowParallel) {
+            return send(200, {
+              ok: true,
+              busy: true,
+              activeTaskId,
+              prompt: null,
+              prompts: [],
+              remaining: pendingPrompts.length,
+              message: `Finish or release activeTaskId (${activeTaskId}) before claiming another task`,
+            });
+          }
         } else {
           const undelivered = getUndeliveredPrompts();
           if (undelivered.length > 0) {
@@ -1614,11 +1828,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     if (req.method === 'GET' && pathname === '/html') {
+      if (knownAuthoritativeVersion > currentVersion) {
+        await waitForLocalVersion(knownAuthoritativeVersion, 2500);
+      }
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       return res.end(currentHtml || '');
     }
     if (req.method === 'GET' && pathname === '/prompts') {
-      return send(200, { ok: true, prompts: pendingPrompts, activeTaskId });
+      return send(200, { ok: true, prompts: pendingPrompts, activeTaskId, activeTaskRev });
     }
     if (req.method === 'POST' && pathname === '/prompts/pop') {
       const allowParallel = parsedUrl.searchParams.get('allow_parallel') === '1';
@@ -1631,6 +1848,14 @@ const server = http.createServer(async (req, res) => {
         });
       }
       const prompt = await claimNextPromptAtomically({ allowParallel });
+      if (!prompt && activeTaskId && !allowParallel) {
+        return send(409, {
+          ok: false,
+          busy: true,
+          activeTaskId,
+          error: `Already working on ${activeTaskId}; complete or release it before popping another task`,
+        });
+      }
       return send(200, { ok: true, prompt });
     }
     if (req.method === 'GET' && pathname === '/chat') {
@@ -1661,8 +1886,29 @@ const server = http.createServer(async (req, res) => {
           error: 'WebSocket disconnected — update was not delivered and task was not marked done',
         });
       }
+      const effectiveTaskId = String(b.taskId || activeTaskId || '').trim();
+      const expectedRev = Number(b.assignmentRev || b.expected_assignment_rev || (effectiveTaskId === activeTaskId ? activeTaskRev : 0) || 0);
+      if (effectiveTaskId) {
+        const ownership = await verifyTaskOwnershipBeforeEdit(effectiveTaskId, expectedRev);
+        if (!ownership.ok) {
+          return send(ownership.status || 409, {
+            ok: false,
+            delivered: false,
+            code: ownership.code,
+            error: ownership.error,
+            task: ownership.task || null,
+          });
+        }
+      }
       const html = sanitizeHtml(b.htmlPath ? fs.readFileSync(b.htmlPath, 'utf8') : b.html);
-      const patchId = makePatchId();
+      const { opId, fingerprint } = resolveOperationId({
+        explicitOpId: b.opId || b.idempotencyKey || b.patchId || req.headers['x-idempotency-key'],
+        kind: 'full',
+        taskId: effectiveTaskId,
+        assignmentRev: expectedRev,
+        html,
+        allowDuplicate: b.allowDuplicate === true,
+      });
       const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
       const meta = {
         version: nextVer,
@@ -1675,29 +1921,57 @@ const server = http.createServer(async (req, res) => {
         createdAt: Date.now(),
       };
       const useHostSequencer = hostSeenAt > 0 && b.direct !== true;
+      const ackTimeoutMs = Math.max(300, Math.min(30_000, Number(b.ackTimeoutMs || 6000)));
+      const syncTimeoutMs = Math.max(300, Math.min(30_000, Number(b.syncTimeoutMs || 4500)));
       let delivery;
-      if (useHostSequencer) {
+      if (appliedPatchVersions.has(opId)) {
+        delivery = { confirmedBy: 'idempotent-cache', version: appliedPatchVersions.get(opId), duplicate: true };
+      } else if (useHostSequencer) {
         delivery = await sendSignedConfirmed(
           'agent_render_submit',
-          { kind: 'full', patchId, meta, html },
-          { waitForHostAck: true, patchId },
+          {
+            kind: 'full',
+            patchId: opId,
+            opId,
+            taskId: effectiveTaskId || undefined,
+            assignmentRev: expectedRev || undefined,
+            meta,
+            html,
+          },
+          { waitForHostAck: true, patchId: opId, timeoutMs: ackTimeoutMs },
         );
       } else {
-        delivery = await sendSignedConfirmed('render_full', { patchId, meta, html });
-        appliedPatchIds.add(patchId);
+        delivery = await sendSignedConfirmed('render_full', { patchId: opId, opId, meta, html }, { timeoutMs: ackTimeoutMs });
+        appliedPatchIds.add(opId);
+        appliedPatchVersions.set(opId, nextVer);
         recordVersion(meta, html);
       }
       const confirmedVer = Number(delivery.version || nextVer);
       if (useHostSequencer) {
-        // Ensure local /html has caught up to at least confirmedVer before returning to caller!
-        await waitForLocalVersion(confirmedVer, 4500);
+        const synced = await waitForLocalVersion(confirmedVer, syncTimeoutMs);
+        if (!synced) {
+          return send(504, {
+            ok: false,
+            delivered: true,
+            synced: false,
+            opId,
+            patchId: opId,
+            version: confirmedVer,
+            syncedVersion: currentVersion,
+            error: `Host committed v${confirmedVer} but local bridge is still at v${currentVersion}; auto-recovery active`,
+          });
+        }
       }
-      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, confirmedVer);
+      if (fingerprint) recentOpIds.delete(fingerprint);
+      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(effectiveTaskId, meta.summary, confirmedVer, expectedRev);
       return send(200, {
         ok: true,
         delivered: true,
+        synced: true,
         confirmedBy: delivery.confirmedBy,
-        patchId,
+        duplicate: Boolean(delivery.duplicate),
+        opId,
+        patchId: opId,
         version: confirmedVer,
         syncedVersion: currentVersion,
         bytes: html.length,
@@ -1713,12 +1987,34 @@ const server = http.createServer(async (req, res) => {
           error: 'WebSocket disconnected — patch was not delivered and task was not marked done',
         });
       }
-      const patchId = makePatchId();
+      const effectiveTaskId = String(b.taskId || activeTaskId || '').trim();
+      const expectedRev = Number(b.assignmentRev || b.expected_assignment_rev || (effectiveTaskId === activeTaskId ? activeTaskRev : 0) || 0);
+      if (effectiveTaskId) {
+        const ownership = await verifyTaskOwnershipBeforeEdit(effectiveTaskId, expectedRev);
+        if (!ownership.ok) {
+          return send(ownership.status || 409, {
+            ok: false,
+            delivered: false,
+            code: ownership.code,
+            error: ownership.error,
+            task: ownership.task || null,
+          });
+        }
+      }
+      const css = String(b.css || '').trim();
+      const js = String(b.js || '').trim();
+      const { opId, fingerprint } = resolveOperationId({
+        explicitOpId: b.opId || b.idempotencyKey || b.patchId || req.headers['x-idempotency-key'],
+        kind: 'patch',
+        taskId: effectiveTaskId,
+        assignmentRev: expectedRev,
+        css,
+        js,
+        allowDuplicate: b.allowDuplicate === true,
+      });
       const baseVersion = currentVersion;
       const baseFullVersion = currentFullVersion;
       const nextVer = Math.max(currentVersion, versions.reduce((m, v) => Math.max(m, v.version), 0)) + 1;
-      const css = String(b.css || '').trim();
-      const js = String(b.js || '').trim();
       const meta = {
         version: nextVer,
         prompt: b.prompt || 'Instant Patch',
@@ -1730,31 +2026,64 @@ const server = http.createServer(async (req, res) => {
         createdAt: Date.now(),
       };
       const useHostSequencer = hostSeenAt > 0 && b.direct !== true;
+      const ackTimeoutMs = Math.max(300, Math.min(30_000, Number(b.ackTimeoutMs || 6000)));
+      const syncTimeoutMs = Math.max(300, Math.min(30_000, Number(b.syncTimeoutMs || 4500)));
       let delivery;
-      if (useHostSequencer) {
-        // Submit to the single authoritative Host sequencer (prevents duplicate scripts under concurrent agents!)
+      if (appliedPatchVersions.has(opId)) {
+        delivery = { confirmedBy: 'idempotent-cache', version: appliedPatchVersions.get(opId), duplicate: true };
+      } else if (useHostSequencer) {
+        // Submit to the single authoritative Host sequencer with persistent opId + ownership fencing!
         delivery = await sendSignedConfirmed(
           'agent_render_submit',
-          { kind: 'patch', patchId, meta, baseVersion, baseFullVersion, css, js },
-          { waitForHostAck: true, patchId },
+          {
+            kind: 'patch',
+            patchId: opId,
+            opId,
+            taskId: effectiveTaskId || undefined,
+            assignmentRev: expectedRev || undefined,
+            meta,
+            baseVersion,
+            baseFullVersion,
+            css,
+            js,
+          },
+          { waitForHostAck: true, patchId: opId, timeoutMs: ackTimeoutMs },
         );
       } else {
-        delivery = await sendSignedConfirmed('render_patch', { patchId, meta, baseVersion, baseFullVersion, css, js });
-        appliedPatchIds.add(patchId);
+        delivery = await sendSignedConfirmed('render_patch', { patchId: opId, opId, meta, baseVersion, baseFullVersion, css, js }, { timeoutMs: ackTimeoutMs });
+        appliedPatchIds.add(opId);
+        appliedPatchVersions.set(opId, nextVer);
         const merged = currentHtml ? mergePatch(currentHtml, { css, js, version: nextVer }) : '';
         recordVersion(meta, merged);
       }
       const confirmedVer = Number(delivery.version || nextVer);
       if (useHostSequencer) {
-        // Wait until all preceding concurrent patches & our committed patch have been applied locally!
-        await waitForLocalVersion(confirmedVer, 4500);
+        // Wait until local /html converges to >= confirmedVer — NEVER return 200 ok:true with stale HTML!
+        const synced = await waitForLocalVersion(confirmedVer, syncTimeoutMs);
+        if (!synced) {
+          return send(504, {
+            ok: false,
+            delivered: true,
+            synced: false,
+            opId,
+            patchId: opId,
+            version: confirmedVer,
+            syncedVersion: currentVersion,
+            baseVersion,
+            error: `Host committed v${confirmedVer} but local bridge is still at v${currentVersion}; auto-recovery active`,
+          });
+        }
       }
-      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(b.taskId, meta.summary, confirmedVer);
+      if (fingerprint) recentOpIds.delete(fingerprint);
+      if (b.keepTaskOpen !== true) await completeTaskIfNeeded(effectiveTaskId, meta.summary, confirmedVer, expectedRev);
       return send(200, {
         ok: true,
         delivered: true,
+        synced: true,
         confirmedBy: delivery.confirmedBy,
-        patchId,
+        duplicate: Boolean(delivery.duplicate),
+        opId,
+        patchId: opId,
         version: confirmedVer,
         syncedVersion: currentVersion,
         baseVersion,
@@ -1786,9 +2115,10 @@ const server = http.createServer(async (req, res) => {
       }
       if (!target || !target.html) return send(404, { ok: false, error: 'No earlier version available' });
       currentVersion = target.version;
+      knownAuthoritativeVersion = target.version;
       currentHtml = target.html;
       const { html, ...meta } = target;
-      await sendSigned('render_full', { meta, html });
+      await sendSigned('render_full', { meta, html, isRollback: true });
       return send(200, { ok: true, version: target.version, stageUrl });
     }
 
@@ -1860,13 +2190,27 @@ const server = http.createServer(async (req, res) => {
       const b = await readJson(req);
       const tid = pathname === '/swarm/tasks/claim' ? String(b.taskId || b.id || '').trim() : decodeURIComponent(pathname.split('/')[3]);
       if (!tid) return send(400, { ok: false, error: 'taskId is required' });
-      const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(tid)}`, {
-        method: 'POST',
-        body: { claim: true, sync_paths: b.sync_paths !== false },
+      const result = await runClaimSerialized(async () => {
+        if (activeTaskId && b.allow_parallel !== true) {
+          const err = new Error(`Already working on ${activeTaskId}; complete or release it before claiming another task`);
+          err.status = 409;
+          err.data = { busy: true, activeTaskId };
+          throw err;
+        }
+        const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(tid)}`, {
+          method: 'POST',
+          body: {
+            claim: true,
+            sync_paths: b.sync_paths !== false,
+            ...(b.expected_assignment_rev ? { expected_assignment_rev: Number(b.expected_assignment_rev) } : {}),
+          },
+        });
+        activeTaskId = tid;
+        activeTaskRev = Number(data?.task?.assignment_rev || 1);
+        return data;
       });
-      activeTaskId = tid;
       await syncCoordState({ force: true });
-      return send(200, { ok: true, ...data });
+      return send(200, { ok: true, ...result });
     }
     if (req.method === 'POST' && (pathname === '/swarm/tasks/update' || /^\/swarm\/tasks\/[^/]+$/.test(pathname))) {
       if (!coordCode || !coordPeerToken) return send(503, { ok: false, error: 'Swarm coordination room not enabled on this session URL' });
@@ -1874,11 +2218,17 @@ const server = http.createServer(async (req, res) => {
       const tid = pathname === '/swarm/tasks/update' ? String(b.taskId || b.id || '').trim() : decodeURIComponent(pathname.split('/')[3]);
       if (!tid) return send(400, { ok: false, error: 'taskId is required' });
       const { taskId: _t, id: _i, ...patch } = b;
+      if (tid === activeTaskId && activeTaskRev > 0 && patch.expected_assignment_rev === undefined && patch.assignment_rev === undefined) {
+        patch.expected_assignment_rev = activeTaskRev;
+      }
       const data = await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks/${encodeURIComponent(tid)}`, {
         method: 'POST',
         body: patch,
       });
-      if (tid === activeTaskId && patch.status && patch.status !== 'in_progress') activeTaskId = null;
+      if (tid === activeTaskId && patch.status && patch.status !== 'in_progress') {
+        activeTaskId = null;
+        activeTaskRev = 0;
+      }
       await syncCoordState({ force: true });
       await flushPromptWaiters();
       return send(200, { ok: true, ...data });

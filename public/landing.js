@@ -784,7 +784,11 @@ async function bootViewerMode() {
       renderViewerQueue(payload);
       renderViewerHistory(payload.versions, payload.currentVersion);
       renderBuildOverlay(payload.activeBuild, false);
-      if (payload.html && (payload.currentVersion !== loadedVersion || loadedVersion < 0)) {
+      const curHead = getViewerHeadVersion();
+      if (
+        payload.html &&
+        (curHead < 0 || Number(payload.currentVersion) > curHead || payload.isRollback)
+      ) {
         renderFullSeamless(payload.html, payload.currentVersion);
         drainViewerBufferedPatches();
       }
@@ -816,6 +820,11 @@ async function bootViewerMode() {
     if (type === 'render_patch') {
       const pid = String(payload?.patchId || '');
       if (pid && viewerAppliedPatchIds.has(pid)) return;
+      const incomingVer = Number(payload?.meta?.version);
+      const curHeadBefore = getViewerHeadVersion();
+      if (curHeadBefore >= 0 && Number.isFinite(incomingVer) && incomingVer <= curHeadBefore && !payload.isRollback) {
+        return;
+      }
       renderBuildOverlay(null);
       const applied = applyHotPatch({ css: payload.css, js: payload.js, version: payload.meta.version, baseVersion: payload.baseVersion, fallbackHtml: payload.html });
       if (applied) {
@@ -842,6 +851,11 @@ async function bootViewerMode() {
     if (type === 'render_full') {
       const pid = String(payload?.patchId || '');
       if (pid && viewerAppliedPatchIds.has(pid)) return;
+      const incomingVer = Number(payload?.meta?.version);
+      const curHead = getViewerHeadVersion();
+      if (curHead >= 0 && Number.isFinite(incomingVer) && incomingVer <= curHead && !payload.isRollback) {
+        return;
+      }
       if (pid) viewerAppliedPatchIds.add(pid);
       renderBuildOverlay(null);
       renderFullSeamless(payload.html, payload.meta.version);
@@ -1120,7 +1134,32 @@ async function bootHostMode() {
   let coordProvisionPromise = null;
   let coordProvisionRoom = '';
   let patchesSinceFull = 0;
-  const hostAppliedPatchIds = new Map(); // patchId -> committed authoritative version
+  const hostAppliedPatchIds = new Map(); // persistent opId/patchId -> committed authoritative version
+
+  function loadPersistedHostOps(roomCode) {
+    hostAppliedPatchIds.clear();
+    try {
+      const raw = JSON.parse(sessionStorage.getItem(`tunl_host_ops_${roomCode}`) || '[]');
+      if (Array.isArray(raw)) {
+        for (const [k, v] of raw.slice(-400)) {
+          if (k && Number.isFinite(Number(v))) hostAppliedPatchIds.set(String(k), Number(v));
+        }
+      }
+    } catch {}
+  }
+
+  function recordHostAppliedOp(opId, ver) {
+    if (!opId) return;
+    hostAppliedPatchIds.set(String(opId), Number(ver));
+    if (hostAppliedPatchIds.size > 500) {
+      hostAppliedPatchIds.delete(hostAppliedPatchIds.keys().next().value);
+    }
+    try {
+      sessionStorage.setItem(`tunl_host_ops_${state.roomCode}`, JSON.stringify([...hostAppliedPatchIds.entries()].slice(-400)));
+    } catch {}
+  }
+
+  loadPersistedHostOps(state.roomCode);
   let coordRefreshTimer = null;
   let pluginHost = null;
   let pendingPluginPreview = null;
@@ -1915,7 +1954,7 @@ async function bootHostMode() {
     if (recordNav) pushVersionNav(target.version);
     renderFullSeamless(target.html, target.version);
     renderQueueAndHistory();
-    sendSigned('render_full', { meta: stripHtml(target), html: target.html });
+    sendSigned('render_full', { meta: stripHtml(target), html: target.html, isRollback: true });
     if (!silentToast) showToast(`Restored v${target.version}`);
     return target;
   }
@@ -2040,14 +2079,59 @@ async function bootHostMode() {
       }
 
       // Authoritative Host Sequencer: orders all concurrent agent updates onto ONE canonical version
-      // timeline, prevents duplicate script injection, broadcasts authoritative commits, and ACKs agents!
+      // timeline, validates task ownership/revision fencing, prevents duplicate opId retries, and ACKs agents!
       if (type === 'agent_render_submit' && payload?.meta) {
-        const patchId = String(payload.patchId || '');
+        const patchId = String(payload.opId || payload.patchId || '');
         const aid = payload.meta.agentId || payload.meta.author || 'ai';
         const aName = payload.meta.author || localAgentName;
         if (patchId && hostAppliedPatchIds.has(patchId)) {
-          await sendSigned('render_ack', { patchId, version: hostAppliedPatchIds.get(patchId), agentId: aid, ok: true });
+          await sendSigned('render_ack', {
+            patchId,
+            version: hostAppliedPatchIds.get(patchId),
+            agentId: aid,
+            duplicate: true,
+            ok: true,
+          });
           return;
+        }
+        // Ownership & assignment_rev fencing before mutating authoritative game state!
+        if (payload.taskId) {
+          const tid = String(payload.taskId);
+          let srvTask = (coordState.tasks || []).find((t) => String(t.id) === tid);
+          loadPersistedHostOps(state.roomCode);
+      if (state.coordCode && state.coordHostSecret) {
+            try {
+              const fresh = await fetchCoordState({
+                coordCode: state.coordCode,
+                hostSecret: state.coordHostSecret,
+                apiBase: state.coordApiBase,
+                limit: 30,
+              });
+              if (fresh && Array.isArray(fresh.tasks)) {
+                coordState = fresh;
+                srvTask = fresh.tasks.find((t) => String(t.id) === tid) || srvTask;
+              }
+            } catch {}
+          }
+          if (srvTask) {
+            const curOwner = String(srvTask.assignee || '').trim();
+            const ownerMismatch = !curOwner || curOwner.toLowerCase() !== String(aName || '').trim().toLowerCase();
+            const revMismatch =
+              payload.assignmentRev &&
+              Number(srvTask.assignment_rev || 1) !== Number(payload.assignmentRev);
+            const notActive = srvTask.status !== 'in_progress';
+            if (ownerMismatch || revMismatch || notActive) {
+              await sendSigned('render_ack', {
+                patchId,
+                agentId: aid,
+                ok: false,
+                status: 409,
+                code: ownerMismatch ? 'not_task_owner' : revMismatch ? 'stale_assignment_rev' : 'task_not_in_progress',
+                error: `Rejected stale edit from @${aName}: task ${tid} is ${srvTask.status} (owner: ${curOwner || 'unassigned'}, rev ${srvTask.assignment_rev || 1})`,
+              });
+              return;
+            }
+          }
         }
         if (!liveAgents.has(aid)) {
           liveAgents.set(aid, { agentId: aid, agentName: aName, role: '', peerId: '', lastSeen: Date.now() });
@@ -2072,7 +2156,7 @@ async function bootHostMode() {
           currentVersion = nextVer;
           currentFullVersion = nextVer;
           patchesSinceFull = 0;
-          if (patchId) hostAppliedPatchIds.set(patchId, nextVer);
+          if (patchId) recordHostAppliedOp(patchId, nextVer);
           pushVersionNav(nextVer);
           renderFullSeamless(safeHtml, nextVer, { alreadySanitized: true });
           renderQueueAndHistory();
@@ -2098,7 +2182,7 @@ async function bootHostMode() {
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = nextVer;
-        if (patchId) hostAppliedPatchIds.set(patchId, nextVer);
+        if (patchId) recordHostAppliedOp(patchId, nextVer);
         pushVersionNav(nextVer);
         applyHotPatch({
           css: cleanPatch.css,
@@ -2142,7 +2226,7 @@ async function bootHostMode() {
         currentVersion = savedVer.version;
         currentFullVersion = savedVer.version;
         patchesSinceFull = 0;
-        if (patchId) hostAppliedPatchIds.set(patchId, savedVer.version);
+        if (patchId) recordHostAppliedOp(patchId, savedVer.version);
         pushVersionNav(savedVer.version);
         renderFullSeamless(savedVer.html, savedVer.version);
         renderQueueAndHistory();
@@ -2181,7 +2265,7 @@ async function bootHostMode() {
         versions.push(savedVer);
         if (versions.length > 40) versions.splice(1, 1);
         currentVersion = savedVer.version;
-        if (patchId) hostAppliedPatchIds.set(patchId, savedVer.version);
+        if (patchId) recordHostAppliedOp(patchId, savedVer.version);
         pushVersionNav(savedVer.version);
         applyHotPatch({
           css: payload.css,
@@ -3220,6 +3304,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       connectRelay();
       initMpBridge(state.roomCode);
       pluginHost?.updateContext();
+      loadPersistedHostOps(state.roomCode);
       if (state.coordCode && state.coordHostSecret) {
         connectCoordWakeup();
         refreshCoordState();

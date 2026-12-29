@@ -87,11 +87,13 @@ alter table tunl.coord_context enable row level security;
 -- 7. Atomic transactional task claim RPC (serializes per room, enforces assignee,
 --    open/blocked status, and prerequisite `depends_on` completion inside ONE transaction)
 drop function if exists tunl.claim_coord_task(uuid, text, text);
+drop function if exists tunl.claim_coord_task(uuid, text, text, boolean);
 create or replace function tunl.claim_coord_task(
   p_channel_id uuid,
   p_task_id text,
   p_peer_name text,
-  p_allow_reclaim boolean default false
+  p_allow_reclaim boolean default false,
+  p_expected_rev integer default null
 )
 returns setof tunl.coord_tasks
 language plpgsql
@@ -110,6 +112,10 @@ begin
     updated_at = now()
   where t.id = p_task_id
     and t.channel_id = p_channel_id
+    and (
+      p_expected_rev is null
+      or t.assignment_rev = p_expected_rev
+    )
     and (
       t.assignee is null
       or lower(t.assignee) = lower(p_peer_name)
@@ -133,4 +139,4 @@ begin
 end;
 $$;
 
-grant execute on function tunl.claim_coord_task(uuid, text, text, boolean) to service_role;
+grant execute on function tunl.claim_coord_task(uuid, text, text, boolean, integer) to service_role;

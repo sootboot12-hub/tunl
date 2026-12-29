@@ -143,8 +143,11 @@ async function main() {
     let hostVersion = 0;
     let hostHtml = '<!DOCTYPE html><html><head></head><body><div id="stage">chaos-base</div></body></html>';
     let hostRef = 1;
+    const hostApplied = new Map(); // opId -> committed version
     let reorderMode = false;
     let dropVersion = null;
+    let dropNextAck = false;
+    let withholdSyncUntil = 0;
     const delayedBuffer = []; // holds v1 briefly so v2 + render_ack(v2) arrive FIRST!
     let syncReqCount = 0;
 
@@ -175,6 +178,7 @@ async function main() {
         if (!inner) return;
         if (inner.type === 'sync_req') {
           syncReqCount++;
+          if (Date.now() < withholdSyncUntil) return;
           await sendHost('state_sync', {
             authoritative: true,
             currentVersion: hostVersion,
@@ -186,9 +190,30 @@ async function main() {
         if (inner.signed) {
           const env = await verifyPkt(inner.signed);
           if (!env || env.type !== 'agent_render_submit') return;
-          const pid = String(env.payload.patchId || '');
+          const pid = String(env.payload.opId || env.payload.patchId || '');
+          if (pid && hostApplied.has(pid)) {
+            await sendHost('render_ack', { patchId: pid, version: hostApplied.get(pid), duplicate: true, ok: true });
+            return;
+          }
+          // Host-side ownership fencing (mirrors landing.js)
+          if (env.payload.taskId) {
+            const st = await (await fetch(`${baseUrl}/v1/rooms/${coordCode}/state`, {
+              headers: { 'X-Host-Secret': hostSecret },
+            })).json();
+            const srvTask = (st.tasks || []).find((t) => String(t.id) === String(env.payload.taskId));
+            if (srvTask) {
+              const owner = String(srvTask.assignee || '').toLowerCase();
+              const author = String(env.payload.meta?.author || '').toLowerCase();
+              const revMismatch = env.payload.assignmentRev && Number(srvTask.assignment_rev || 1) !== Number(env.payload.assignmentRev);
+              if (!owner || owner !== author || revMismatch || srvTask.status !== 'in_progress') {
+                await sendHost('render_ack', { patchId: pid, ok: false, status: 409, code: 'not_task_owner', error: 'Task ownership changed' });
+                return;
+              }
+            }
+          }
           const prevVer = hostVersion;
           const nextVer = ++hostVersion;
+          if (pid) hostApplied.set(pid, nextVer);
           const tag = `\n<script data-tunl-patch="${nextVer}">\ntry{\n${env.payload.js}\n}catch(e){}\n</script>`;
           hostHtml = hostHtml.replace('</body>', `${tag}\n</body>`);
           const commitPayload = {
@@ -201,7 +226,13 @@ async function main() {
             js: env.payload.js || '',
           };
 
-          if (dropVersion === nextVer) {
+          if (dropNextAck) {
+            // Apply edit on host, broadcast NOTHING (simulates lost commit + lost ACK -> agent times out & retries!)
+            dropNextAck = false;
+            return;
+          }
+
+          if (dropVersion === nextVer || Date.now() < withholdSyncUntil) {
             // Intentionally drop this broadcast packet (simulates lost WS frame); still send ACK
             await sendHost('render_ack', { patchId: pid, version: nextVer, ok: true });
             return;
@@ -381,8 +412,280 @@ async function main() {
       assert.ok(sql.includes('pg_advisory_xact_lock(hashtext(p_channel_id::text))'));
       assert.ok(sql.includes('jsonb_array_elements_text(coalesce(t.depends_on'));
       assert.ok(sql.includes('p_allow_reclaim boolean default false'));
+      assert.ok(sql.includes('p_expected_rev integer default null'));
       assert.ok(sql.includes('assignment_rev integer not null default 1'));
       assert.ok(fn.includes("p_allow_reclaim: body.reclaim === true"));
+      assert.ok(fn.includes("code: 'not_task_owner'"));
+    });
+
+    // Clear Alpha's active task from Test 4 before running the 6 new distributed-systems regression tests
+    const aInfoClean = await (await fetch(`${alpha.api}/info`)).json();
+    if (aInfoClean.activeTaskId) {
+      await fetch(`${alpha.api}/swarm/tasks/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: aInfoClean.activeTaskId, status: 'done', summary: 'cleaned up' }),
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // TEST 6 (New Bug #1): Old agent cannot overwrite reassigned work or mark Atlas's task done!
+    // -----------------------------------------------------------------------
+    await test('New Bug #1: Superseded agent Bravo cannot overwrite game or complete Atlas reassigned task (409)', async () => {
+      const bravo = await spawnAgent({ baseUrl, wsUrl, sessionUrl, name: 'Bravo', role: 'gameplay' });
+      const atlas = await spawnAgent({ baseUrl, wsUrl, sessionUrl, name: 'Atlas', role: 'gameplay' });
+      agents.push(bravo, atlas);
+      await waitForJson(`${bravo.api}/info`, (d) => d?.ok && d.hostOnline);
+      await waitForJson(`${atlas.api}/info`, (d) => d?.ok && d.hostOnline);
+
+      const fencedTask = (await (await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ title: 'Build boss combat phase', assignee: 'Bravo' }),
+      })).json()).task;
+
+      // Bravo claims task (rev 1)
+      const bClaim = await fetch(`${bravo.api}/swarm/tasks/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: fencedTask.id }),
+      });
+      assert.equal(bClaim.status, 200);
+
+      // Host reassigns task to Atlas (rev 2) and Atlas claims it!
+      await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks/${fencedTask.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ status: 'open', assignee: 'Atlas' }),
+      });
+      const aClaim = await fetch(`${atlas.api}/swarm/tasks/claim`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: fencedTask.id }),
+      });
+      assert.equal(aClaim.status, 200);
+
+      // Stale Bravo attempts to submit a late render for fencedTask -> MUST fail with 409!
+      const staleRender = await fetch(`${bravo.api}/render-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: fencedTask.id, prompt: 'Late Bravo edit', js: 'window.__STALE_BRAVO_BAD__ = 1;' }),
+      });
+      assert.equal(staleRender.status, 409, 'superseded Bravo edit must be rejected with 409');
+      const staleRenderBody = await staleRender.json();
+      assert.equal(staleRenderBody.ok, false);
+      assert.ok(!hostHtml.includes('__STALE_BRAVO_BAD__'), 'host game HTML must NOT contain stale Bravo script');
+
+      // Stale Bravo tries to directly mark Atlas's task done -> server MUST reject with 409!
+      const staleComplete = await fetch(`${bravo.api}/swarm/tasks/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: fencedTask.id, status: 'done', summary: 'Fake Bravo done' }),
+      });
+      assert.equal(staleComplete.status, 409, 'server must reject non-owner Bravo marking Atlas task done');
+
+      const stCheck = await (await fetch(`${baseUrl}/v1/rooms/${coordCode}/state`, {
+        headers: { 'X-Host-Secret': hostSecret },
+      })).json();
+      const afterTask = stCheck.tasks.find((t) => t.id === fencedTask.id);
+      assert.equal(afterTask.status, 'in_progress', 'Atlas task must remain in_progress');
+      assert.equal(afterTask.assignee, 'Atlas', 'Atlas must remain task owner');
+
+      // Finish Atlas's task cleanly
+      const atlasOk = await fetch(`${atlas.api}/render-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: fencedTask.id, prompt: 'Atlas legit edit', js: 'window.__ATLAS_LEGIT__ = 1;' }),
+      });
+      assert.equal(atlasOk.status, 200);
+      assert.ok(hostHtml.includes('__ATLAS_LEGIT__'));
+    });
+
+    // -----------------------------------------------------------------------
+    // TEST 7 (New Bug #2): Lost confirmation timeout + retry produces 0 duplicate scripts!
+    // -----------------------------------------------------------------------
+    await test('New Bug #2: Lost ACK timeout + retry reuses persistent opId and never duplicates script', async () => {
+      dropNextAck = true;
+      const attempt1 = await fetch(`${alpha.api}/render-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Idempotent retry test', js: 'window.__IDEMPOTENT_ONLY_ONCE__ = 1;', ackTimeoutMs: 450 }),
+      });
+      assert.equal(attempt1.status, 504, 'first attempt with lost ACK should time out with 504');
+
+      // Retry exact same payload (even WITHOUT explicit opId!) -> reuses cached opId, host dedupes!
+      const attempt2 = await fetch(`${alpha.api}/render-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Idempotent retry test', js: 'window.__IDEMPOTENT_ONLY_ONCE__ = 1;', ackTimeoutMs: 2500 }),
+      });
+      assert.equal(attempt2.status, 200);
+      const body2 = await attempt2.json();
+      assert.equal(body2.ok, true);
+      assert.equal(body2.duplicate, true, 'host should recognize duplicate persistent opId');
+      assert.equal(hostHtml.split('__IDEMPOTENT_ONLY_ONCE__').length - 1, 1, 'host HTML must contain script EXACTLY ONCE');
+
+      const alphaHtml = await (await fetch(`${alpha.api}/html`)).text();
+      assert.equal(alphaHtml.split('__IDEMPOTENT_ONLY_ONCE__').length - 1, 1, 'agent HTML must contain script EXACTLY ONCE');
+    });
+
+    // -----------------------------------------------------------------------
+    // TEST 8 (New Bug #3): Delayed older checkpoint / snapshot NEVER reverts currentVersion!
+    // -----------------------------------------------------------------------
+    await test('New Bug #3: Delayed older checkpoints (render_patch html, render_full, state_sync) cannot revert currentVersion', async () => {
+      const beforeInfo = await (await fetch(`${alpha.api}/info`)).json();
+      const curVer = beforeInfo.currentVersion;
+      assert.ok(curVer >= 5, `expected agent at >= v5, got v${curVer}`);
+
+      // Inject 3 stale/delayed older checkpoints (v2 render_patch with html, v3 render_full, v4 state_sync)
+      await sendHost('render_patch', {
+        patchId: 'stale_chk_v2',
+        authoritative: true,
+        meta: { version: 2, prompt: 'Stale v2', author: 'host', summary: 'Stale', kind: 'patch' },
+        baseVersion: 1,
+        css: '',
+        js: 'window.__STALE_ROLLBACK_V2__ = 1;',
+        html: '<html><body>__STALE_ROLLBACK_V2__</body></html>',
+      });
+      await sendHost('render_full', {
+        patchId: 'stale_full_v3',
+        authoritative: true,
+        meta: { version: 3, prompt: 'Stale v3', author: 'host', summary: 'Stale', kind: 'full' },
+        html: '<html><body>__STALE_ROLLBACK_V3__</body></html>',
+      });
+      await sendHost('state_sync', {
+        authoritative: true,
+        currentVersion: 4,
+        currentMeta: { version: 4, prompt: 'Stale v4', author: 'host', summary: 'Stale', kind: 'full' },
+        html: '<html><body>__STALE_ROLLBACK_V4__</body></html>',
+      });
+      await new Promise((r) => setTimeout(r, 250));
+
+      const afterInfo = await (await fetch(`${alpha.api}/info`)).json();
+      assert.equal(afterInfo.currentVersion, curVer, 'delayed older checkpoints must NOT revert currentVersion');
+      const alphaHtml = await (await fetch(`${alpha.api}/html`)).text();
+      assert.ok(!alphaHtml.includes('__STALE_ROLLBACK_V2__'));
+      assert.ok(!alphaHtml.includes('__STALE_ROLLBACK_V3__'));
+      assert.ok(!alphaHtml.includes('__STALE_ROLLBACK_V4__'));
+      assert.ok(alphaHtml.includes('__IDEMPOTENT_ONLY_ONCE__'), 'latest local edit must remain intact');
+    });
+
+    // -----------------------------------------------------------------------
+    // TEST 9 (New Bug #4): 3 simultaneous /wait?pop=1 polls claim AT MOST 1 task!
+    // -----------------------------------------------------------------------
+    await test('New Bug #4: Three simultaneous /wait?pop=1 polls on one agent claim strictly 1 task', async () => {
+      const solo = await spawnAgent({ baseUrl, wsUrl, sessionUrl, name: 'SoloPoller', role: 'ui' });
+      agents.push(solo);
+
+      const created3 = [];
+      for (let i = 1; i <= 3; i++) {
+        const t = (await (await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+          body: JSON.stringify({ title: `Solo HUD task #${i}`, assignee: 'SoloPoller' }),
+        })).json()).task;
+        created3.push(t.id);
+      }
+      await waitForJson(`${solo.api}/prompts`, (d) => d?.prompts?.length >= 3);
+
+      // Fire 3 simultaneous /wait?pop=1 requests!
+      const results = await Promise.all([
+        fetch(`${solo.api}/wait?pop=1&timeout=2`).then((r) => r.json()),
+        fetch(`${solo.api}/wait?pop=1&timeout=2`).then((r) => r.json()),
+        fetch(`${solo.api}/wait?pop=1&timeout=2`).then((r) => r.json()),
+      ]);
+      const claimed = results.filter((r) => r.prompt !== null);
+      const busy = results.filter((r) => r.busy === true);
+      assert.equal(claimed.length, 1, `expected strictly 1 claimed task, got ${claimed.length}`);
+      assert.equal(busy.length, 2, `expected 2 busy rejections, got ${busy.length}`);
+
+      const st = await (await fetch(`${baseUrl}/v1/rooms/${coordCode}/state`, {
+        headers: { 'X-Host-Secret': hostSecret },
+      })).json();
+      const inProgCount = st.tasks.filter((t) => created3.includes(t.id) && t.status === 'in_progress').length;
+      const openCount = st.tasks.filter((t) => created3.includes(t.id) && t.status === 'open').length;
+      assert.equal(inProgCount, 1, 'server must show strictly 1 task in_progress');
+      assert.equal(openCount, 2, 'other 2 tasks must remain open');
+    });
+
+    // -----------------------------------------------------------------------
+    // TEST 10 (New Bug #5): Reopening & recompleting a prerequisite re-queues its dependent task!
+    // -----------------------------------------------------------------------
+    await test('New Bug #5: Reopening and completing a prerequisite again reliably re-queues dependent task', async () => {
+      const pre = (await (await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ title: 'Prereq navmesh', assignee: 'HostOnly' }),
+      })).json()).task;
+      const dep = (await (await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ title: 'Dependent enemy pathing', assignee: 'Alpha', depends_on: [pre.id] }),
+      })).json()).task;
+
+      // 1st completion of prereq -> dep enters Alpha's queue
+      await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks/${pre.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ status: 'done' }),
+      });
+      await waitForJson(`${alpha.api}/prompts`, (d) => d?.prompts?.some((p) => p.taskId === dep.id));
+
+      // Reopen prereq before Alpha claims dep -> dep pruned from queue
+      await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks/${pre.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ status: 'open' }),
+      });
+      await fetch(`${alpha.api}/swarm`);
+      const midPrompts = await (await fetch(`${alpha.api}/prompts`)).json();
+      assert.ok(!midPrompts.prompts.some((p) => p.taskId === dep.id), 'dep must be removed while prereq is reopened');
+
+      // Complete prereq AGAIN -> dep MUST re-enter Alpha's queue and claim cleanly!
+      await fetch(`${baseUrl}/v1/rooms/${coordCode}/tasks/${pre.id}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Host-Secret': hostSecret },
+        body: JSON.stringify({ status: 'done' }),
+      });
+      const claimedDep = await (await fetch(`${alpha.api}/wait?pop=1&timeout=4`)).json();
+      assert.equal(claimedDep.prompt?.taskId, dep.id, 'dependent task must re-enter queue after prereq completes a 2nd time');
+
+      // Finish dep cleanly
+      await fetch(`${alpha.api}/swarm/tasks/update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ taskId: dep.id, status: 'done', summary: 'done' }),
+      });
+    });
+
+    // -----------------------------------------------------------------------
+    // TEST 11 (New Bug #6): Sync timeout NEVER returns 200 ok:true with stale syncedVersion, and auto-recovers!
+    // -----------------------------------------------------------------------
+    await test('New Bug #6: Sync timeout returns 504 (synced:false) instead of fake 200 and auto-recovers on next sync', async () => {
+      withholdSyncUntil = Date.now() + 900;
+      const syncFail = await fetch(`${alpha.api}/render-patch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: 'Sync timeout test',
+          js: 'window.__SYNC_RECOVERED_OK__ = 1;',
+          syncTimeoutMs: 400,
+        }),
+      });
+      assert.equal(syncFail.status, 504, 'must NOT return 200 ok:true when syncedVersion < version');
+      const failBody = await syncFail.json();
+      assert.equal(failBody.ok, false);
+      assert.equal(failBody.delivered, true);
+      assert.equal(failBody.synced, false);
+      assert.ok(failBody.syncedVersion < failBody.version);
+
+      // Once network heals (after withholdSyncUntil), GET /html auto-recovers to committed version!
+      await new Promise((r) => setTimeout(r, 600));
+      const recoveredHtml = await (await fetch(`${alpha.api}/html`)).text();
+      assert.ok(recoveredHtml.includes('__SYNC_RECOVERED_OK__'), 'bridge must auto-recover committed HTML after sync timeout');
+      const infoAfter = await (await fetch(`${alpha.api}/info`)).json();
+      assert.equal(infoAfter.stale, false);
+      assert.equal(infoAfter.currentVersion, failBody.version);
     });
 
     console.log(`\nAll ${passed} chaos/delay/reordering swarm tests passed!`);

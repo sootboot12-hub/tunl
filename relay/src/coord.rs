@@ -2394,6 +2394,23 @@ async fn update_task_handler(
             .map(|s| clean_peer_name(s, &actor_name))
             .unwrap_or_else(|| actor_name.clone());
 
+        if let Some(exp_rev) = body
+            .get("expected_assignment_rev")
+            .or_else(|| body.get("assignment_rev"))
+            .and_then(|v| v.as_i64())
+        {
+            if room.tasks[t_idx].assignment_rev != exp_rev {
+                return err_resp_extra(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "stale assignment_rev (expected {}, current {})",
+                        exp_rev, room.tasks[t_idx].assignment_rev
+                    ),
+                    json!({ "code": "stale_assignment_rev", "task": room.tasks[t_idx] }),
+                );
+            }
+        }
+
         // Enforce prerequisite dependencies before allowing claim!
         let missing_deps = unmet_dependencies(&room.tasks[t_idx], &room.tasks);
         if !missing_deps.is_empty() {
@@ -2452,11 +2469,53 @@ async fn update_task_handler(
             }
         }
     } else {
+        // Fencing validation: prevent disconnected/superseded agents from mutating or completing
+        // tasks that were reassigned or reopened to a newer assignment_rev.
+        if let Some(exp_rev) = body
+            .get("expected_assignment_rev")
+            .or_else(|| body.get("assignment_rev"))
+            .and_then(|v| v.as_i64())
+        {
+            if room.tasks[t_idx].assignment_rev != exp_rev {
+                return err_resp_extra(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "stale assignment_rev (expected {}, current {})",
+                        exp_rev, room.tasks[t_idx].assignment_rev
+                    ),
+                    json!({ "code": "stale_assignment_rev", "task": room.tasks[t_idx] }),
+                );
+            }
+        }
+        let is_peer_caller = peer_idx_opt.is_some();
+        let requested_status = body
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase());
+        if is_peer_caller {
+            let current_owner = room.tasks[t_idx].assignee.as_deref();
+            let owned_by_other = current_owner
+                .map(|o| !o.eq_ignore_ascii_case(&actor_name))
+                .unwrap_or(false);
+            let trying_complete_unowned = matches!(requested_status.as_deref(), Some("done" | "review"))
+                && current_owner.is_none();
+            if owned_by_other || trying_complete_unowned {
+                let owner_label = current_owner.unwrap_or("unassigned");
+                return err_resp_extra(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "task ownership check failed: owned by {} (not @{})",
+                        owner_label, actor_name
+                    ),
+                    json!({ "code": "not_task_owner", "task": room.tasks[t_idx] }),
+                );
+            }
+        }
+
         let prev_status = room.tasks[t_idx].status.clone();
         let prev_assignee = room.tasks[t_idx].assignee.clone();
         let mut status_changed_to: Option<String> = None;
-        if let Some(st) = body.get("status").and_then(|v| v.as_str()) {
-            let s = st.trim().to_ascii_lowercase();
+        if let Some(s) = requested_status {
             if !valid_task_status(&s) {
                 return err_resp(StatusCode::BAD_REQUEST, format!("invalid task status: {s}"));
             }
@@ -2518,10 +2577,8 @@ async fn update_task_handler(
                     .map(|(i, _)| i)
                     .collect();
                 for u_idx in newly_ready {
-                    let mut bumped = false;
                     if room.tasks[u_idx].status == "blocked" {
                         room.tasks[u_idx].status = "open".to_string();
-                        bumped = true;
                     }
                     if room.tasks[u_idx].assignee.is_none() {
                         let ut = room.tasks[u_idx].title.clone();
@@ -2529,12 +2586,11 @@ async fn update_task_handler(
                         let up = room.tasks[u_idx].owned_paths.clone();
                         if let Some(next_peer) = pick_best_available_peer(room, &ut, &ud, &up, None, None, now, false) {
                             room.tasks[u_idx].assignee = Some(next_peer);
-                            bumped = true;
                         }
                     }
-                    if bumped {
-                        room.tasks[u_idx].assignment_rev = room.tasks[u_idx].assignment_rev.max(1) + 1;
-                    }
+                    // Always bump assignment_rev when a dependent task becomes unblocked so agents
+                    // recalculate eligibility even if the prerequisite was reopened and completed again!
+                    room.tasks[u_idx].assignment_rev = room.tasks[u_idx].assignment_rev.max(1) + 1;
                     room.tasks[u_idx].updated_at = now;
                     unblocked_tasks.push(room.tasks[u_idx].id.clone());
                 }
