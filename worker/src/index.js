@@ -8,6 +8,8 @@
 //        - Advertises direct ws.tunl.ac endpoints on /mp/health so all browsers, games, and AI agents
 //          connect straight to your standalone Rust VPS with zero Cloudflare proxy hop.
 
+import { handleDodoPayments } from './dodo.js';
+
 const DEFAULT_SUPABASE_HOST = 'pqrrgnvjocofeazswerw.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_tOu0bXrFAercs9IBDlPWuQ_xqGnFw8i';
 
@@ -305,6 +307,11 @@ export function createWorkerHandler(fetchImpl) {
       // Multi-AI Swarm Coordination API proxy: https://tunl.ac/a2a/* (Rust tunl-relay or Supabase a2a-relay)
       if (url.pathname === '/a2a' || url.pathname.startsWith('/a2a/')) {
         return handleCoordProxy(request, url, config, doFetch);
+      }
+
+      // Dodo Payments API & Standard Webhooks: https://tunl.ac/pay/*
+      if (url.pathname === '/pay' || url.pathname.startsWith('/pay/')) {
+        return handleDodoPayments(request, url, env, doFetch, CORS_HEADERS);
       }
 
       // Worker health endpoint (useful on *.workers.dev before binding tunl.ac routes)

@@ -232,6 +232,131 @@ async function runTests() {
     assert.equal(seenReq.headers.get('apikey'), 'test_server_side_key');
   });
 
+  await test('GET /pay/config reports unconfigured state safely without leaking secrets', async () => {
+    const worker = createWorkerHandler();
+    const res = await worker.fetch(new Request('https://tunl.ac/pay/config'), ENV);
+    assert.equal(res.status, 200);
+    const data = await res.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.provider, 'dodo_payments');
+    assert.equal(data.configured, false);
+    assert.deepEqual(data.plans, []);
+  });
+
+  await test('POST /pay/checkout enforces explicit terms_accepted consent (400)', async () => {
+    const worker = createWorkerHandler();
+    const res = await worker.fetch(
+      new Request('https://tunl.ac/pay/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'pro_monthly', terms_accepted: false }),
+      }),
+      { ...ENV, DODO_PAYMENTS_API_KEY: 'dodo_test_secret', DODO_PRODUCT_PRO: 'pdt_pro_123' },
+    );
+    assert.equal(res.status, 400);
+    const data = await res.json();
+    assert.equal(data.code, 'terms_required');
+  });
+
+  await test('POST /pay/checkout creates Dodo test/live checkout session with Bearer auth & metadata', async () => {
+    const calls = [];
+    const worker = createWorkerHandler(async (url, init) => {
+      calls.push({ url: String(url), init });
+      return new Response(
+        JSON.stringify({
+          session_id: 'cks_test_001',
+          checkout_url: 'https://test.checkout.dodopayments.com/session/cks_test_001',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const resTest = await worker.fetch(
+      new Request('https://tunl.ac/pay/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          plan: 'pro_monthly',
+          terms_accepted: true,
+          customer: { email: 'dev@tunl.ac', name: 'Dev' },
+        }),
+      }),
+      { ...ENV, DODO_PAYMENTS_API_KEY: 'dodo_test_abc', DODO_PRODUCT_PRO: 'pdt_pro_123' },
+    );
+    assert.equal(resTest.status, 200);
+    const dTest = await resTest.json();
+    assert.equal(dTest.ok, true);
+    assert.equal(dTest.mode, 'test');
+    assert.equal(dTest.session_id, 'cks_test_001');
+    assert.equal(calls[0].url, 'https://test.dodopayments.com/checkouts');
+    assert.equal(calls[0].init.headers.Authorization, 'Bearer dodo_test_abc');
+    const sentBody = JSON.parse(calls[0].init.body);
+    assert.deepEqual(sentBody.product_cart, [{ product_id: 'pdt_pro_123', quantity: 1 }]);
+    assert.equal(sentBody.customer.email, 'dev@tunl.ac');
+    assert.ok(sentBody.metadata.terms_accepted_at);
+
+    // Live key auto-routes to live.dodopayments.com
+    const resLive = await worker.fetch(
+      new Request('https://tunl.ac/pay/checkout', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plan: 'studio_monthly', terms_accepted: true }),
+      }),
+      { ...ENV, DODO_PAYMENTS_API_KEY: 'dodo_live_xyz', DODO_PRODUCT_STUDIO: 'pdt_studio_999' },
+    );
+    assert.equal(resLive.status, 200);
+    const dLive = await resLive.json();
+    assert.equal(dLive.mode, 'live');
+    assert.equal(calls[1].url, 'https://live.dodopayments.com/checkouts');
+  });
+
+  await test('POST /pay/webhook verifies valid Standard Webhooks HMAC-SHA256 and rejects tampered payloads', async () => {
+    const rawSecretBytes = new TextEncoder().encode('super-secret-dodo-webhook-key-32b');
+    const whSecret = 'whsec_' + Buffer.from(rawSecretBytes).toString('base64');
+    const webhookId = 'msg_2n9d8f7a6s5d';
+    const ts = String(Math.floor(Date.now() / 1000));
+    const payload = JSON.stringify({ type: 'payment.succeeded', data: { payment_id: 'pay_123' } });
+
+    const key = await crypto.subtle.importKey('raw', rawSecretBytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sigBuf = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${webhookId}.${ts}.${payload}`));
+    const validSig = 'v1,' + Buffer.from(sigBuf).toString('base64');
+
+    const worker = createWorkerHandler();
+    const okRes = await worker.fetch(
+      new Request('https://tunl.ac/pay/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'webhook-id': webhookId,
+          'webhook-timestamp': ts,
+          'webhook-signature': validSig,
+        },
+        body: payload,
+      }),
+      { ...ENV, DODO_PAYMENTS_WEBHOOK_KEY: whSecret },
+    );
+    assert.equal(okRes.status, 200);
+    const okData = await okRes.json();
+    assert.equal(okData.received, true);
+    assert.equal(okData.event_type, 'payment.succeeded');
+
+    // Tampered body must return 401
+    const badRes = await worker.fetch(
+      new Request('https://tunl.ac/pay/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'webhook-id': webhookId,
+          'webhook-timestamp': ts,
+          'webhook-signature': validSig,
+        },
+        body: payload.replace('pay_123', 'pay_999'),
+      }),
+      { ...ENV, DODO_PAYMENTS_WEBHOOK_KEY: whSecret },
+    );
+    assert.equal(badRes.status, 401);
+  });
+
   if (process.env.LIVE_TEST === '1') {
     await test('LIVE: Worker proxies /mp/v1/connect to real Supabase and returns room-sharded wss://tunl.ac/ws', async () => {
       const worker = createWorkerHandler();

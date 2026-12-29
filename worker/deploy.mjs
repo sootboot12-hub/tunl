@@ -28,7 +28,7 @@ const UPSTREAM_WS_URL = (process.env.UPSTREAM_WS_URL || (ENABLE_VPS ? `https://$
 const UPSTREAM_GATE_URL = (process.env.UPSTREAM_GATE_URL || (ENABLE_VPS ? `https://${VPS_HOST}/mp` : '')).trim();
 const UPSTREAM_COORD_URL = (process.env.UPSTREAM_COORD_URL || (ENABLE_VPS ? `https://${VPS_HOST}` : '')).trim();
 
-const ROUTE_PATTERNS = [`${ZONE_NAME}/ws*`, `${ZONE_NAME}/mp/*`, `${ZONE_NAME}/a2a/*`];
+const ROUTE_PATTERNS = [`${ZONE_NAME}/ws*`, `${ZONE_NAME}/mp/*`, `${ZONE_NAME}/a2a/*`, `${ZONE_NAME}/pay/*`];
 
 if (!TOKEN || !ACCOUNT_ID) {
   console.error('Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID');
@@ -48,6 +48,7 @@ async function cfFetch(endpoint, init = {}) {
 
 async function uploadWorker() {
   const indexSource = fs.readFileSync(path.join(__dirname, 'src', 'index.js'), 'utf8');
+  const dodoSource = fs.readFileSync(path.join(__dirname, 'src', 'dodo.js'), 'utf8');
 
   const bindings = [
     { type: 'plain_text', name: 'RELAY_MODE', text: 'proxy' },
@@ -59,6 +60,16 @@ async function uploadWorker() {
   if (UPSTREAM_WS_URL) bindings.push({ type: 'plain_text', name: 'UPSTREAM_WS_URL', text: UPSTREAM_WS_URL });
   if (UPSTREAM_GATE_URL) bindings.push({ type: 'plain_text', name: 'UPSTREAM_GATE_URL', text: UPSTREAM_GATE_URL });
   if (UPSTREAM_COORD_URL) bindings.push({ type: 'plain_text', name: 'UPSTREAM_COORD_URL', text: UPSTREAM_COORD_URL });
+
+  // Optional Dodo Payments configuration (plain vars + encrypted secrets)
+  for (const name of ['DODO_PAYMENTS_ENV', 'DODO_PRODUCT_PRO', 'DODO_PRODUCT_STUDIO', 'DODO_RETURN_URL', 'DODO_WEBHOOK_FORWARD_URL']) {
+    const val = (process.env[name] || '').trim();
+    if (val) bindings.push({ type: 'plain_text', name, text: val });
+  }
+  for (const name of ['DODO_PAYMENTS_API_KEY', 'DODO_PAYMENTS_WEBHOOK_KEY', 'DODO_WEBHOOK_FORWARD_SECRET']) {
+    const val = (process.env[name] || '').trim();
+    if (val) bindings.push({ type: 'secret_text', name, text: val });
+  }
 
   const metadata = {
     main_module: 'index.js',
@@ -75,6 +86,11 @@ async function uploadWorker() {
     'index.js',
     new Blob([indexSource], { type: 'application/javascript+module' }),
     'index.js',
+  );
+  form.append(
+    'dodo.js',
+    new Blob([dodoSource], { type: 'application/javascript+module' }),
+    'dodo.js',
   );
 
   const result = await cfFetch(`/accounts/${ACCOUNT_ID}/workers/scripts/${SCRIPT_NAME}`, {

@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MJZBX3P4"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
+  <meta name="theme-color" content="#9147ff" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Payment Confirmed — tunl.ac</title>
+  <link rel="icon" href="../../favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" href="../../icons/icon.svg?v=2" type="image/svg+xml" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../../icons/favicon-32x32.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../../icons/apple-touch-icon.png?v=2" />
+  <link rel="stylesheet" href="../../blog/blog.css" />
+  <link rel="stylesheet" href="../../legal.css" />
+</head>
+<body>
+<header class="blog-nav">
+  <div class="blog-nav-inner">
+    <a class="blog-brand" href="../../">
+      <span class="blog-brand-mark" aria-hidden="true">t</span>
+      <span>tunl.ac</span>
+      <span class="blog-brand-tag">Checkout</span>
+    </a>
+    <nav class="blog-nav-links" aria-label="Site navigation">
+      <a class="nav-link" href="../../pricing/">Pricing</a>
+      <a class="nav-link" href="../../contact/">Support</a>
+      <a class="btn-cta" href="../../">Open 3D Studio →</a>
+    </nav>
+  </div>
+</header>
+
+<main class="page-wrap" style="max-width:680px;text-align:center;">
+  <section class="legal-card">
+    <div class="success-icon" aria-hidden="true">✓</div>
+    <h1 style="margin:0 0 10px;font-size:32px;font-weight:900;letter-spacing:-0.03em;color:#fff;">Thank You for Your Order</h1>
+    <p id="success-copy" style="color:var(--muted);margin-bottom:18px;">
+      Your checkout session with <strong>Dodo Payments</strong> (Merchant of Record) has completed. A receipt and billing management link have been sent to your email.
+    </p>
+    <div id="receipt-box" class="receipt-meta hidden"></div>
+    <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:12px;margin-top:22px;">
+      <a class="btn-cta" href="../../">Launch Live 3D Studio →</a>
+      <a class="btn-ghost" href="../../rooms/">Open War Room</a>
+      <a class="btn-ghost" href="../../contact/">Need Help?</a>
+    </div>
+  </section>
+</main>
+
+<footer class="blog-footer">
+  <div class="blog-footer-inner">
+    <span>© 2026 tunl.ac — Payments processed by Dodo Payments (Merchant of Record)</span>
+    <div class="blog-footer-links">
+      <a href="../../">Studio</a>
+      <a href="../../pricing/">Pricing</a>
+      <a href="../../terms/">Terms</a>
+      <a href="../../privacy/">Privacy</a>
+      <a href="../../refund-policy/">Refund Policy</a>
+      <a href="../../contact/">Contact</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var fields = [
+    ['Status', params.get('status') || 'succeeded'],
+    ['Payment ID', params.get('payment_id')],
+    ['Subscription ID', params.get('subscription_id')],
+    ['Session ID', params.get('session_id')],
+    ['Plan', params.get('plan')],
+  ].filter(function (pair) { return Boolean(pair[1]); });
+
+  var box = document.getElementById('receipt-box');
+  if (box && fields.length > 0) {
+    box.classList.remove('hidden');
+    fields.forEach(function (pair) {
+      var row = document.createElement('div');
+      row.className = 'receipt-row';
+      var k = document.createElement('span');
+      k.textContent = pair[0];
+      var v = document.createElement('span');
+      v.textContent = pair[1];
+      row.appendChild(k);
+      row.appendChild(v);
+      box.appendChild(row);
+    });
+  }
+})();
+</script>
+</body>
+</html>

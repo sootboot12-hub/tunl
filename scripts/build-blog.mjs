@@ -47,8 +47,9 @@ function navHtml(relRoot) {
     </a>
     <nav class="blog-nav-links" aria-label="Blog navigation">
       <a class="nav-link" href="${relRoot}blog/">All Posts</a>
+      <a class="nav-link hide-sm" href="${relRoot}pricing/">Pricing</a>
       <a class="nav-link hide-sm" href="${relRoot}rooms/">War Room</a>
-      <a class="nav-link hide-sm" href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a class="nav-link hide-sm" href="${relRoot}contact/">Contact</a>
       <a class="btn-cta" href="${relRoot}">Launch 3D Room →</a>
     </nav>
   </div>
@@ -58,14 +59,16 @@ function navHtml(relRoot) {
 function footerHtml(relRoot) {
   return `<footer class="blog-footer">
   <div class="blog-footer-inner">
-    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio &amp; Multi-Agent Swarm Coordination</span>
+    <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio · Payments processed by Dodo Payments (Merchant of Record)</span>
     <div class="blog-footer-links">
       <a href="${relRoot}">Studio</a>
+      <a href="${relRoot}pricing/">Pricing</a>
       <a href="${relRoot}blog/">Blog</a>
       <a href="${relRoot}rooms/">War Room</a>
-      <a href="${relRoot}ai.md">ai.md</a>
-      <a href="${relRoot}SKILL.md">SKILL.md</a>
-      <a href="https://github.com/sootboot12-hub/tunl" target="_blank" rel="noopener">GitHub</a>
+      <a href="${relRoot}terms/">Terms</a>
+      <a href="${relRoot}privacy/">Privacy</a>
+      <a href="${relRoot}refund-policy/">Refund Policy</a>
+      <a href="${relRoot}contact/">Contact</a>
       <a href="mailto:support@tunl.ac">support@tunl.ac</a>
     </div>
   </div>
@@ -320,8 +323,13 @@ ${footerHtml(relRoot)}
 function renderSitemap() {
   const staticUrls = [
     { loc: `${SITE_ORIGIN}/`, priority: '1.0' },
+    { loc: `${SITE_ORIGIN}/pricing/`, priority: '0.9' },
     { loc: `${SITE_ORIGIN}/blog/`, priority: '0.9' },
     { loc: `${SITE_ORIGIN}/rooms/`, priority: '0.8' },
+    { loc: `${SITE_ORIGIN}/terms/`, priority: '0.6' },
+    { loc: `${SITE_ORIGIN}/privacy/`, priority: '0.6' },
+    { loc: `${SITE_ORIGIN}/refund-policy/`, priority: '0.6' },
+    { loc: `${SITE_ORIGIN}/contact/`, priority: '0.7' },
     { loc: `${SITE_ORIGIN}/ai.md`, priority: '0.7' },
     { loc: `${SITE_ORIGIN}/SKILL.md`, priority: '0.7' },
     { loc: `${SITE_ORIGIN}/plugins.md`, priority: '0.6' },

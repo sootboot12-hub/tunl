@@ -7,6 +7,7 @@ const siteDir = process.argv[2] || '_site';
 const targets = [
   'landing.js',
   'landing.css',
+  'legal.css',
   'blog/blog.css',
   'home.js',
   'sw.js',
@@ -17,6 +18,7 @@ const targets = [
   'live/coord.js',
   'live/mp-bridge.js',
   'live/plugins.js',
+  'live/dodo.js',
   'live/sculta-worker.js',
 ];
 
