@@ -13,6 +13,13 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const BLOG_DIR = path.join(PUBLIC_DIR, 'blog');
 const SITE_ORIGIN = 'https://tunl.ac';
 
+const GTM_HEAD_SNIPPET = `  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MJZBX3P4"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>`;
+
 const ALL_POSTS = [...POSTS_PART_1, ...POSTS_PART_2];
 
 function escHtml(s) {
@@ -123,6 +130,7 @@ function renderArticlePage(post, index) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+${GTM_HEAD_SNIPPET}
   <title>${escHtml(post.title)} — tunl.ac Blog</title>
   <meta name="description" content="${escHtml(post.description)}" />
   <link rel="canonical" href="${canonical}" />
@@ -229,6 +237,7 @@ function renderIndexPage() {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+${GTM_HEAD_SNIPPET}
   <title>tunl.ac Blog — AI 3D Game Dev, Live Stream Games &amp; Multi-Agent Swarms</title>
   <meta name="description" content="Playbooks, deep-dive engineering posts, and creator guides on making live 3D AI games, xQc-style chat-built stream games, and coordinated multi-AI swarms on tunl.ac." />
   <link rel="canonical" href="${SITE_ORIGIN}/blog/" />
