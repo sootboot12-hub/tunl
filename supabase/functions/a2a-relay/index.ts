@@ -142,6 +142,8 @@ const MAX_WORLD_GROUP_DEPTH = 4;
 const MAX_WORLD_PREFABS = 8;
 const MAX_WORLD_PREFAB_ITEMS = 16;
 const MAX_WORLD_EXPANDED_PRIMITIVES = 160;
+const MAX_WORLD_TERRAIN_STAMPS = 8;
+const MAX_WORLD_BEHAVIORS = 12;
 const WORLD_ALLOWED_TYPES = new Set([
   'box', 'roundedbox', 'sphere', 'cylinder', 'cone', 'torus', 'torusknot',
   'octahedron', 'icosahedron', 'dodecahedron', 'capsule', 'plane', 'ring',
@@ -151,8 +153,19 @@ const WORLD_ALLOWED_MATERIALS = new Set([
   'moss_stone', 'stone', 'wood', 'metal', 'sand', 'concrete', 'lava', 'water',
 ]);
 const WORLD_ALLOWED_ANIMS = new Set(['spin', 'bob', 'bounce', 'orbit', 'sway', 'pulse']);
-const WORLD_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs']);
+const WORLD_TERRAIN_OPS = new Set(['flatten', 'raise', 'lower', 'smooth', 'paint']);
+const WORLD_TERRAIN_BIOMES = new Set(['grass', 'meadow', 'forest', 'sand', 'stone', 'snow', 'water', 'path']);
+const WORLD_BEHAVIOR_TRIGGERS = new Set(['interact', 'proximity', 'timer']);
+const WORLD_ACTION_KINDS = new Set(['door', 'toggle_transform', 'dialog', 'teleport', 'toast', 'toggle_light', 'collectible']);
+const WORLD_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs', 'terrain', 'behaviors']);
 const WORLD_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim']);
+const WORLD_TERRAIN_KEYS = new Set(['op', 'pos', 'radius', 'height', 'strength', 'biome']);
+const WORLD_BEHAVIOR_KEYS = new Set(['id', 'trigger', 'label', 'pos', 'radius', 'cooldown', 'interval', 'target', 'action']);
+const WORLD_ACTION_KEYS = new Set([
+  'kind', 'pos', 'rot', 'scale', 'duration', 'speaker', 'text', 'choices',
+  'to', 'message', 'onIntensity', 'offIntensity', 'item', 'points', 'respawn',
+]);
+const WORLD_CHOICE_KEYS = new Set(['label', 'reply', 'giveItem', 'teleport', 'toggleTarget']);
 const WORLD_OBJECT_KEYS = new Set([
   'type', 'pos', 'rot', 'scale', 'pipe', 'ref', 'group', 'color', 'emissive', 'material',
   'emissiveIntensity', 'metalness', 'roughness', 'opacity', 'wireframe',
@@ -442,14 +455,175 @@ async function validateWorldBuildEnvelope(env: unknown) {
     }
   }
 
+  // Optional terrain sculpting stamps
+  const canonicalTerrain: Record<string, unknown>[] = [];
+  if (b.terrain !== undefined) {
+    if (!Array.isArray(b.terrain) || b.terrain.length > MAX_WORLD_TERRAIN_STAMPS) {
+      throw new Error(`Expected up to ${MAX_WORLD_TERRAIN_STAMPS} terrain stamps per build`);
+    }
+    for (const rawT of b.terrain) {
+      if (!rawT || typeof rawT !== 'object' || Array.isArray(rawT)) {
+        throw new Error('Each terrain stamp must be a JSON object');
+      }
+      const t = rawT as Record<string, unknown>;
+      for (const k of Object.keys(t)) {
+        if (!WORLD_TERRAIN_KEYS.has(k)) throw new Error(`Unsupported terrain property: ${k}`);
+      }
+      if (typeof t.op !== 'string' || !WORLD_TERRAIN_OPS.has(t.op.toLowerCase())) {
+        throw new Error('Unsupported terrain op');
+      }
+      const ct: Record<string, unknown> = {
+        op: t.op.toLowerCase(),
+        pos: t.pos === undefined ? [0, 0] : checkWorldVector(t.pos, [[-32, 32], [-32, 32]], 'terrain pos'),
+        radius: t.radius === undefined ? 6 : checkFiniteRange(t.radius, 1, 24, 'terrain radius'),
+      };
+      if (t.height !== undefined) ct.height = checkFiniteRange(t.height, -6, 24, 'terrain height');
+      if (t.strength !== undefined) ct.strength = checkFiniteRange(t.strength, 0.1, 1, 'terrain strength');
+      if (t.biome !== undefined) {
+        if (typeof t.biome !== 'string' || !WORLD_TERRAIN_BIOMES.has(t.biome.toLowerCase())) {
+          throw new Error('Unsupported terrain biome');
+        }
+        ct.biome = t.biome.toLowerCase();
+      }
+      canonicalTerrain.push(ct);
+    }
+  }
+
+  // Optional declarative interactive behaviors
+  const canonicalBehaviors: Record<string, unknown>[] = [];
+  if (b.behaviors !== undefined) {
+    if (!Array.isArray(b.behaviors) || b.behaviors.length > MAX_WORLD_BEHAVIORS) {
+      throw new Error(`Expected up to ${MAX_WORLD_BEHAVIORS} behaviors per build`);
+    }
+    const behIds = new Set<string>();
+    for (const rawB of b.behaviors) {
+      if (!rawB || typeof rawB !== 'object' || Array.isArray(rawB)) {
+        throw new Error('Each behavior must be a JSON object');
+      }
+      const beh = rawB as Record<string, unknown>;
+      for (const k of Object.keys(beh)) {
+        if (!WORLD_BEHAVIOR_KEYS.has(k)) throw new Error(`Unsupported behavior property: ${k}`);
+      }
+      if (typeof beh.id !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(beh.id)) {
+        throw new Error('Invalid behavior id');
+      }
+      if (behIds.has(beh.id)) throw new Error(`Duplicate behavior id ${beh.id}`);
+      behIds.add(beh.id);
+      if (typeof beh.trigger !== 'string' || !WORLD_BEHAVIOR_TRIGGERS.has(beh.trigger.toLowerCase())) {
+        throw new Error('Unsupported behavior trigger');
+      }
+      const cb: Record<string, unknown> = { id: beh.id, trigger: beh.trigger.toLowerCase() };
+      if (beh.label !== undefined) {
+        if (typeof beh.label !== 'string' || beh.label.length > 48) throw new Error('Invalid behavior label');
+        if (beh.label.trim()) cb.label = beh.label.trim();
+      }
+      if (beh.pos !== undefined) cb.pos = checkWorldVector(beh.pos, [[-32, 32], [0, 64], [-32, 32]], 'behavior pos');
+      if (beh.radius !== undefined) cb.radius = checkFiniteRange(beh.radius, 1, 16, 'behavior radius');
+      if (beh.cooldown !== undefined) cb.cooldown = checkFiniteRange(beh.cooldown, 0, 60, 'behavior cooldown');
+      if (beh.interval !== undefined) cb.interval = checkFiniteRange(beh.interval, 1, 60, 'behavior interval');
+      let hasTarget = false;
+      if (beh.target !== undefined && beh.target !== null && beh.target !== '') {
+        if (typeof beh.target !== 'string' || !groupIds.has(beh.target)) {
+          throw new Error(`Unknown behavior target group ${String(beh.target)}`);
+        }
+        cb.target = beh.target;
+        hasTarget = true;
+      }
+      if (!beh.action || typeof beh.action !== 'object' || Array.isArray(beh.action)) {
+        throw new Error('Missing behavior action');
+      }
+      const act = beh.action as Record<string, unknown>;
+      for (const k of Object.keys(act)) {
+        if (!WORLD_ACTION_KEYS.has(k)) throw new Error(`Unsupported action property: ${k}`);
+      }
+      if (typeof act.kind !== 'string' || !WORLD_ACTION_KINDS.has(act.kind.toLowerCase())) {
+        throw new Error('Unsupported action kind');
+      }
+      const kind = act.kind.toLowerCase();
+      const ca: Record<string, unknown> = { kind };
+      if (kind === 'door' || kind === 'toggle_transform') {
+        if (!hasTarget) throw new Error(`Behavior action ${kind} requires a target group id`);
+        if (act.pos !== undefined) ca.pos = checkWorldVector(act.pos, [[-32, 32], [-32, 32], [-32, 32]], 'action pos');
+        if (act.rot !== undefined) ca.rot = checkWorldVector(act.rot, [[-360, 360], [-360, 360], [-360, 360]], 'action rot');
+        if (act.scale !== undefined) ca.scale = checkWorldVector(act.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'action scale');
+        if (act.duration !== undefined) ca.duration = checkFiniteRange(act.duration, 0.1, 5, 'action duration');
+      } else if (kind === 'dialog') {
+        if (act.speaker !== undefined) {
+          if (typeof act.speaker !== 'string' || act.speaker.length > 40) throw new Error('Invalid dialog speaker');
+          if (act.speaker.trim()) ca.speaker = act.speaker.trim();
+        }
+        if (typeof act.text !== 'string' || !act.text.trim() || act.text.length > 240) throw new Error('Invalid dialog text');
+        ca.text = act.text.trim();
+        if (act.choices !== undefined) {
+          if (!Array.isArray(act.choices) || act.choices.length < 1 || act.choices.length > 4) {
+            throw new Error('Dialog choices must have 1..4 items');
+          }
+          ca.choices = act.choices.map((rawC) => {
+            if (!rawC || typeof rawC !== 'object' || Array.isArray(rawC)) throw new Error('Invalid dialog choice');
+            const ch = rawC as Record<string, unknown>;
+            for (const ck of Object.keys(ch)) {
+              if (!WORLD_CHOICE_KEYS.has(ck)) throw new Error(`Unsupported choice property: ${ck}`);
+            }
+            if (typeof ch.label !== 'string' || !ch.label.trim() || ch.label.length > 48) throw new Error('Invalid choice label');
+            if (typeof ch.reply !== 'string' || !ch.reply.trim() || ch.reply.length > 240) throw new Error('Invalid choice reply');
+            const cc: Record<string, unknown> = { label: ch.label.trim(), reply: ch.reply.trim() };
+            if (ch.giveItem !== undefined) {
+              if (typeof ch.giveItem !== 'string' || !ch.giveItem.trim() || ch.giveItem.length > 40) throw new Error('Invalid giveItem');
+              cc.giveItem = ch.giveItem.trim();
+            }
+            if (ch.teleport !== undefined) cc.teleport = checkWorldVector(ch.teleport, [[-19000, 19000], [-19000, 19000]], 'choice teleport');
+            if (ch.toggleTarget !== undefined && ch.toggleTarget !== null && ch.toggleTarget !== '') {
+              if (typeof ch.toggleTarget !== 'string' || !groupIds.has(ch.toggleTarget)) throw new Error('Unknown choice toggleTarget');
+              cc.toggleTarget = ch.toggleTarget;
+            }
+            return cc;
+          });
+        }
+      } else if (kind === 'teleport') {
+        ca.to = checkWorldVector(act.to, [[-19000, 19000], [-19000, 19000]], 'teleport destination [x,z]');
+        if (act.message !== undefined) {
+          if (typeof act.message !== 'string' || act.message.length > 120) throw new Error('Invalid teleport message');
+          if (act.message.trim()) ca.message = act.message.trim();
+        }
+      } else if (kind === 'toast') {
+        if (typeof act.text !== 'string' || !act.text.trim() || act.text.length > 180) throw new Error('Invalid toast text');
+        ca.text = act.text.trim();
+      } else if (kind === 'toggle_light') {
+        if (act.onIntensity !== undefined) ca.onIntensity = checkFiniteRange(act.onIntensity, 0, 8, 'onIntensity');
+        if (act.offIntensity !== undefined) ca.offIntensity = checkFiniteRange(act.offIntensity, 0, 8, 'offIntensity');
+      } else if (kind === 'collectible') {
+        if (typeof act.item !== 'string' || !act.item.trim() || act.item.length > 40) throw new Error('Invalid collectible item');
+        ca.item = act.item.trim();
+        if (act.points !== undefined) {
+          const pts = checkFiniteRange(act.points, 1, 1000, 'collectible points');
+          if (!Number.isInteger(pts)) throw new Error('collectible points must be an integer');
+          ca.points = pts;
+        }
+        if (act.respawn !== undefined) ca.respawn = checkFiniteRange(act.respawn, 0, 300, 'collectible respawn');
+        if (act.message !== undefined) {
+          if (typeof act.message !== 'string' || act.message.length > 120) throw new Error('Invalid collectible message');
+          if (act.message.trim()) ca.message = act.message.trim();
+        }
+      }
+      cb.action = ca;
+      canonicalBehaviors.push(cb);
+    }
+  }
+
   if (!Array.isArray(b.objects) || b.objects.length > 48) {
     throw new Error('Expected up to 48 objects per build');
   }
   if (removed) {
-    if (b.objects.length !== 0 || canonicalGroups.length !== 0 || Object.keys(canonicalPrefabs).length !== 0) {
-      throw new Error('Removed build must not contain objects, groups, or prefabs');
+    if (
+      b.objects.length !== 0 ||
+      canonicalGroups.length !== 0 ||
+      Object.keys(canonicalPrefabs).length !== 0 ||
+      canonicalTerrain.length !== 0 ||
+      canonicalBehaviors.length !== 0
+    ) {
+      throw new Error('Removed build must not contain objects, groups, prefabs, terrain, or behaviors');
     }
-  } else if (b.objects.length === 0) {
+  } else if (b.objects.length === 0 && canonicalTerrain.length === 0) {
     throw new Error('Empty build. Use remove to delete an existing build.');
   }
 
@@ -482,6 +656,8 @@ async function validateWorldBuildEnvelope(env: unknown) {
   };
   if (canonicalGroups.length > 0) canonicalPayload.groups = canonicalGroups;
   if (Object.keys(canonicalPrefabs).length > 0) canonicalPayload.prefabs = canonicalPrefabs;
+  if (canonicalTerrain.length > 0) canonicalPayload.terrain = canonicalTerrain;
+  if (canonicalBehaviors.length > 0) canonicalPayload.behaviors = canonicalBehaviors;
   const contentHash = await sha256Hex(canonicalJson(canonicalPayload));
   return { id, builder, at, revision, opId, title, removed, contentHash };
 }

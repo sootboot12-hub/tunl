@@ -4,6 +4,13 @@ import { getRuntimeConfig } from './runtime-config.js';
 import { THREE_VENDOR_URL, TUNL_WS_URL } from './shared.js';
 import { PLAYER, WorldPlayer, playerProfile, createRig } from './world-player.js';
 import { computeBuildBounds, countExpandedPrimitives } from './world-project.js';
+import {
+  WATER_LEVEL,
+  extractTerrainStamps,
+  sampleTerrain,
+  terrainWalkHeight,
+  generateChunkFlora,
+} from './world-terrain.js';
 const PLOT_STRIDE = 38;
 const CHUNK_PLOTS = 4;
 const FULL_RADIUS = 2;
@@ -13,6 +20,64 @@ const PLOT_MAX_Y = 64;
 const MAX_GROUPS = 16;
 const MAX_GROUP_DEPTH = 4;
 const MAX_EXPANDED_PRIMITIVES = 160;
+const TERRAIN_MESH_SIZE = 320;
+const TERRAIN_SEGMENTS = 88;
+const TIME_PRESETS = { day: 13.5, sunset: 18.35, night: 23.0, dawn: 6.4 };
+const AGENT_PALETTE = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#f472b6', '#fb7185'];
+
+function hashColor(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+  return AGENT_PALETTE[Math.abs(h) % AGENT_PALETTE.length];
+}
+
+function rgbToHex(r, g, b) {
+  const c = (v) => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0');
+  return `#${c(r)}${c(g)}${c(b)}`;
+}
+
+function lerpNum(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function lerpColor3(c1, c2, t) {
+  return [lerpNum(c1[0], c2[0], t), lerpNum(c1[1], c2[1], t), lerpNum(c1[2], c2[2], t)];
+}
+
+function sampleSkyPalette(hour) {
+  const h = ((Number(hour) % 24) + 24) % 24;
+  const stops = [
+    { h: 0.0,  sky: [0.045, 0.065, 0.135], fog: [0.05, 0.075, 0.15],  key: [0.55, 0.72, 0.98], keyI: 0.72, hemiSky: [0.22, 0.30, 0.48], hemiGnd: [0.06, 0.08, 0.12], hemiI: 0.55, stars: 0.95 },
+    { h: 5.5,  sky: [0.09, 0.12, 0.24],    fog: [0.12, 0.15, 0.26],   key: [0.75, 0.72, 0.92], keyI: 0.85, hemiSky: [0.35, 0.40, 0.58], hemiGnd: [0.09, 0.11, 0.14], hemiI: 0.62, stars: 0.65 },
+    { h: 6.8,  sky: [0.82, 0.54, 0.44],    fog: [0.74, 0.52, 0.48],   key: [1.00, 0.82, 0.64], keyI: 1.65, hemiSky: [0.96, 0.82, 0.70], hemiGnd: [0.22, 0.20, 0.20], hemiI: 0.78, stars: 0.05 },
+    { h: 12.5, sky: [0.46, 0.74, 0.96],    fog: [0.58, 0.80, 0.94],   key: [1.00, 0.98, 0.92], keyI: 2.20, hemiSky: [0.86, 0.94, 1.00], hemiGnd: [0.22, 0.32, 0.22], hemiI: 0.95, stars: 0.00 },
+    { h: 16.2, sky: [0.50, 0.72, 0.92],    fog: [0.60, 0.76, 0.88],   key: [1.00, 0.93, 0.80], keyI: 2.05, hemiSky: [0.88, 0.90, 0.96], hemiGnd: [0.22, 0.28, 0.22], hemiI: 0.90, stars: 0.00 },
+    { h: 18.4, sky: [0.78, 0.43, 0.34],    fog: [0.46, 0.30, 0.38],   key: [0.98, 0.60, 0.30], keyI: 1.72, hemiSky: [0.95, 0.72, 0.58], hemiGnd: [0.16, 0.14, 0.18], hemiI: 0.74, stars: 0.28 },
+    { h: 20.2, sky: [0.08, 0.10, 0.22],    fog: [0.08, 0.11, 0.22],   key: [0.58, 0.74, 0.98], keyI: 0.78, hemiSky: [0.26, 0.34, 0.52], hemiGnd: [0.07, 0.09, 0.13], hemiI: 0.58, stars: 0.88 },
+    { h: 24.0, sky: [0.045, 0.065, 0.135], fog: [0.05, 0.075, 0.15],  key: [0.55, 0.72, 0.98], keyI: 0.72, hemiSky: [0.22, 0.30, 0.48], hemiGnd: [0.06, 0.08, 0.12], hemiI: 0.55, stars: 0.95 },
+  ];
+  let a = stops[0];
+  let b = stops[stops.length - 1];
+  for (let i = 0; i < stops.length - 1; i++) {
+    if (h >= stops[i].h && h <= stops[i + 1].h) {
+      a = stops[i];
+      b = stops[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(0.001, b.h - a.h);
+  const t = clamp((h - a.h) / span, 0, 1);
+  return {
+    sky: lerpColor3(a.sky, b.sky, t),
+    fog: lerpColor3(a.fog, b.fog, t),
+    key: lerpColor3(a.key, b.key, t),
+    keyI: lerpNum(a.keyI, b.keyI, t),
+    hemiSky: lerpColor3(a.hemiSky, b.hemiSky, t),
+    hemiGnd: lerpColor3(a.hemiGnd, b.hemiGnd, t),
+    hemiI: lerpNum(a.hemiI, b.hemiI, t),
+    stars: lerpNum(a.stars, b.stars, t),
+  };
+}
 export function plotToChunk(gx, gz) {
   return [Math.floor(gx / CHUNK_PLOTS), Math.floor(gz / CHUNK_PLOTS)];
 }
@@ -59,6 +124,9 @@ export class SharedCubeWorld {
     onStats = () => {},
     onSelectBuild = () => {},
     onFocusChange = () => {},
+    onInteractPrompt = () => {},
+    onBehaviorEvent = () => {},
+    onAtmosphereChange = () => {},
   }) {
     this.container = container;
     this.focusGx = initialFocus?.[0] ?? 0;
@@ -68,12 +136,16 @@ export class SharedCubeWorld {
     this.playerId = this.profile.id;
     this.rigAssets = new Map();
     this.solids = [];
+    this._solidsDirty = false;
     this.stick = {x:0,z:0};
     this.compileScultaGlb = compileScultaGlb;
 
     this.onStats = onStats;
     this.onSelectBuild = onSelectBuild;
     this.onFocusChange = onFocusChange;
+    this.onInteractPrompt = onInteractPrompt;
+    this.onBehaviorEvent = onBehaviorEvent;
+    this.onAtmosphereChange = onAtmosphereChange;
 
     this.THREE = null;
     this.scene = null;
@@ -86,6 +158,31 @@ export class SharedCubeWorld {
     this.rendered = new Map();
     this.geoCache = new Map();
     this.matCache = new Map();
+
+    // Procedural terrain & sculpting stamps
+    this.terrainStamps = [];
+    this._terrainStampFp = '';
+    this._terrainCenterKey = '';
+    this.terrainMesh = null;
+    this.waterPlane = null;
+    this.floraGroup = null;
+
+    // Living atmosphere (day/night cycle)
+    this.timeMode = 'auto'; // 'auto' | 'day' | 'sunset' | 'night' | 'fixed'
+    this.timeOfDay = 15.6;
+    this.hemiLight = null;
+    this.rimLight = null;
+    this.starField = null;
+    this._lastAtmoHour = -1;
+
+    // Interactive behaviors + player session progress
+    this.activeInteract = null;
+    this._lastInteractKey = '';
+    this.playerScore = 0;
+    this.inventory = new Map(); // item -> count
+
+    // Living AI builder drone avatars
+    this.agentAvatars = new Map();
 
     // Spatial networking
     this.chunkSubs = new Map(); // "cx,cz" -> sub
@@ -147,10 +244,11 @@ export class SharedCubeWorld {
     }
 
     // ONE shared lighting rig for the entire world (zero per-plot shadow map explosion!)
-    const hemi = new THREE.HemisphereLight(0xcbd5e1, 0x18181b, 0.88);
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x2d3f2e, 0.92);
     scene.add(hemi);
+    this.hemiLight = hemi;
 
-    const key = new THREE.DirectionalLight(0xffffff, 2.05);
+    const key = new THREE.DirectionalLight(0xfffbeb, 2.05);
     key.position.set(24, 42, 28);
     key.castShadow = true;
     const shadowSize = window.innerWidth < 768 ? 1024 : 2048;
@@ -166,28 +264,70 @@ export class SharedCubeWorld {
     scene.add(key.target);
     this.keyLight = key;
 
-    const rim = new THREE.DirectionalLight(0x38bdf8, 0.95);
+    const rim = new THREE.DirectionalLight(0x38bdf8, 0.72);
     rim.position.set(-28, 18, -28);
     scene.add(rim);
+    this.rimLight = rim;
 
-    // Infinite ground plane + subtle architectural world grid (tracks camera chunk!)
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(760, 760),
-      new THREE.MeshStandardMaterial({ color: 0x0b0b10, roughness: 0.84, metalness: 0.14 }),
+    // Procedural starfield dome (fades in smoothly at twilight & night)
+    if (THREE.BufferGeometry && THREE.BufferAttribute && THREE.Points && THREE.PointsMaterial) {
+      const starCount = 420;
+      const starPos = new Float32Array(starCount * 3);
+      for (let i = 0; i < starCount; i++) {
+        const theta = ((i * 2.399963) % (Math.PI * 2));
+        const u = 0.14 + ((i * 0.6180339) % 0.86);
+        const r = 290;
+        const sr = Math.sqrt(Math.max(0, 1 - u * u)) * r;
+        starPos[i * 3] = Math.cos(theta) * sr;
+        starPos[i * 3 + 1] = u * r;
+        starPos[i * 3 + 2] = Math.sin(theta) * sr;
+      }
+      const starGeo = new THREE.BufferGeometry();
+      starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+      const starMat = new THREE.PointsMaterial({ color: 0xe2e8f0, size: 1.5, transparent: true, opacity: 0, fog: false, depthWrite: false });
+      const stars = new THREE.Points(starGeo, starMat);
+      scene.add(stars);
+      this.starField = stars;
+    }
+
+    // Procedural terrain mesh + shimmering water + subtle sanctuary reference grid
+    const water = new THREE.Mesh(
+      new THREE.PlaneGeometry(420, 420),
+      new THREE.MeshStandardMaterial({
+        color: 0x16637c,
+        roughness: 0.16,
+        metalness: 0.35,
+        transparent: true,
+        opacity: 0.78,
+      }),
     );
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.06;
-    ground.receiveShadow = true;
-    scene.add(ground);
-    this.groundPlane = ground;
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = WATER_LEVEL;
+    water.receiveShadow = true;
+    scene.add(water);
+    this.waterPlane = water;
 
-    const grid = new THREE.GridHelper(380, 40, 0x2a2a38, 0x171720);
-    grid.position.y = -0.02;
+    const grid = new THREE.GridHelper(68, 17, 0x3b4d42, 0x24332a);
+    grid.position.y = 0.008;
+    if (grid.material) {
+      grid.material.transparent = true;
+      grid.material.opacity = 0.24;
+    }
     scene.add(grid);
     this.worldGrid = grid;
 
+    this.floraGroup = new THREE.Group();
+    this.floraGroup.name = 'wild-flora';
+    scene.add(this.floraGroup);
+
+    this._rebuildTerrain(true);
+    this._updateAtmosphere(this.timeOfDay, true);
+
     this.player = new WorldPlayer(THREE, this.profile, this.rigAssets);
-    this.player.position.set(this.focusGx*PLOT_STRIDE,0,this.focusGz*PLOT_STRIDE+7);
+    const startX = this.focusGx * PLOT_STRIDE;
+    const startZ = this.focusGz * PLOT_STRIDE + 7;
+    const startY = terrainWalkHeight(startX, startZ, this.terrainStamps);
+    this.player.position.set(startX, startY, startZ);
     scene.add(this.player.rig.group);
     this._bindPlayerInput(renderer.domElement);
     this._syncRenderedRing();
@@ -209,15 +349,241 @@ export class SharedCubeWorld {
   applyBuild(key, build) {
     if (build.removed) this.builds.delete(key);
     else this.builds.set(key, build);
+    const nextStamps = extractTerrainStamps(this.builds.values());
+    const nextFp = JSON.stringify(nextStamps);
+    const terrainChanged = nextFp !== this._terrainStampFp;
+    this.terrainStamps = nextStamps;
+    this._terrainStampFp = nextFp;
+    if (terrainChanged && this.scene) this._rebuildTerrain(true);
     this._syncRenderedRing();
     this._emitStats();
   }
 
+  sampleTerrainAt(x, z) {
+    return sampleTerrain(Number(x) || 0, Number(z) || 0, this.terrainStamps);
+  }
+
+  sampleTerrainGrid(cx = 0, cz = 0, radius = 16, step = 4) {
+    const r = clamp(radius, 4, 48, 16);
+    const st = clamp(step, 2, 16, 4);
+    const points = [];
+    for (let dx = -r; dx <= r; dx += st) {
+      for (let dz = -r; dz <= r; dz += st) {
+        const wx = Math.round((cx + dx) * 100) / 100;
+        const wz = Math.round((cz + dz) * 100) / 100;
+        const s = sampleTerrain(wx, wz, this.terrainStamps);
+        points.push({ x: wx, z: wz, height: s.height, biome: s.biome, water: s.water });
+      }
+    }
+    return { center: [cx, cz], radius: r, step: st, waterLevel: WATER_LEVEL, points };
+  }
+
+  setTimeOfDay(modeOrHour) {
+    if (typeof modeOrHour === 'string') {
+      const m = modeOrHour.trim().toLowerCase();
+      if (m === 'auto') {
+        this.timeMode = 'auto';
+      } else if (TIME_PRESETS[m] !== undefined) {
+        this.timeMode = m;
+        this.timeOfDay = TIME_PRESETS[m];
+      } else if (Number.isFinite(Number(m))) {
+        this.timeMode = 'fixed';
+        this.timeOfDay = ((Number(m) % 24) + 24) % 24;
+      }
+    } else if (typeof modeOrHour === 'number' && Number.isFinite(modeOrHour)) {
+      this.timeMode = 'fixed';
+      this.timeOfDay = ((modeOrHour % 24) + 24) % 24;
+    }
+    this._updateAtmosphere(this.timeOfDay, true);
+    this.onAtmosphereChange({ mode: this.timeMode, hour: this.timeOfDay });
+    return { mode: this.timeMode, hour: Math.round(this.timeOfDay * 100) / 100 };
+  }
+
+  cycleTimeOfDay() {
+    const order = ['auto', 'day', 'sunset', 'night'];
+    const idx = order.indexOf(this.timeMode);
+    return this.setTimeOfDay(order[(idx + 1) % order.length]);
+  }
+
+  _updateAtmosphere(hour, force = false) {
+    if (!this.scene || !this.THREE) return;
+    if (!force && Math.abs(hour - this._lastAtmoHour) < 0.015) return;
+    this._lastAtmoHour = hour;
+    const THREE = this.THREE;
+    const p = sampleSkyPalette(hour);
+
+    const setCol = (target, rgb) => {
+      if (!target || typeof target !== 'object') return;
+      if (typeof target.setRGB === 'function') target.setRGB(rgb[0], rgb[1], rgb[2]);
+      else target.value = rgbToHex(rgb[0], rgb[1], rgb[2]);
+    };
+
+    if (this.scene.background) setCol(this.scene.background, p.sky);
+    if (this.scene.fog?.color) setCol(this.scene.fog.color, p.fog);
+    if (this.scene.fog) this.scene.fog.density = lerpNum(0.0028, 0.0052, p.stars);
+
+    if (this.hemiLight) {
+      setCol(this.hemiLight.color, p.hemiSky);
+      setCol(this.hemiLight.groundColor, p.hemiGnd);
+      this.hemiLight.intensity = p.hemiI;
+    }
+
+    if (this.keyLight) {
+      setCol(this.keyLight.color, p.key);
+      this.keyLight.intensity = p.keyI;
+      const fx = this.focusGx * PLOT_STRIDE;
+      const fz = this.focusGz * PLOT_STRIDE;
+      const sunAngle = ((hour - 6) / 12) * Math.PI;
+      const elev = Math.sin(sunAngle);
+      const isNight = elev < 0.08;
+      const sx = isNight ? -22 : Math.cos(sunAngle) * 44;
+      const sy = isNight ? 36 : Math.max(12, elev * 48);
+      const sz = isNight ? -26 : 26;
+      this.keyLight.position.set(fx + sx, sy, fz + sz);
+      this.keyLight.target.position.set(fx, 0, fz);
+    }
+
+    if (this.starField?.material) {
+      this.starField.material.opacity = p.stars;
+      this.starField.visible = p.stars > 0.02;
+    }
+  }
+
+  _rebuildTerrain(force = false) {
+    if (!this.scene || !this.THREE) return;
+    const THREE = this.THREE;
+    const fx = this.focusGx * PLOT_STRIDE;
+    const fz = this.focusGz * PLOT_STRIDE;
+    const centerKey = `${this.focusGx},${this.focusGz}`;
+    if (!force && this._terrainCenterKey === centerKey && this.terrainMesh) return;
+    this._terrainCenterKey = centerKey;
+
+    if (this.terrainMesh) {
+      this.scene.remove(this.terrainMesh);
+      this.terrainMesh.geometry?.dispose?.();
+      this.terrainMesh.material?.dispose?.();
+      this.terrainMesh = null;
+    }
+
+    const geo = new THREE.PlaneGeometry(TERRAIN_MESH_SIZE, TERRAIN_MESH_SIZE, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
+    if (typeof geo.rotateX === 'function') geo.rotateX(-Math.PI / 2);
+    const posAttr = geo.attributes?.position;
+    let useVertexColors = false;
+
+    if (posAttr && THREE.BufferAttribute && typeof geo.setAttribute === 'function') {
+      const count = posAttr.count;
+      const colors = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        const vx = posAttr.getX(i);
+        const vz = posAttr.getZ(i);
+        const s = sampleTerrain(fx + vx, fz + vz, this.terrainStamps);
+        posAttr.setY(i, s.height);
+        colors[i * 3] = s.color[0];
+        colors[i * 3 + 1] = s.color[1];
+        colors[i * 3 + 2] = s.color[2];
+      }
+      posAttr.needsUpdate = true;
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      if (typeof geo.computeVertexNormals === 'function') geo.computeVertexNormals();
+      useVertexColors = true;
+    }
+
+    const mat = new THREE.MeshStandardMaterial({
+      ...(useVertexColors ? { vertexColors: true } : { color: 0x264b2a }),
+      roughness: 0.9,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    if (!useVertexColors) mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(fx, -0.02, fz);
+    mesh.receiveShadow = true;
+    this.scene.add(mesh);
+    this.terrainMesh = mesh;
+    this.groundPlane = mesh;
+
+    if (this.waterPlane) this.waterPlane.position.set(fx, WATER_LEVEL, fz);
+
+    // Rebuild wild trees & boulders around focus chunks (outside sanctuary & builds)
+    if (this.floraGroup) {
+      while (this.floraGroup.children.length > 0) {
+        this.floraGroup.remove(this.floraGroup.children[0]);
+      }
+      const anchors = [...this.builds.values()].map((b) => b.at).filter(Array.isArray);
+      const chunkSz = 76;
+      const cx0 = Math.floor(fx / chunkSz);
+      const cz0 = Math.floor(fz / chunkSz);
+      const trunkMat = this._getMat({ color: '#5c4033', roughness: 0.92, metalness: 0.02 });
+      const leafMatA = this._getMat({ color: '#1f5a32', roughness: 0.85, metalness: 0.02 });
+      const leafMatB = this._getMat({ color: '#2b6f3e', roughness: 0.85, metalness: 0.02 });
+      const rockMat = this._getMat({ color: '#5b636b', roughness: 0.9, metalness: 0.08 });
+
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const items = generateChunkFlora(cx0 + dx, cz0 + dz, chunkSz, this.terrainStamps, anchors);
+          for (const it of items) {
+            if (it.kind === 'pine') {
+              const tree = new THREE.Group();
+              tree.position.set(it.x, it.y, it.z);
+              tree.rotation.y = it.rotY;
+              tree.scale.set(it.scale, it.scale, it.scale);
+              const trunk = new THREE.Mesh(this._getGeo('cylinder'), trunkMat);
+              trunk.position.y = 0.7;
+              trunk.scale.set(0.32, 1.4, 0.32);
+              trunk.castShadow = true;
+              const lower = new THREE.Mesh(this._getGeo('cone'), leafMatA);
+              lower.position.y = 2.0;
+              lower.scale.set(2.1, 2.3, 2.1);
+              lower.castShadow = true;
+              const upper = new THREE.Mesh(this._getGeo('cone'), leafMatB);
+              upper.position.y = 3.2;
+              upper.scale.set(1.45, 1.9, 1.45);
+              upper.castShadow = true;
+              tree.add(trunk, lower, upper);
+              this.floraGroup.add(tree);
+            } else {
+              const rock = new THREE.Mesh(this._getGeo('dodecahedron'), rockMat);
+              rock.position.set(it.x, it.y + it.scale * 0.3, it.z);
+              rock.rotation.set(0.3, it.rotY, 0.2);
+              rock.scale.set(it.scale * 1.15, it.scale * 0.78, it.scale * 0.95);
+              rock.castShadow = true;
+              rock.receiveShadow = true;
+              this.floraGroup.add(rock);
+            }
+          }
+        }
+      }
+    }
+  }
+
   focusBuild([x,z]) {
     if (!this.player) return;
-    this.player.position.set(x,0,z+8);
+    const tx = Number(x) || 0;
+    const tz = (Number(z) || 0) + 8;
+    const ty = terrainWalkHeight(tx, tz, this.terrainStamps);
+    this.player.position.set(tx, ty, tz);
     this.player.yaw = 0;
     this.player.pitch = 0;
+    this._resetInput();
+  }
+
+  teleportTo([x, z]) {
+    if (!this.player) return;
+    const tx = clamp(x, -19000, 19000, 0);
+    const tz = clamp(z, -19000, 19000, 0);
+    const ty = terrainWalkHeight(tx, tz, this.terrainStamps);
+    this.player.position.set(tx, ty, tz);
+    const nextGx = Math.round(tx / PLOT_STRIDE);
+    const nextGz = Math.round(tz / PLOT_STRIDE);
+    if (nextGx !== this.focusGx || nextGz !== this.focusGz) {
+      this.focusGx = nextGx;
+      this.focusGz = nextGz;
+      this._rebuildTerrain(true);
+      this._syncRenderedRing();
+      this._syncChunkSubscriptions();
+      this.onFocusChange(nextGx, nextGz);
+      this._emitStats();
+    }
     this._resetInput();
   }
 
@@ -373,13 +739,18 @@ export class SharedCubeWorld {
       this.scene.add(group.group);
       this.rendered.set(key,{...group,build,full});
     }
+    this._refreshSolids();
+  }
+
+  _refreshSolids() {
     this.solids = [];
-    for (const {group,full} of this.rendered.values()) {
+    this._solidsDirty = false;
+    for (const { group, full } of this.rendered.values()) {
       if (!full) continue;
       group.updateMatrixWorld(true);
       group.traverse((obj) => {
-        if (!obj.userData?.solid) return;
-        if (!obj.userData.bounds) obj.userData.bounds = new this.THREE.Box3().setFromObject(obj);
+        if (!obj.userData?.solid || !obj.visible) return;
+        obj.userData.bounds = new this.THREE.Box3().setFromObject(obj);
         this.solids.push(obj.userData.bounds);
       });
     }
@@ -389,6 +760,7 @@ export class SharedCubeWorld {
     const THREE = this.THREE;
     const group = new THREE.Group();
     group.position.set(x, 0, z);
+    if (!data?.objects?.length) return { group, anims: [] };
 
     let firstColor = data?.objects?.[0]?.color;
     if (!firstColor && data?.prefabs) {
@@ -440,13 +812,16 @@ export class SharedCubeWorld {
     if (kind === 'pointlight' || kind === 'light') {
       if (counters.lights >= 1) return;
       counters.lights++;
+      const intensity = clamp(spec.intensity, 0.1, 8, 2.2);
       const pt = new THREE.PointLight(
         new THREE.Color(cleanHex(spec.color, accent)),
-        clamp(spec.intensity, 0.1, 8, 2.2),
+        intensity,
         clamp(spec.distance, 2, 24, 16),
       );
+      pt.userData.baseIntensity = intensity;
       pt.position.set(px, py, pz);
       parent.add(pt);
+      counters.lightNodes?.push(pt);
       this._attachSafeAnim(pt, spec.anim, anims, [px, py, pz], localSpace);
       return;
     }
@@ -510,9 +885,12 @@ export class SharedCubeWorld {
     const accent = data?.unsaved ? '#f59e0b' : '#38bdf8';
     const objs = data?.objects || [];
     const anims = [];
+    const groupNodes = new Map();
+    const lightNodes = [];
+    const behaviorRuntimes = [];
 
-    // Empty starter space -> pure floating sculptural rotating 3D Cube + glowing cyan ring (no distracting box border!)
-    if (objs.length === 0) {
+    // Empty starter space -> pure floating sculptural rotating 3D Cube + glowing cyan ring (only when no builds exist!)
+    if (!data && objs.length === 0) {
       const core = new THREE.Mesh(
         this._getGeo('roundedbox'),
         this._getMat({ color: '#27272a', roughness: 0.24, metalness: 0.78 }),
@@ -539,8 +917,7 @@ export class SharedCubeWorld {
         ring.rotation.z -= dt * 0.6;
         ring.position.y = core.position.y;
       });
-    } else {
-      const groupNodes = new Map();
+    } else if (objs.length > 0) {
       const rawGroups = Array.isArray(data?.groups) ? data.groups.slice(0, MAX_GROUPS) : [];
       for (const g of rawGroups) {
         if (!g || typeof g !== 'object' || typeof g.id !== 'string' || groupNodes.has(g.id)) continue;
@@ -554,13 +931,24 @@ export class SharedCubeWorld {
           : clamp(gp[1], 0, PLOT_MAX_Y, 0);
         const gpz = clamp(gp[2], -PLOT_HALF, PLOT_HALF, 0);
         gNode.position.set(gpx, gpy, gpz);
-        if (Array.isArray(g.rot)) {
-          gNode.rotation.set(Number(g.rot[0]) || 0, Number(g.rot[1]) || 0, Number(g.rot[2]) || 0);
-        }
+        const gr = Array.isArray(g.rot)
+          ? [Number(g.rot[0]) || 0, Number(g.rot[1]) || 0, Number(g.rot[2]) || 0]
+          : [0, 0, 0];
+        gNode.rotation.set(gr[0], gr[1], gr[2]);
         const gsc = Array.isArray(g.scale) ? g.scale : [1, 1, 1];
-        gNode.scale.set(clamp(gsc[0], 0.05, 16, 1), clamp(gsc[1], 0.05, 24, 1), clamp(gsc[2], 0.05, 16, 1));
+        const gsx = clamp(gsc[0], 0.05, 16, 1);
+        const gsy = clamp(gsc[1], 0.05, 24, 1);
+        const gsz = clamp(gsc[2], 0.05, 16, 1);
+        gNode.scale.set(gsx, gsy, gsz);
         this._attachSafeAnim(gNode, g.anim, anims, [gpx, gpy, gpz], hasParent);
-        groupNodes.set(g.id, { node: gNode, spec: g, animated: Boolean(g.anim) });
+        groupNodes.set(g.id, {
+          node: gNode,
+          spec: g,
+          animated: Boolean(g.anim),
+          basePos: [gpx, gpy, gpz],
+          baseRot: gr,
+          baseScale: [gsx, gsy, gsz],
+        });
       }
 
       // Wire group parent hierarchy safely (no cycles, max depth 4)
@@ -594,7 +982,7 @@ export class SharedCubeWorld {
         return false;
       };
 
-      const counters = { lights: 0, sculta: 0, expanded: 0 };
+      const counters = { lights: 0, sculta: 0, expanded: 0, lightNodes };
       const prefabs = data?.prefabs && typeof data.prefabs === 'object' ? data.prefabs : null;
 
       for (const spec of objs) {
@@ -646,9 +1034,37 @@ export class SharedCubeWorld {
           counters,
         });
       }
+
+      // Build declarative interactive behavior runtimes
+      if (Array.isArray(data?.behaviors) && !data?.unsaved) {
+        for (const beh of data.behaviors) {
+          if (!beh || typeof beh !== 'object' || !beh.action) continue;
+          const bPos = Array.isArray(beh.pos) ? beh.pos : [0, 1.5, 0];
+          const targetEntry = beh.target ? groupNodes.get(beh.target) : null;
+          const rt = {
+            spec: beh,
+            build: data,
+            worldPos: [x + (Number(bPos[0]) || 0), Number(bPos[1]) || 1.5, z + (Number(bPos[2]) || 0)],
+            radius: clamp(beh.radius, 1, 16, 4.5),
+            cooldown: clamp(beh.cooldown, 0, 60, beh.trigger === 'proximity' ? 4 : 0.35),
+            interval: clamp(beh.interval, 1, 60, 6),
+            open: false,
+            progress: 0,
+            targetProgress: 0,
+            lastFired: -999,
+            timerAcc: 0,
+            lightOn: true,
+            collected: false,
+            respawnAt: 0,
+            targetEntry,
+            wasSolidPassable: false,
+          };
+          behaviorRuntimes.push(rt);
+        }
+      }
     }
 
-    return { group, anims };
+    return { group, anims, groupNodes, lightNodes, behaviorRuntimes };
   }
 
   _attachSafeAnim(obj, anim, anims, basePos, localSpace = false) {
@@ -715,6 +1131,7 @@ export class SharedCubeWorld {
     height = 360,
     quality = 0.78,
     build = null,
+    time = null,
   } = {}) {
     if (!this.THREE || !this.scene || !this.renderer || !this.camera) {
       throw Object.assign(new Error('3D renderer not ready'), { status: 503, retryable: true });
@@ -791,11 +1208,13 @@ export class SharedCubeWorld {
     const targetGx = Math.round(target[0] / PLOT_STRIDE);
     const targetGz = Math.round(target[2] / PLOT_STRIDE);
     const movedFocus = Math.max(Math.abs(targetGx - origGx), Math.abs(targetGz - origGz)) > 1;
-
-    const origGround = this.groundPlane ? this.groundPlane.position.clone() : null;
-    const origGrid = this.worldGrid ? this.worldGrid.position.clone() : null;
-    const origKeyPos = this.keyLight ? this.keyLight.position.clone() : null;
-    const origKeyTarget = this.keyLight?.target ? this.keyLight.target.position.clone() : null;
+    const origHour = this.timeOfDay;
+    let overrideHour = null;
+    if (typeof time === 'string' && TIME_PRESETS[time.toLowerCase()] !== undefined) {
+      overrideHour = TIME_PRESETS[time.toLowerCase()];
+    } else if (time !== null && time !== undefined && Number.isFinite(Number(time))) {
+      overrideHour = ((Number(time) % 24) + 24) % 24;
+    }
 
     const shotCam = new THREE.PerspectiveCamera(outFov, outW / outH, 0.1, 420);
     shotCam.position.set(camPos[0], camPos[1], camPos[2]);
@@ -807,15 +1226,11 @@ export class SharedCubeWorld {
       if (movedFocus) {
         this.focusGx = targetGx;
         this.focusGz = targetGz;
+        this._rebuildTerrain(true);
         this._syncRenderedRing();
-        const fx = targetGx * PLOT_STRIDE;
-        const fz = targetGz * PLOT_STRIDE;
-        if (this.groundPlane) this.groundPlane.position.set(fx, -0.06, fz);
-        if (this.worldGrid) this.worldGrid.position.set(fx, -0.02, fz);
-        if (this.keyLight) {
-          this.keyLight.position.set(fx + 24, 42, fz + 28);
-          this.keyLight.target.position.set(fx, 0, fz);
-        }
+      }
+      if (overrideHour !== null) {
+        this._updateAtmosphere(overrideHour, true);
       }
 
       this.renderer.render(this.scene, shotCam);
@@ -851,11 +1266,11 @@ export class SharedCubeWorld {
       if (movedFocus) {
         this.focusGx = origGx;
         this.focusGz = origGz;
+        this._rebuildTerrain(true);
         this._syncRenderedRing();
-        if (origGround && this.groundPlane) this.groundPlane.position.copy(origGround);
-        if (origGrid && this.worldGrid) this.worldGrid.position.copy(origGrid);
-        if (origKeyPos && this.keyLight) this.keyLight.position.copy(origKeyPos);
-        if (origKeyTarget && this.keyLight?.target) this.keyLight.target.position.copy(origKeyTarget);
+      }
+      if (overrideHour !== null) {
+        this._updateAtmosphere(origHour, true);
       }
       this.renderer.render(this.scene, this.camera);
     }
@@ -873,6 +1288,435 @@ export class SharedCubeWorld {
         lookAt: target.map(round3),
         fov: outFov,
       },
+      timeOfDay: Math.round((overrideHour ?? origHour) * 100) / 100,
+    };
+  }
+
+  // ---------- Declarative Interactive Behaviors Engine ----------
+
+  _executeBehavior(entry, rt, nowSec) {
+    if (!rt || !rt.spec?.action) return false;
+    if (rt.collected) return false;
+    if (nowSec - rt.lastFired < rt.cooldown) return false;
+    rt.lastFired = nowSec;
+
+    const act = rt.spec.action;
+    const kind = act.kind;
+
+    if (kind === 'door' || kind === 'toggle_transform') {
+      rt.open = !rt.open;
+      rt.targetProgress = rt.open ? 1 : 0;
+      this.onBehaviorEvent({
+        kind,
+        buildId: rt.build.id,
+        behaviorId: rt.spec.id,
+        open: rt.open,
+        label: rt.spec.label || rt.build.title,
+      });
+      return true;
+    }
+
+    if (kind === 'dialog') {
+      this.onBehaviorEvent({
+        kind: 'dialog',
+        buildId: rt.build.id,
+        behaviorId: rt.spec.id,
+        speaker: act.speaker || rt.build.title,
+        text: act.text,
+        choices: act.choices || [],
+        onChoice: (choice) => {
+          if (!choice) return;
+          if (choice.giveItem) {
+            const count = (this.inventory.get(choice.giveItem) || 0) + 1;
+            this.inventory.set(choice.giveItem, count);
+          }
+          if (choice.toggleTarget && entry.groupNodes?.has(choice.toggleTarget)) {
+            const matching = (entry.behaviorRuntimes || []).find(
+              (b) => b.spec.target === choice.toggleTarget && (b.spec.action.kind === 'door' || b.spec.action.kind === 'toggle_transform'),
+            );
+            if (matching) {
+              matching.open = !matching.open;
+              matching.targetProgress = matching.open ? 1 : 0;
+            }
+          }
+          if (Array.isArray(choice.teleport) && choice.teleport.length === 2) {
+            this.teleportTo(choice.teleport);
+          }
+          this.onBehaviorEvent({
+            kind: 'dialog_reply',
+            speaker: act.speaker || rt.build.title,
+            reply: choice.reply,
+            giveItem: choice.giveItem || null,
+            inventory: Object.fromEntries(this.inventory),
+            score: this.playerScore,
+          });
+        },
+      });
+      return true;
+    }
+
+    if (kind === 'teleport' && Array.isArray(act.to)) {
+      this.teleportTo(act.to);
+      this.onBehaviorEvent({
+        kind: 'teleport',
+        buildId: rt.build.id,
+        to: act.to,
+        message: act.message || `Teleported to ${act.to.join(', ')}`,
+      });
+      return true;
+    }
+
+    if (kind === 'toast') {
+      this.onBehaviorEvent({
+        kind: 'toast',
+        buildId: rt.build.id,
+        text: act.text,
+      });
+      return true;
+    }
+
+    if (kind === 'toggle_light') {
+      rt.lightOn = !rt.lightOn;
+      const onI = act.onIntensity ?? 2.4;
+      const offI = act.offIntensity ?? 0.0;
+      const nextI = rt.lightOn ? onI : offI;
+      for (const lt of entry.lightNodes || []) {
+        lt.intensity = nextI;
+      }
+      if (rt.targetEntry?.node) {
+        rt.targetEntry.node.traverse((n) => {
+          if (n.isMesh && n.material && 'emissiveIntensity' in n.material) {
+            n.material.emissiveIntensity = rt.lightOn ? Math.max(0.8, nextI * 0.5) : 0.05;
+          }
+        });
+      }
+      this.onBehaviorEvent({
+        kind: 'toggle_light',
+        buildId: rt.build.id,
+        lightOn: rt.lightOn,
+        label: rt.spec.label || rt.build.title,
+      });
+      return true;
+    }
+
+    if (kind === 'collectible') {
+      rt.collected = true;
+      const respawnSec = act.respawn ?? 30;
+      rt.respawnAt = respawnSec > 0 ? nowSec + respawnSec : Infinity;
+      const pts = act.points ?? 10;
+      this.playerScore += pts;
+      this.inventory.set(act.item, (this.inventory.get(act.item) || 0) + 1);
+      const targetObj = rt.targetEntry?.node || entry.group;
+      if (targetObj) targetObj.visible = false;
+      this._solidsDirty = true;
+      this.onBehaviorEvent({
+        kind: 'collectible',
+        buildId: rt.build.id,
+        item: act.item,
+        points: pts,
+        score: this.playerScore,
+        inventory: Object.fromEntries(this.inventory),
+        message: act.message || `Collected ${act.item} (+${pts})`,
+      });
+      return true;
+    }
+    return false;
+  }
+
+  triggerActiveInteraction() {
+    if (!this.activeInteract) return false;
+    return this._executeBehavior(this.activeInteract.entry, this.activeInteract.rt, this.elapsed);
+  }
+
+  triggerBehavior(buildId, behaviorId = null) {
+    for (const entry of this.rendered.values()) {
+      if (!entry.full || entry.build?.id !== buildId) continue;
+      for (const rt of entry.behaviorRuntimes || []) {
+        if (behaviorId && rt.spec.id !== behaviorId) continue;
+        return this._executeBehavior(entry, rt, this.elapsed + 100);
+      }
+    }
+    return false;
+  }
+
+  _tickBehaviors(dt) {
+    const p = this.player?.position;
+    let nearest = null;
+    let nearestDist = Infinity;
+
+    for (const entry of this.rendered.values()) {
+      if (!entry.full || !entry.behaviorRuntimes?.length) continue;
+      for (const rt of entry.behaviorRuntimes) {
+        // Collectible respawn
+        if (rt.collected && this.elapsed >= rt.respawnAt) {
+          rt.collected = false;
+          const targetObj = rt.targetEntry?.node || entry.group;
+          if (targetObj) targetObj.visible = true;
+          this._solidsDirty = true;
+        }
+
+        // Smooth transform easing for door / toggle_transform
+        const act = rt.spec.action;
+        if ((act.kind === 'door' || act.kind === 'toggle_transform') && rt.targetEntry) {
+          if (Math.abs(rt.progress - rt.targetProgress) > 0.0005) {
+            const dur = Math.max(0.1, act.duration ?? 0.65);
+            const step = dt / dur;
+            if (rt.progress < rt.targetProgress) rt.progress = Math.min(rt.targetProgress, rt.progress + step);
+            else rt.progress = Math.max(rt.targetProgress, rt.progress - step);
+            const e = rt.progress * rt.progress * (3 - 2 * rt.progress);
+            const gNode = rt.targetEntry.node;
+            const bp = rt.targetEntry.basePos;
+            const br = rt.targetEntry.baseRot;
+            const bs = rt.targetEntry.baseScale;
+            if (Array.isArray(act.pos)) {
+              gNode.position.set(bp[0] + act.pos[0] * e, bp[1] + act.pos[1] * e, bp[2] + act.pos[2] * e);
+            }
+            if (Array.isArray(act.rot)) {
+              gNode.rotation.set(br[0] + act.rot[0] * e, br[1] + act.rot[1] * e, br[2] + act.rot[2] * e);
+            }
+            if (Array.isArray(act.scale)) {
+              gNode.scale.set(
+                lerpNum(bs[0], act.scale[0], e),
+                lerpNum(bs[1], act.scale[1], e),
+                lerpNum(bs[2], act.scale[2], e),
+              );
+            }
+            const passable = rt.progress >= 0.25;
+            if (passable !== rt.wasSolidPassable) {
+              rt.wasSolidPassable = passable;
+              gNode.traverse((n) => {
+                if (n.isMesh && n.userData) {
+                  if (n.userData._origSolid === undefined) n.userData._origSolid = Boolean(n.userData.solid);
+                  n.userData.solid = passable ? false : n.userData._origSolid;
+                }
+              });
+              this._solidsDirty = true;
+            }
+          }
+        }
+
+        // Timer trigger
+        if (rt.spec.trigger === 'timer') {
+          rt.timerAcc += dt;
+          if (rt.timerAcc >= rt.interval) {
+            rt.timerAcc = 0;
+            this._executeBehavior(entry, rt, this.elapsed);
+          }
+        }
+
+        if (!p || rt.collected) continue;
+        const dist = Math.hypot(p.x - rt.worldPos[0], p.z - rt.worldPos[2]);
+        if (dist <= rt.radius) {
+          if (rt.spec.trigger === 'proximity') {
+            this._executeBehavior(entry, rt, this.elapsed);
+          } else if (rt.spec.trigger === 'interact' && dist < nearestDist) {
+            nearestDist = dist;
+            nearest = {
+              entry,
+              rt,
+              buildId: rt.build.id,
+              behaviorId: rt.spec.id,
+              title: rt.build.title,
+              label: rt.spec.label || (act.kind === 'door' ? (rt.open ? 'Close Door' : 'Open Door') : act.kind === 'dialog' ? `Talk to ${act.speaker || rt.build.title}` : act.kind === 'teleport' ? 'Teleport' : `Use ${rt.build.title}`),
+            };
+          }
+        }
+      }
+    }
+
+    if (this._solidsDirty) this._refreshSolids();
+
+    const nextKey = nearest ? `${nearest.buildId}:${nearest.behaviorId}:${nearest.label}` : '';
+    this.activeInteract = nearest;
+    if (nextKey !== this._lastInteractKey) {
+      this._lastInteractKey = nextKey;
+      this.onInteractPrompt(nearest ? { buildId: nearest.buildId, behaviorId: nearest.behaviorId, label: nearest.label, title: nearest.title } : null);
+    }
+  }
+
+  // ---------- Living AI Builder Drone Avatars ----------
+
+  _makeNameSprite(label, colorHex) {
+    const THREE = this.THREE;
+    if (typeof document === 'undefined' || !THREE.CanvasTexture || !THREE.Sprite || !THREE.SpriteMaterial) return null;
+    try {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 64;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = 'rgba(10, 12, 20, 0.78)';
+      ctx.strokeStyle = colorHex;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.roundRect?.(8, 10, 240, 44, 22);
+      if (!ctx.roundRect) ctx.rect(8, 10, 240, 44);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '700 22px system-ui, sans-serif';
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label.slice(0, 20), 128, 33);
+      const tex = new THREE.CanvasTexture(c);
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+      const sp = new THREE.Sprite(mat);
+      sp.scale.set(3.2, 0.8, 1);
+      sp.position.y = 1.35;
+      return sp;
+    } catch {
+      return null;
+    }
+  }
+
+  setAgentAvatar(id, { name = 'AI', role = '', color = null, target = null, state = 'idle' } = {}) {
+    if (!this.THREE || !this.scene || !id) return;
+    const THREE = this.THREE;
+    const key = String(id).slice(0, 48);
+    const cleanName = String(name || 'AI').slice(0, 24);
+    const col = cleanHex(color, hashColor(cleanName));
+    let drone = this.agentAvatars.get(key);
+
+    if (!drone) {
+      if (this.agentAvatars.size >= 24) return;
+      const group = new THREE.Group();
+      group.name = `ai-drone:${cleanName}`;
+
+      const core = new THREE.Mesh(
+        this._getGeo('octahedron'),
+        this._getMat({ color: col, emissive: col, emissiveIntensity: 1.5, roughness: 0.2, metalness: 0.7 }),
+      );
+      core.scale.set(0.75, 0.95, 0.75);
+      group.add(core);
+
+      const ringA = new THREE.Mesh(
+        this._getGeo('torus'),
+        this._getMat({ color: '#e0f2fe', emissive: col, emissiveIntensity: 1.1, roughness: 0.2 }),
+      );
+      ringA.scale.set(1.35, 1.35, 0.8);
+      ringA.rotation.x = Math.PI * 0.42;
+      group.add(ringA);
+
+      const ringB = new THREE.Mesh(
+        this._getGeo('torus'),
+        this._getMat({ color: col, emissive: col, emissiveIntensity: 0.8, roughness: 0.3 }),
+      );
+      ringB.scale.set(1.05, 1.05, 0.65);
+      ringB.rotation.y = Math.PI * 0.4;
+      group.add(ringB);
+
+      const beam = new THREE.Mesh(
+        this._getGeo('cylinder'),
+        this._getMat({ color: col, emissive: col, emissiveIntensity: 1.4, opacity: 0.28, roughness: 0.2 }),
+      );
+      beam.scale.set(0.35, 5.0, 0.35);
+      beam.position.y = -2.7;
+      beam.visible = false;
+      group.add(beam);
+
+      const badge = this._makeNameSprite(`@${cleanName}`, col);
+      if (badge) group.add(badge);
+
+      const p = this.player?.position;
+      const sx = Array.isArray(target) ? target[0] : (p?.x ?? 0) + (this.agentAvatars.size - 0.5) * 4;
+      const sz = Array.isArray(target) ? (target.length === 3 ? target[2] : target[1]) : (p?.z ?? 0) - 5;
+      const sy = terrainWalkHeight(sx, sz, this.terrainStamps) + 4.4;
+      group.position.set(sx, sy, sz);
+      this.scene.add(group);
+
+      drone = {
+        id: key,
+        name: cleanName,
+        role: String(role || '').slice(0, 32),
+        color: col,
+        group,
+        core,
+        ringA,
+        ringB,
+        beam,
+        targetPos: new THREE.Vector3(sx, sy, sz),
+        state,
+        beamUntil: 0,
+        phase: Math.random() * Math.PI * 2,
+        lastSeen: Date.now(),
+      };
+      this.agentAvatars.set(key, drone);
+    }
+
+    drone.name = cleanName;
+    drone.role = String(role || drone.role || '').slice(0, 32);
+    drone.state = state;
+    drone.lastSeen = Date.now();
+    if (Array.isArray(target) && target.length >= 2) {
+      const tx = clamp(target[0], -19000, 19000, 0);
+      const tz = clamp(target.length === 3 ? target[2] : target[1], -19000, 19000, 0);
+      const ty = (target.length === 3 && Number.isFinite(target[1]) ? target[1] : terrainWalkHeight(tx, tz, this.terrainStamps)) + 4.4;
+      drone.targetPos.set(tx, ty, tz);
+    }
+    if (state === 'building' || state === 'previewing') {
+      drone.beamUntil = Date.now() + 4800;
+    }
+  }
+
+  removeAgentAvatar(id) {
+    const key = String(id || '');
+    const drone = this.agentAvatars.get(key);
+    if (!drone) return;
+    this.scene?.remove(drone.group);
+    this.agentAvatars.delete(key);
+  }
+
+  _updateAgentAvatars(dt, now) {
+    const lerpK = 1 - Math.exp(-3.2 * dt);
+    for (const [key, d] of this.agentAvatars.entries()) {
+      if (now - d.lastSeen > 120_000) {
+        this.scene.remove(d.group);
+        this.agentAvatars.delete(key);
+        continue;
+      }
+      const hoveringY = d.targetPos.y + Math.sin(this.elapsed * 2.2 + d.phase) * 0.32;
+      d.group.position.x += (d.targetPos.x - d.group.position.x) * lerpK;
+      d.group.position.z += (d.targetPos.z - d.group.position.z) * lerpK;
+      d.group.position.y += (hoveringY - d.group.position.y) * lerpK;
+
+      const active = now < d.beamUntil;
+      const spinMul = active ? 3.2 : 1.0;
+      d.core.rotation.y += dt * 1.1 * spinMul;
+      d.ringA.rotation.z += dt * 1.5 * spinMul;
+      d.ringB.rotation.x -= dt * 1.2 * spinMul;
+      d.beam.visible = active;
+      if (active) {
+        const pulse = 0.25 + Math.abs(Math.sin(this.elapsed * 8)) * 0.3;
+        d.beam.scale.set(pulse, 5.2, pulse);
+      }
+    }
+  }
+
+  getMinimapState() {
+    const p = this.player?.position;
+    return {
+      player: p ? { x: p.x, y: p.y, z: p.z, yaw: this.player.yaw || 0 } : { x: 0, y: 0, z: 0, yaw: 0 },
+      builds: [...this.builds.values()].map((b) => ({
+        id: b.id,
+        title: b.title,
+        builder: b.builder,
+        at: b.at,
+        preview: Boolean(b.preview),
+        interactive: Boolean(b.behaviors?.length),
+        hasTerrain: Boolean(b.terrain?.length),
+      })),
+      agents: [...this.agentAvatars.values()].map((d) => ({
+        id: d.id,
+        name: d.name,
+        color: d.color,
+        x: d.group.position.x,
+        z: d.group.position.z,
+        active: Date.now() < d.beamUntil,
+      })),
+      stamps: this.terrainStamps,
+      timeMode: this.timeMode,
+      timeOfDay: this.timeOfDay,
+      score: this.playerScore,
     };
   }
 
@@ -933,10 +1777,11 @@ export class SharedCubeWorld {
     if (!Number.isSafeInteger(msg.seq)) return;
     let av=this.avatars.get(id);
     const x=clamp(msg.x,-19000,19000), z=clamp(msg.z,-19000,19000);
+    const gy=terrainWalkHeight(x,z,this.terrainStamps);
     if (!av) {
       if (this.avatars.size >= 48) return;
       const rig=createRig(THREE,cleanHex(msg.color),this.rigAssets);
-      rig.group.position.set(x,0,z);
+      rig.group.position.set(x,gy,z);
       this.scene.add(rig.group);
       av={...rig, id, targetPos:new THREE.Vector3(), seq:-1};
       this.avatars.set(id,av);
@@ -945,7 +1790,7 @@ export class SharedCubeWorld {
     if (!Number.isSafeInteger(msg.seq) || msg.seq <= av.seq) return;
     av.seq=msg.seq;
     av.name=String(msg.name || 'Explorer').slice(0,24);
-    av.targetPos.set(x,0,z);
+    av.targetPos.set(x,gy,z);
     if (av.group.position.distanceTo(av.targetPos)>15) av.group.position.copy(av.targetPos);
     av.yaw=clamp(msg.yaw,-Math.PI,Math.PI);
     av.pitch=clamp(msg.pitch,-1.2,1.14);
@@ -988,6 +1833,9 @@ export class SharedCubeWorld {
     if (ev.target?.matches?.('input, textarea, select, [contenteditable]') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const key=ev.key.toLowerCase();
     if (key === 'v' && !ev.repeat) this.toggleView();
+    if (key === 'e' && !ev.repeat) {
+      if (this.triggerActiveInteraction()) ev.preventDefault();
+    }
     if (['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright','shift'].includes(key)) {
       this.keys.add(key);
       ev.preventDefault();
@@ -1052,6 +1900,12 @@ export class SharedCubeWorld {
       while (node && !node.userData?.buildKey) node = node.parent;
       const build = this.builds.get(node?.userData?.buildKey);
       if (build) {
+        const renderedEntry = this.rendered.get(node.userData.buildKey);
+        const clickBeh = renderedEntry?.behaviorRuntimes?.find((rt) => rt.spec.trigger === 'interact');
+        if (clickBeh) {
+          this._executeBehavior(renderedEntry, clickBeh, this.elapsed);
+          return;
+        }
         this.onSelectBuild(build);
         return;
       }
@@ -1067,28 +1921,29 @@ export class SharedCubeWorld {
       const down=(a,b) => Number(this.keys.has(a) || this.keys.has(b));
       const right=down('d','arrowright') - down('a','arrowleft') + this.stick.x;
       const ahead=down('w','arrowup') - down('s','arrowdown') + this.stick.z;
-      this.player.move(dt,right,ahead,this.keys.has('shift'),this.solids);
+      this.player.move(dt, right, ahead, this.keys.has('shift'), this.solids, (gx, gz) => terrainWalkHeight(gx, gz, this.terrainStamps));
       this.player.updateCamera(this.camera,dt,this.solids);
       const nextGx = Math.round(this.player.position.x / PLOT_STRIDE);
       const nextGz = Math.round(this.player.position.z / PLOT_STRIDE);
       if (nextGx !== this.focusGx || nextGz !== this.focusGz) {
         this.focusGx = nextGx;
         this.focusGz = nextGz;
+        this._rebuildTerrain();
         this._syncRenderedRing();
         this._syncChunkSubscriptions();
         this.onFocusChange(nextGx, nextGz);
         this._emitStats();
       }
-      // Keep shared directional shadow frustum & ground plane centered on focus plot
-      const fx = this.focusGx * PLOT_STRIDE;
-      const fz = this.focusGz * PLOT_STRIDE;
-      if (this.groundPlane) this.groundPlane.position.set(fx, -0.06, fz);
-      if (this.worldGrid) this.worldGrid.position.set(fx, -0.02, fz);
-      if (this.keyLight) {
-        this.keyLight.position.set(fx + 24, 42, fz + 28);
-        this.keyLight.target.position.set(fx, 0, fz);
+      if (this.starField) {
+        this.starField.position.set(this.player.position.x, 0, this.player.position.z);
       }
     }
+
+    // Living Day/Night atmosphere progression (1 full day = 12 minutes in auto mode)
+    if (this.timeMode === 'auto') {
+      this.timeOfDay = (this.timeOfDay + (dt / 720) * 24) % 24;
+    }
+    this._updateAtmosphere(this.timeOfDay);
 
     // Safe declarative plot animations (only runs on active Full 3D plots!)
     for (const entry of this.rendered.values()) {
@@ -1097,8 +1952,12 @@ export class SharedCubeWorld {
       }
     }
 
-    // Smooth remote avatars + prune stale (>25s)
+    // Declarative interactive behaviors & living AI builder drones
+    this._tickBehaviors(dt);
     const now = Date.now();
+    this._updateAgentAvatars(dt, now);
+
+    // Smooth remote avatars + prune stale (>25s)
     const lerpK = 1 - Math.exp(-10 * dt);
     let pruned = false;
     for (const [id, av] of this.avatars.entries()) {

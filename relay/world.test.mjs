@@ -551,6 +551,30 @@ async function runBackendWorldWriteCases(label, apiBase, headers, { signHostPack
       objects: [{ type: 'box', pos: [0, 1, 0], anim: { kind: 'bob', speed: 1, amp: 0.3, phase: 9.0 } }],
       removed: false,
     }],
+    ['unsupported terrain op', {
+      id: `${uniquePrefix}_top`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-top', title: 'bad',
+      terrain: [{ op: 'explode', pos: [0, 0], radius: 6 }],
+      objects: [],
+      removed: false,
+    }],
+    ['terrain radius > 24', {
+      id: `${uniquePrefix}_trad`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-trad', title: 'bad',
+      terrain: [{ op: 'raise', pos: [0, 0], radius: 40, height: 3 }],
+      objects: [],
+      removed: false,
+    }],
+    ['door behavior without target group', {
+      id: `${uniquePrefix}_bdoor`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-bdoor', title: 'bad',
+      objects: [{ type: 'box', pos: [0, 1, 0] }],
+      behaviors: [{ id: 'd1', trigger: 'interact', action: { kind: 'door', rot: [0, 1.5, 0] } }],
+      removed: false,
+    }],
+    ['unsupported behavior action kind', {
+      id: `${uniquePrefix}_bact`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-bact', title: 'bad',
+      objects: [{ type: 'box', pos: [0, 1, 0] }],
+      behaviors: [{ id: 'b1', trigger: 'interact', action: { kind: 'eval', text: 'alert(1)' } }],
+      removed: false,
+    }],
   ];
 
   for (const [caseName, badPayload] of invalidPayloads) {
@@ -558,7 +582,21 @@ async function runBackendWorldWriteCases(label, apiBase, headers, { signHostPack
     assert.equal(res.status, 400, `[${label}] invalid payload (${caseName}) must return 400, got ${res.status}`);
   }
 
-  // Valid build using hierarchical groups + prefabs + anim.phase -> 200 persisted!
+  // Valid terrain-only build (empty objects, valid terrain stamp) -> 200 persisted!
+  const validTerrRes = await postBuild(await mkSigned({
+    id: `${uniquePrefix}_terr_ok`,
+    builder: 'Tester',
+    at: [90, -90],
+    revision: 1,
+    opId: 'terr-ok-1',
+    title: 'Stone Terrace',
+    terrain: [{ op: 'flatten', pos: [0, 0], radius: 10, height: 4, strength: 1, biome: 'stone' }],
+    objects: [],
+    removed: false,
+  }));
+  assert.equal(validTerrRes.status, 200, `[${label}] valid terrain-only build must succeed`);
+
+  // Valid build using hierarchical groups + prefabs + anim.phase + declarative behaviors -> 200 persisted!
   const validGpRes = await postBuild(await mkSigned({
     id: `${uniquePrefix}_gp_ok`,
     builder: 'Tester',
@@ -576,6 +614,19 @@ async function runBackendWorldWriteCases(label, apiBase, headers, { signHostPack
         { type: 'sphere', pos: [0.8, 0, 0], scale: [0.3, 0.3, 0.3], color: '#bae6fd' },
       ],
     },
+    behaviors: [
+      {
+        id: 'greet',
+        trigger: 'interact',
+        label: 'Say Hello',
+        action: {
+          kind: 'dialog',
+          speaker: 'Whale Spirit',
+          text: 'Welcome aboard!',
+          choices: [{ label: 'Accept blessing', reply: 'May the stars guide you.', giveItem: 'Starlight' }],
+        },
+      },
+    ],
     objects: [
       { type: 'sphere', group: 'root', pos: [0, 0, 0], scale: [2, 1.2, 3], color: '#1d4ed8' },
       { type: 'prefab', ref: 'fin', group: 'root', pos: [-1.4, 0, 0] },
@@ -584,7 +635,7 @@ async function runBackendWorldWriteCases(label, apiBase, headers, { signHostPack
     ],
     removed: false,
   }));
-  assert.equal(validGpRes.status, 200, `[${label}] valid groups+prefabs build must succeed`);
+  assert.equal(validGpRes.status, 200, `[${label}] valid groups+prefabs+behaviors build must succeed`);
 
   // Oversized body (> 48 KiB) -> 413
   const bigObjs = Array.from({ length: 7 }, (_, i) => ({
@@ -717,12 +768,41 @@ async function main() {
                 const qx = env.payload.query?.x ?? pos.x;
                 const qz = env.payload.query?.z ?? pos.z;
                 await project.ensureArea(qx, qz);
+                cubeWorld.setAgentAvatar(agentId, { name: builder, target: [qx, qz], state: 'inspecting' });
                 reply.result = project.snapshot(builder, { ...env.payload.query, x: qx, z: qz });
                 reply.result.player = {
                   position: pos.toArray(),
                   height: PLAYER.height,
                   radius: PLAYER.radius,
                   facing: cubeWorld.player.yaw,
+                };
+                reply.result.terrain = cubeWorld.sampleTerrainAt(qx, qz);
+              } else if (action === 'terrain_query') {
+                const pos = cubeWorld.player.position;
+                const q = env.payload.query || {};
+                const qx = Number.isFinite(q.x) ? q.x : pos.x;
+                const qz = Number.isFinite(q.z) ? q.z : pos.z;
+                await project.ensureArea(qx, qz);
+                reply.result = Number.isFinite(q.radius) && q.radius > 0
+                  ? cubeWorld.sampleTerrainGrid(qx, qz, q.radius, q.step ?? 4)
+                  : { x: qx, z: qz, ...cubeWorld.sampleTerrainAt(qx, qz) };
+              } else if (action === 'landmarks') {
+                const pos = cubeWorld.player.position;
+                const q = env.payload.query || {};
+                await project.refreshSummaries();
+                reply.result = project.landmarks(builder, {
+                  x: Number.isFinite(q.x) ? q.x : pos.x,
+                  z: Number.isFinite(q.z) ? q.z : pos.z,
+                  creator: q.creator || '',
+                  query: q.q || '',
+                });
+              } else if (action === 'teleport') {
+                const to = env.payload.to;
+                await project.ensureArea(to[0], to[1]);
+                cubeWorld.teleportTo(to);
+                reply.result = {
+                  position: cubeWorld.player.position.toArray(),
+                  terrain: cubeWorld.sampleTerrainAt(to[0], to[1]),
                 };
               } else if (action === 'validate') {
                 const pos = cubeWorld.player.position;
@@ -733,7 +813,10 @@ async function main() {
               } else if (action === 'preview') {
                 const pos = cubeWorld.player.position;
                 const at = Array.isArray(env.payload.edit?.at) ? env.payload.edit.at : null;
-                if (at && Number.isFinite(at[0]) && Number.isFinite(at[1])) await project.ensureArea(at[0], at[1]);
+                if (at && Number.isFinite(at[0]) && Number.isFinite(at[1])) {
+                  await project.ensureArea(at[0], at[1]);
+                  cubeWorld.setAgentAvatar(agentId, { name: builder, target: at, state: 'previewing' });
+                }
                 reply.result = project.setPreview(builder, env.payload.edit, { playerPos: pos.toArray() });
               } else if (action === 'clear_preview') {
                 reply.result = project.clearPreview(builder, env.payload.id || '');
@@ -748,6 +831,9 @@ async function main() {
                   ...cubeWorld.captureScreenshot({ ...q, build: targetBuild }),
                   ...(targetBuild ? { buildId: targetBuild.id } : {}),
                 };
+              } else if (action === 'behavior') {
+                reply.result = await project.commitBehaviorPatch(builder, env.payload.patch);
+                cubeWorld.setAgentAvatar(agentId, { name: builder, target: reply.result.at, state: 'building' });
               } else if (action === 'edit') {
                 if (taskId && coord) {
                   const st = await (await fetch(`${baseUrl}/v1/rooms/${coord.join_code}/state`, {
@@ -762,6 +848,9 @@ async function main() {
                   }
                 }
                 reply.result = await project.commit(builder, env.payload.edit);
+                if (Array.isArray(reply.result?.at)) {
+                  cubeWorld.setAgentAvatar(agentId, { name: builder, target: reply.result.at, state: 'building' });
+                }
               }
               reply.ok = true;
             } catch (err) {
@@ -1715,6 +1804,168 @@ async function main() {
     });
 
     // =========================================================================
+    // TEST 8c: Procedural Terrain, Sculpting, Interactive Behaviors, Prefab Library, AI Builder Drones, Landmarks & Day/Night
+    // =========================================================================
+    await test('8c. Procedural terrain & sculpting, POST /world/prefab, interactive behaviors (door/NPC/collectible), AI drones, landmarks & day/night', async () => {
+      // 1. Sanctuary origin [0, 0] is flat meadow y=0
+      const tOrigin = await (await fetch(`${agentA.api}/world/terrain?x=0&z=0`)).json();
+      assert.equal(tOrigin.ok, true);
+      assert.equal(tOrigin.height, 0);
+      assert.equal(tOrigin.biome, 'meadow');
+
+      // 2. Sculpt persistent terrace at [70, -50] via POST /world/terrain -> propagates live & changes terrain query!
+      const sculptRes = await fetch(`${agentA.api}/world/terrain`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'hill-terrace',
+          title: 'Hill Terrace',
+          at: [70, -50],
+          baseRevision: 0,
+          opId: 'terrace-1',
+          terrain: [{ op: 'flatten', pos: [0, 0], radius: 10, height: 4.5, strength: 1, biome: 'stone' }],
+        }),
+      });
+      assert.equal(sculptRes.status, 200);
+      await waitFor(() => [...spectator.cubeWorld.builds.values()].some((b) => b.id === 'hill-terrace'), 5000, 'Spectator receives hill-terrace');
+
+      const tSculpted = await (await fetch(`${agentA.api}/world/terrain?x=70&z=-50`)).json();
+      assert.equal(tSculpted.ok, true);
+      assert.ok(Math.abs(tSculpted.height - 4.5) < 0.05, `Expected sculpted height ~4.5, got ${tSculpted.height}`);
+      assert.equal(tSculpted.biome, 'stone');
+
+      const tGrid = await (await fetch(`${agentA.api}/world/terrain?x=70&z=-50&r=8&step=4`)).json();
+      assert.equal(tGrid.ok, true);
+      assert.equal(tGrid.points.length, 25);
+
+      // 3. Register reusable prefab via POST /world/prefab and auto-bundle it into an interactive tea house!
+      const regPref = await fetch(`${agentA.api}/world/prefab`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: 'tea-stool',
+          objects: [
+            { type: 'cylinder', pos: [0, 0.25, 0], scale: [0.5, 0.5, 0.5], color: '#92400e' },
+            { type: 'cylinder', pos: [0, 0.55, 0], scale: [0.65, 0.1, 0.65], color: '#d97706' },
+          ],
+        }),
+      });
+      assert.equal(regPref.status, 200);
+      const prefList = await (await fetch(`${agentA.api}/world/prefab`)).json();
+      assert.ok(prefList.prefabs.some((p) => p.name === 'tea-stool'));
+
+      const teaRes = await fetch(`${agentA.api}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'interactive-teahouse',
+          title: 'Interactive Teahouse',
+          at: [-14, -14],
+          baseRevision: 0,
+          opId: 'tea-1',
+          groups: [
+            { id: 'front-door', pos: [0, 1.2, 2] },
+            { id: 'lucky-coin', pos: [2, 1.2, 0] },
+          ],
+          objects: [
+            { type: 'box', group: 'front-door', pos: [0, 0, 0], scale: [1.6, 2.4, 0.2], color: '#78350f' },
+            { type: 'octahedron', group: 'lucky-coin', pos: [0, 0, 0], scale: [0.5, 0.5, 0.5], color: '#fbbf24', emissive: '#f59e0b', emissiveIntensity: 1.4 },
+            { type: 'prefab', ref: 'tea-stool', pos: [-2, 0, 0] },
+            { type: 'prefab', ref: 'tea-stool', pos: [-2, 0, -2] },
+            { type: 'pointlight', pos: [0, 2.5, 0], color: '#fbbf24', intensity: 2.2, distance: 12 },
+          ],
+        }),
+      });
+      assert.equal(teaRes.status, 200);
+
+      // 4. Attach working door + NPC tea-ordering dialog + collectible via POST /world/behavior (without resending objects!)
+      const behRes = await fetch(`${agentA.api}/world/behavior`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'interactive-teahouse',
+          opId: 'tea-beh-2',
+          behaviors: [
+            {
+              id: 'door-toggle',
+              trigger: 'interact',
+              label: 'Open Teahouse Door',
+              target: 'front-door',
+              action: { kind: 'door', rot: [0, 1.57, 0], duration: 0.4 },
+            },
+            {
+              id: 'order-tea',
+              trigger: 'interact',
+              label: 'Order Tea',
+              action: {
+                kind: 'dialog',
+                speaker: 'Tea Master',
+                text: 'Welcome! What would you like to drink?',
+                choices: [
+                  { label: 'Matcha Tea', reply: 'Freshly whisked matcha for you!', giveItem: 'Matcha Tea' },
+                ],
+              },
+            },
+            {
+              id: 'grab-coin',
+              trigger: 'interact',
+              label: 'Collect Lucky Coin',
+              target: 'lucky-coin',
+              action: { kind: 'collectible', item: 'Lucky Coin', points: 25, respawn: 60 },
+            },
+          ],
+        }),
+      });
+      assert.equal(behRes.status, 200);
+      const behJson = await behRes.json();
+      assert.equal(behJson.revision, 2);
+
+      // Exercise door, NPC dialog choice, and collectible on HostA's SharedCubeWorld!
+      const events = [];
+      profileA.cubeWorld.onBehaviorEvent = (ev) => {
+        events.push(ev);
+        if (ev.kind === 'dialog' && ev.choices?.length) ev.onChoice(ev.choices[0]);
+      };
+      const teaEntry = [...profileA.cubeWorld.rendered.values()].find((e) => e.build?.id === 'interactive-teahouse');
+      const doorMesh = teaEntry.groupNodes.get('front-door').node.children[0];
+      assert.equal(doorMesh.userData.solid, true, 'Closed door mesh starts solid');
+
+      assert.equal(profileA.cubeWorld.triggerBehavior('interactive-teahouse', 'door-toggle'), true);
+      profileA.cubeWorld._tickBehaviors(0.5);
+      assert.ok(teaEntry.groupNodes.get('front-door').node.rotation.y > 1.4, 'Door should swing open');
+      assert.equal(doorMesh.userData.solid, false, 'Opened door becomes passable');
+
+      assert.equal(profileA.cubeWorld.triggerBehavior('interactive-teahouse', 'order-tea'), true);
+      assert.equal(profileA.cubeWorld.inventory.get('Matcha Tea'), 1, 'NPC choice must grant Matcha Tea');
+
+      assert.equal(profileA.cubeWorld.triggerBehavior('interactive-teahouse', 'grab-coin'), true);
+      assert.equal(profileA.cubeWorld.playerScore, 25, 'Collectible must award 25 points');
+      assert.equal(teaEntry.groupNodes.get('lucky-coin').node.visible, false, 'Collected item hides until respawn');
+
+      // 5. Living AI Builder Drone + Minimap State + World Discovery (GET /world/landmarks) + Teleport + Night Screenshot!
+      const mini = profileA.cubeWorld.getMinimapState();
+      assert.ok(mini.agents.length >= 1, 'Connected AI agent must appear as living builder drone');
+      assert.ok(mini.builds.some((b) => b.id === 'interactive-teahouse' && b.interactive === true));
+
+      const lmRes = await (await fetch(`${agentA.api}/world/landmarks?q=tea`)).json();
+      assert.equal(lmRes.ok, true);
+      assert.ok(lmRes.landmarks.some((l) => l.id === 'interactive-teahouse' && l.interactive === true));
+      assert.ok(lmRes.creators.length >= 1);
+
+      const tpRes = await (await fetch(`${agentA.api}/world/teleport`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ to: [70, -50] }),
+      })).json();
+      assert.equal(tpRes.ok, true);
+      assert.ok(Math.abs(tpRes.position[1] - 4.5) < 0.05, 'Teleport onto sculpted hill-terrace should land on y~4.5');
+
+      const nightShot = await (await fetch(`${agentA.api}/world/screenshot?build=interactive-teahouse&time=night&save=0`)).json();
+      assert.equal(nightShot.ok, true);
+      assert.equal(nightShot.timeOfDay, 23);
+    });
+
+    // =========================================================================
     // TEST 9: Restart relay with the same SQLite DB + reopen from clean browser
     // =========================================================================
     await test('9. Restarting relay with the same SQLite database preserves world state for a clean browser', async () => {
@@ -1788,6 +2039,8 @@ async function main() {
       assert.ok(edgeFn.includes('MAX_WORLD_GROUPS'));
       assert.ok(edgeFn.includes('MAX_WORLD_PREFABS'));
       assert.ok(edgeFn.includes('MAX_WORLD_EXPANDED_PRIMITIVES'));
+      assert.ok(edgeFn.includes('MAX_WORLD_TERRAIN_STAMPS'));
+      assert.ok(edgeFn.includes('MAX_WORLD_BEHAVIORS'));
 
       // Verify runtime-config pins worldApiBase independently of coord_url cutovers
       const rcSrc = fs.readFileSync(path.join(REPO, 'public', 'live', 'runtime-config.js'), 'utf8');

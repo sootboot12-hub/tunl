@@ -96,6 +96,29 @@
         <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>
         <span>Third person</span>
       </button>
+      <button type="button" id="world-time" class="hud-pill world-time-pill hidden" title="Cycle time of day (Auto · Day · Sunset · Night)">
+        <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        <span id="world-time-label">Auto</span>
+      </button>
+      <div id="world-score" class="hud-pill world-score-pill hidden" aria-live="polite"></div>
+      <button type="button" id="world-interact" class="hud-pill world-interact-pill hidden" title="Press E or click to interact">
+        <kbd>E</kbd>
+        <span id="world-interact-label">Interact</span>
+      </button>
+      <div id="world-dialog" class="world-dialog-card hidden" role="dialog" aria-label="World interaction">
+        <div class="world-dialog-head">
+          <strong id="world-dialog-speaker">Keeper</strong>
+          <button type="button" id="world-dialog-close" class="icon-btn sm" aria-label="Close">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <p id="world-dialog-text" class="world-dialog-text"></p>
+        <div id="world-dialog-choices" class="world-dialog-choices"></div>
+      </div>
+      <div id="world-minimap-wrap" class="world-minimap-wrap hidden" title="Click minimap to teleport · Press M to toggle">
+        <canvas id="world-minimap" width="136" height="136"></canvas>
+        <div id="world-coords" class="world-coords mono">0, 0</div>
+      </div>
       <div id="world-joystick" class="hidden" aria-hidden="true"><i></i></div>
       <!-- Top-Right Minimal Controls -->
       <div class="hud-pill hud-top-right">
@@ -213,6 +236,9 @@
         <div id="panel-history" class="dock-panel glass-card hidden">
           <div class="group-title" style="padding: 10px 10px 0;">
             <span>History</span>
+          </div>
+          <div id="world-map-search-wrap" class="map-search-wrap hidden">
+            <input id="world-map-search" type="search" maxlength="64" placeholder="Search landmarks or @creator..." />
           </div>
           <div id="version-list" class="item-list full-scroll"></div>
         </div>

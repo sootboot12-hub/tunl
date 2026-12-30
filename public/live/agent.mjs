@@ -20,13 +20,19 @@
 //   POST /build-status          -> { prompt, author, modeHint, summary, preview }
 //   POST /render-full           -> { prompt, author, summary, html | htmlPath, taskId? }
 //   POST /render-patch          -> { prompt, author, summary, css, js, taskId? }
-//   POST /world                 -> add or revise a named build { id, at:[x,z], objects, groups?, prefabs?, baseRevision? }
-//   GET  /world                 -> inspect the shared map (?detail=1 includes full object, group & prefab data)
+//   POST /world                 -> add or revise a named build { id, at:[x,z], objects, groups?, prefabs?, terrain?, behaviors?, baseRevision? }
+//   GET  /world                 -> inspect the shared map (?detail=1 includes full object, group, prefab, terrain & behavior data)
 //   GET  /world/nearby          -> detailed view of nearby builds around player or ?x=&z=
-//   GET  /world/screenshot      -> capture a rendered JPEG from the host 3D tab (?build=&x=&y=&z=&lookAt=&fov=&w=&h=&inline=1)
+//   GET  /world/landmarks       -> discover all world landmarks & creators (?creator=&q=&x=&z=)
+//   GET  /world/screenshot      -> capture a rendered JPEG from the host 3D tab (?build=&x=&y=&z=&lookAt=&fov=&w=&h=&time=&inline=1)
+//   GET  /world/terrain         -> query procedural + sculpted terrain elevation & biome (?x=&z=&r=&step=)
+//   POST /world/terrain         -> sculpt/paint persistent terrain stamps { id, at:[x,z], terrain:[...] }
+//   POST /world/behavior        -> attach/update declarative interactions (doors, NPC dialogs, portals, collectibles) on a build
+//   POST /world/prefab          -> save a reusable prefab { name, objects:[...] } auto-bundled into builds that ref it (GET/DELETE supported)
 //   POST /world/validate        -> dry-run schema, quota, size & overlap check without saving
 //   POST /world/preview         -> render a local-only preview in the host tab (never published)
 //   DELETE /world/preview       -> clear active local preview (?id=<id> or all)
+//   POST /world/teleport        -> teleport host view to { to:[x,z] }
 //   POST /chat-reply            -> { message, author }
 //   POST /rollback              -> { version? }
 //
@@ -1921,19 +1927,43 @@ async function readJson(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+const localPrefabs = new Map(); // name -> object[] (auto-bundled when builds reference them)
+
 function extractWorldEdit(b) {
+  const objects = b.objects ?? b.scene?.objects;
+  const groups = b.groups ?? b.scene?.groups;
+  const rawPrefabs = b.prefabs ?? b.scene?.prefabs;
+  const terrain = b.terrain ?? b.scene?.terrain;
+  const behaviors = b.behaviors ?? b.scene?.behaviors;
+
+  let prefabs = rawPrefabs && typeof rawPrefabs === 'object' && !Array.isArray(rawPrefabs)
+    ? { ...rawPrefabs }
+    : undefined;
+
+  // Auto-bundle any prefabs registered via POST /world/prefab that are referenced by objects[]
+  if (Array.isArray(objects) && localPrefabs.size > 0) {
+    for (const o of objects) {
+      if (o && typeof o === 'object' && String(o.type || '').toLowerCase() === 'prefab' && typeof o.ref === 'string') {
+        if ((!prefabs || !prefabs[o.ref]) && localPrefabs.has(o.ref)) {
+          if (!prefabs) prefabs = {};
+          prefabs[o.ref] = localPrefabs.get(o.ref);
+        }
+      }
+    }
+  }
+
   const edit = {
     id: b.id,
     title: b.title,
     at: b.at,
-    objects: b.objects ?? b.scene?.objects,
+    objects: objects === undefined && Array.isArray(terrain) && terrain.length > 0 ? [] : objects,
     baseRevision: b.baseRevision,
     remove: b.remove === true,
   };
-  const groups = b.groups ?? b.scene?.groups;
-  const prefabs = b.prefabs ?? b.scene?.prefabs;
   if (groups !== undefined) edit.groups = groups;
   if (prefabs !== undefined) edit.prefabs = prefabs;
+  if (terrain !== undefined) edit.terrain = terrain;
+  if (behaviors !== undefined) edit.behaviors = behaviors;
   return edit;
 }
 
@@ -2036,6 +2066,184 @@ const server = http.createServer(async (req, res) => {
       });
       return send(200, { ok: true, ...result });
     }
+    if (pathname === '/world/landmarks') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method !== 'GET') return send(405, { ok: false });
+      const params = parsedUrl.searchParams;
+      const x = parseOptionalNumber(params, 'x');
+      const z = parseOptionalNumber(params, 'z');
+      const creator = (params.get('creator') || '').trim();
+      const q = (params.get('q') || '').trim();
+      const result = await askWorldHost({
+        action: 'landmarks',
+        query: {
+          ...(x !== null ? { x } : {}),
+          ...(z !== null ? { z } : {}),
+          ...(creator ? { creator } : {}),
+          ...(q ? { q } : {}),
+        },
+      });
+      return send(200, { ok: true, ...result });
+    }
+    if (pathname === '/world/teleport') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method !== 'POST') return send(405, { ok: false });
+      const b = await readJson(req);
+      const to = Array.isArray(b.to) ? b.to : (Number.isFinite(Number(b.x)) && Number.isFinite(Number(b.z)) ? [Number(b.x), Number(b.z)] : null);
+      if (!to || to.length !== 2 || !to.every((n) => Number.isFinite(n))) {
+        return send(400, { ok: false, error: 'Expected to:[x,z] or { x, z }' });
+      }
+      const result = await askWorldHost({ action: 'teleport', to });
+      return send(200, { ok: true, ...result });
+    }
+    if (pathname === '/world/prefab') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method === 'GET') {
+        const list = [...localPrefabs.entries()].map(([name, objects]) => ({ name, count: objects.length, objects }));
+        return send(200, { ok: true, count: list.length, prefabs: list });
+      }
+      if (req.method === 'DELETE') {
+        const name = (parsedUrl.searchParams.get('name') || '').trim();
+        if (name) {
+          const removed = localPrefabs.delete(name);
+          return send(200, { ok: true, removed: removed ? [name] : [] });
+        }
+        const all = [...localPrefabs.keys()];
+        localPrefabs.clear();
+        return send(200, { ok: true, removed: all });
+      }
+      if (req.method !== 'POST') return send(405, { ok: false });
+      const b = await readJson(req);
+      const name = String(b.name || '').trim();
+      const objects = Array.isArray(b.objects) ? b.objects : null;
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(name)) {
+        return send(400, { ok: false, error: 'Invalid prefab name (expected 1..32 of a-z, A-Z, 0-9, _, -)' });
+      }
+      if (!objects || objects.length < 1 || objects.length > 16) {
+        return send(400, { ok: false, error: 'Prefab objects must be an array of 1..16 primitives' });
+      }
+      if (objects.some((o) => String(o?.type || '').toLowerCase() === 'prefab')) {
+        return send(400, { ok: false, error: 'Nested prefabs are not allowed' });
+      }
+      if (localPrefabs.size >= 64 && !localPrefabs.has(name)) {
+        return send(400, { ok: false, error: 'Local prefab library limit (64) reached; delete unused prefabs first' });
+      }
+      localPrefabs.set(name, objects);
+      return send(200, { ok: true, name, count: objects.length, totalPrefabs: localPrefabs.size });
+    }
+    if (pathname === '/world/terrain') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method === 'GET') {
+        const params = parsedUrl.searchParams;
+        const x = parseOptionalNumber(params, 'x');
+        const z = parseOptionalNumber(params, 'z');
+        const radius = parseOptionalNumber(params, ['r', 'radius']);
+        const step = parseOptionalNumber(params, 'step');
+        const result = await askWorldHost({
+          action: 'terrain_query',
+          query: {
+            ...(x !== null ? { x } : {}),
+            ...(z !== null ? { z } : {}),
+            ...(radius !== null ? { radius } : {}),
+            ...(step !== null ? { step } : {}),
+          },
+        });
+        return send(200, { ok: true, ...result });
+      }
+      if (req.method !== 'POST') return send(405, { ok: false });
+      lastLlmBuildAt = Date.now();
+      maybeNotifyListeningChange();
+      scheduleListeningRecheck(31000);
+      const b = await readJson(req);
+      const taskId = String(b.taskId || activeTaskId || '').trim();
+      const expectedRev = Number(b.assignmentRev || b.expected_assignment_rev || (taskId === activeTaskId ? activeTaskRev : 0));
+      const ownership = await verifyTaskOwnershipBeforeEdit(taskId, expectedRev);
+      if (!ownership.ok) return send(ownership.status || 409, ownership);
+      const stamps = Array.isArray(b.terrain)
+        ? b.terrain
+        : b.op
+          ? [{
+              op: b.op,
+              ...(b.pos !== undefined ? { pos: b.pos } : {}),
+              ...(b.radius !== undefined ? { radius: b.radius } : {}),
+              ...(b.height !== undefined ? { height: b.height } : {}),
+              ...(b.strength !== undefined ? { strength: b.strength } : {}),
+              ...(b.biome !== undefined ? { biome: b.biome } : {}),
+            }]
+          : [];
+      const edit = extractWorldEdit({ ...b, terrain: stamps, objects: b.objects ?? [] });
+      if (Buffer.byteLength(JSON.stringify(edit)) > 49152) {
+        return send(413, { ok: false, rejected: true, retryable: false, persisted: false, error: 'Build exceeds 48 KiB' });
+      }
+      const { opId, fingerprint } = resolveOperationId({
+        explicitOpId: b.opId || req.headers['x-idempotency-key'],
+        kind: 'world_terrain',
+        taskId,
+        assignmentRev: expectedRev,
+        html: JSON.stringify(edit),
+        allowDuplicate: b.allowDuplicate === true,
+      });
+      let result;
+      try {
+        result = await askWorldHost({ action: 'edit', edit: { ...edit, opId }, taskId, assignmentRev: expectedRev });
+      } catch (err) {
+        const isRejected = err?.data?.rejected === true || (err.status >= 400 && err.status < 500 && err.status !== 429);
+        if (fingerprint && isRejected) recentOpIds.delete(fingerprint);
+        throw err;
+      }
+      if (result?.persisted !== true) {
+        return send(503, { ok: false, retryable: true, rejected: false, persisted: false, opId, error: 'Terrain save not confirmed' });
+      }
+      if (fingerprint) recentOpIds.delete(fingerprint);
+      const completion = !taskId || b.keepTaskOpen
+        ? null
+        : await completeTaskIfNeeded(taskId, b.summary || b.title || result.id, result.revision, expectedRev);
+      return send(200, { ok: true, confirmedBy: 'host', opId, ...result, taskCompletion: completion });
+    }
+    if (pathname === '/world/behavior') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method !== 'POST') return send(405, { ok: false });
+      lastLlmBuildAt = Date.now();
+      maybeNotifyListeningChange();
+      scheduleListeningRecheck(31000);
+      const b = await readJson(req);
+      const taskId = String(b.taskId || activeTaskId || '').trim();
+      const expectedRev = Number(b.assignmentRev || b.expected_assignment_rev || (taskId === activeTaskId ? activeTaskRev : 0));
+      const ownership = await verifyTaskOwnershipBeforeEdit(taskId, expectedRev);
+      if (!ownership.ok) return send(ownership.status || 409, ownership);
+      const patch = {
+        id: b.id,
+        title: b.title,
+        baseRevision: b.baseRevision,
+        ...(b.behavior !== undefined ? { behavior: b.behavior } : {}),
+        ...(b.behaviors !== undefined ? { behaviors: b.behaviors } : {}),
+        ...(b.removeBehaviorId !== undefined ? { removeBehaviorId: b.removeBehaviorId } : {}),
+      };
+      const { opId, fingerprint } = resolveOperationId({
+        explicitOpId: b.opId || req.headers['x-idempotency-key'],
+        kind: 'world_behavior',
+        taskId,
+        assignmentRev: expectedRev,
+        html: JSON.stringify(patch),
+        allowDuplicate: b.allowDuplicate === true,
+      });
+      let result;
+      try {
+        result = await askWorldHost({ action: 'behavior', patch: { ...patch, opId }, taskId, assignmentRev: expectedRev });
+      } catch (err) {
+        const isRejected = err?.data?.rejected === true || (err.status >= 400 && err.status < 500 && err.status !== 429);
+        if (fingerprint && isRejected) recentOpIds.delete(fingerprint);
+        throw err;
+      }
+      if (result?.persisted !== true) {
+        return send(503, { ok: false, retryable: true, rejected: false, persisted: false, opId, error: 'Behavior save not confirmed' });
+      }
+      if (fingerprint) recentOpIds.delete(fingerprint);
+      const completion = !taskId || b.keepTaskOpen
+        ? null
+        : await completeTaskIfNeeded(taskId, b.summary || b.title || result.id, result.revision, expectedRev);
+      return send(200, { ok: true, confirmedBy: 'host', opId, ...result, taskCompletion: completion });
+    }
     if (pathname === '/world/screenshot') {
       if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
       if (req.method !== 'GET') return send(405, { ok: false });
@@ -2049,6 +2257,7 @@ const server = http.createServer(async (req, res) => {
       const quality = parseOptionalNumber(params, ['q', 'quality']);
       const lookAt = parseLookAtParam(params.get('lookAt'));
       const build = (params.get('build') || '').trim() || null;
+      const time = (params.get('time') || '').trim() || null;
       const inline = params.get('inline') === '1' || params.get('inline') === 'true';
       const save = params.get('save') !== '0' && params.get('save') !== 'false';
       const result = await askWorldHost({
@@ -2063,6 +2272,7 @@ const server = http.createServer(async (req, res) => {
           ...(height !== null ? { height } : {}),
           ...(quality !== null ? { quality } : {}),
           ...(build ? { build } : {}),
+          ...(time ? { time } : {}),
         },
       });
       const mime = result.mime || 'image/jpeg';
@@ -2077,6 +2287,7 @@ const server = http.createServer(async (req, res) => {
         height: result.height,
         mime,
         camera: result.camera,
+        ...(result.timeOfDay !== undefined ? { timeOfDay: result.timeOfDay } : {}),
         ...(result.buildId ? { buildId: result.buildId } : {}),
         ...(inline || !save ? { dataUrl: `data:${mime};base64,${result.base64}` } : {}),
       });
@@ -2192,10 +2403,16 @@ const server = http.createServer(async (req, res) => {
           worldEndpoints: [
             'GET /world',
             'GET /world/nearby',
+            'GET /world/landmarks',
             'GET /world/screenshot',
+            'GET /world/terrain',
+            'POST /world/terrain',
+            'POST /world/behavior',
+            'POST /world/prefab',
             'POST /world/validate',
             'POST /world/preview',
             'DELETE /world/preview',
+            'POST /world/teleport',
             'POST /world',
           ],
         } : {}),
@@ -2779,7 +2996,7 @@ server.once('listening', () => {
   console.log(`Room:      ${roomCode}${coordCode ? ` (Swarm: ${coordCode})` : ''}`);
   console.log(`Agent:     ${agentName}${agentRole ? ` (${agentRole})` : ''}`);
   console.log(`Live URL:  ${stageUrl}`);
-  if (worldMode) console.log('Mode:      shared world (GET /world, /world/nearby, /world/screenshot, POST /world/validate, /world/preview, /world)');
+  if (worldMode) console.log('Mode:      shared world (GET /world, /world/nearby, /world/landmarks, /world/terrain, /world/screenshot; POST /world, /world/terrain, /world/behavior, /world/prefab, /world/validate, /world/preview, /world/teleport)');
   if (warRoomUrl) console.log(`War Room:  ${warRoomUrl}`);
   console.log(`Local API: http://127.0.0.1:${activePort}/info`);
   if (generatedSessionUrl) {

@@ -13,6 +13,8 @@ const MAX_GROUP_DEPTH = 4;
 const MAX_PREFABS = 8;
 const MAX_PREFAB_ITEMS = 16;
 const MAX_EXPANDED_PRIMITIVES = 160;
+const MAX_TERRAIN_STAMPS = 8;
+const MAX_BEHAVIORS = 12;
 const MAX_SCULTA_MESHES = 8;
 const MAX_POINT_LIGHTS = 1;
 const DEFAULT_RADIUS = 300;
@@ -25,8 +27,19 @@ const ALLOWED_MATERIALS = new Set(
   'moss_stone stone wood metal sand concrete lava water'.split(' '),
 );
 const ALLOWED_ANIM_KINDS = new Set('spin bob bounce orbit sway pulse'.split(' '));
-const ALLOWED_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs']);
+const ALLOWED_TERRAIN_OPS = new Set('flatten raise lower smooth paint'.split(' '));
+const ALLOWED_TERRAIN_BIOMES = new Set('grass meadow forest sand stone snow water path'.split(' '));
+const ALLOWED_BEHAVIOR_TRIGGERS = new Set('interact proximity timer'.split(' '));
+const ALLOWED_ACTION_KINDS = new Set('door toggle_transform dialog teleport toast toggle_light collectible'.split(' '));
+const ALLOWED_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs', 'terrain', 'behaviors']);
 const ALLOWED_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim']);
+const ALLOWED_TERRAIN_KEYS = new Set(['op', 'pos', 'radius', 'height', 'strength', 'biome']);
+const ALLOWED_BEHAVIOR_KEYS = new Set(['id', 'trigger', 'label', 'pos', 'radius', 'cooldown', 'interval', 'target', 'action']);
+const ALLOWED_ACTION_KEYS = new Set([
+  'kind', 'pos', 'rot', 'scale', 'duration', 'speaker', 'text', 'choices',
+  'to', 'message', 'onIntensity', 'offIntensity', 'item', 'points', 'respawn',
+]);
+const ALLOWED_CHOICE_KEYS = new Set(['label', 'reply', 'giveItem', 'teleport', 'toggleTarget']);
 const ALLOWED_OBJECT_KEYS = new Set([
   'type', 'pos', 'rot', 'scale', 'pipe', 'ref', 'group', 'color', 'emissive', 'material',
   'emissiveIntensity', 'metalness', 'roughness', 'opacity', 'wireframe',
@@ -280,6 +293,147 @@ function cleanPrefabs(input, { strict = false } = {}) {
   return { prefabs, prefabMap };
 }
 
+function cleanTerrain(input, { strict = false } = {}) {
+  if (input === undefined) return [];
+  check(Array.isArray(input) && input.length <= MAX_TERRAIN_STAMPS, `Expected up to ${MAX_TERRAIN_STAMPS} terrain stamps per build`);
+  return input.map((raw) => {
+    check(raw && typeof raw === 'object' && !Array.isArray(raw), 'Each terrain stamp must be an object');
+    if (strict) {
+      for (const k of Object.keys(raw)) {
+        check(ALLOWED_TERRAIN_KEYS.has(k), 'Unsupported terrain property ' + k);
+      }
+    }
+    check(typeof raw.op === 'string' && ALLOWED_TERRAIN_OPS.has(raw.op.toLowerCase()), 'Unsupported terrain op');
+    const item = {
+      op: raw.op.toLowerCase(),
+      pos: vector(raw.pos === undefined ? [0, 0] : raw.pos, [[-32, 32], [-32, 32]], 'terrain pos'),
+      radius: raw.radius === undefined ? 6 : checkFiniteRange(raw.radius, 1, 24, 'terrain radius'),
+    };
+    if (raw.height !== undefined) item.height = checkFiniteRange(raw.height, -6, 24, 'terrain height');
+    if (raw.strength !== undefined) item.strength = checkFiniteRange(raw.strength, 0.1, 1, 'terrain strength');
+    if (raw.biome !== undefined) {
+      check(typeof raw.biome === 'string' && ALLOWED_TERRAIN_BIOMES.has(raw.biome.toLowerCase()), 'Unsupported terrain biome');
+      item.biome = raw.biome.toLowerCase();
+    }
+    return item;
+  });
+}
+
+function cleanBehaviors(input, { strict = false, groupIds = new Set() } = {}) {
+  if (input === undefined) return [];
+  check(Array.isArray(input) && input.length <= MAX_BEHAVIORS, `Expected up to ${MAX_BEHAVIORS} behaviors per build`);
+  const ids = new Set();
+  return input.map((raw) => {
+    check(raw && typeof raw === 'object' && !Array.isArray(raw), 'Each behavior must be an object');
+    if (strict) {
+      for (const k of Object.keys(raw)) {
+        check(ALLOWED_BEHAVIOR_KEYS.has(k), 'Unsupported behavior property ' + k);
+      }
+    }
+    check(typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(raw.id), 'Invalid behavior id');
+    check(!ids.has(raw.id), 'Duplicate behavior id ' + raw.id);
+    ids.add(raw.id);
+
+    check(typeof raw.trigger === 'string' && ALLOWED_BEHAVIOR_TRIGGERS.has(raw.trigger.toLowerCase()), 'Unsupported behavior trigger');
+    const trigger = raw.trigger.toLowerCase();
+    const item = { id: raw.id, trigger };
+
+    if (raw.label !== undefined) {
+      check(typeof raw.label === 'string' && raw.label.length <= 48, 'Invalid behavior label');
+      const trimmed = raw.label.trim();
+      if (trimmed) item.label = trimmed;
+    }
+    if (raw.pos !== undefined) {
+      item.pos = vector(raw.pos, [[-32, 32], [0, 64], [-32, 32]], 'behavior pos');
+    }
+    if (raw.radius !== undefined) item.radius = checkFiniteRange(raw.radius, 1, 16, 'behavior radius');
+    if (raw.cooldown !== undefined) item.cooldown = checkFiniteRange(raw.cooldown, 0, 60, 'behavior cooldown');
+    if (raw.interval !== undefined) item.interval = checkFiniteRange(raw.interval, 1, 60, 'behavior interval');
+    if (raw.target !== undefined && raw.target !== null && raw.target !== '') {
+      check(typeof raw.target === 'string' && groupIds.has(raw.target), 'Unknown behavior target group ' + raw.target);
+      item.target = raw.target;
+    }
+
+    const act = raw.action;
+    check(act && typeof act === 'object' && !Array.isArray(act), 'Missing behavior action');
+    if (strict) {
+      for (const k of Object.keys(act)) {
+        check(ALLOWED_ACTION_KEYS.has(k), 'Unsupported action property ' + k);
+      }
+    }
+    check(typeof act.kind === 'string' && ALLOWED_ACTION_KINDS.has(act.kind.toLowerCase()), 'Unsupported action kind');
+    const kind = act.kind.toLowerCase();
+    const cleanAct = { kind };
+
+    if (kind === 'door' || kind === 'toggle_transform') {
+      check(Boolean(item.target), `Behavior action ${kind} requires a target group id`);
+      if (act.pos !== undefined) cleanAct.pos = vector(act.pos, [[-32, 32], [-32, 32], [-32, 32]], 'action pos');
+      if (act.rot !== undefined) cleanAct.rot = vector(act.rot, [[-360, 360], [-360, 360], [-360, 360]], 'action rot');
+      if (act.scale !== undefined) cleanAct.scale = vector(act.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'action scale');
+      if (act.duration !== undefined) cleanAct.duration = checkFiniteRange(act.duration, 0.1, 5, 'action duration');
+    } else if (kind === 'dialog') {
+      if (act.speaker !== undefined) {
+        check(typeof act.speaker === 'string' && act.speaker.length <= 40, 'Invalid dialog speaker');
+        if (act.speaker.trim()) cleanAct.speaker = act.speaker.trim();
+      }
+      check(typeof act.text === 'string' && act.text.trim().length > 0 && act.text.length <= 240, 'Invalid dialog text');
+      cleanAct.text = act.text.trim();
+      if (act.choices !== undefined) {
+        check(Array.isArray(act.choices) && act.choices.length >= 1 && act.choices.length <= 4, 'Dialog choices must have 1..4 items');
+        cleanAct.choices = act.choices.map((ch) => {
+          check(ch && typeof ch === 'object' && !Array.isArray(ch), 'Invalid dialog choice');
+          if (strict) {
+            for (const ck of Object.keys(ch)) check(ALLOWED_CHOICE_KEYS.has(ck), 'Unsupported choice property ' + ck);
+          }
+          check(typeof ch.label === 'string' && ch.label.trim().length > 0 && ch.label.length <= 48, 'Invalid choice label');
+          check(typeof ch.reply === 'string' && ch.reply.trim().length > 0 && ch.reply.length <= 240, 'Invalid choice reply');
+          const cc = { label: ch.label.trim(), reply: ch.reply.trim() };
+          if (ch.giveItem !== undefined) {
+            check(typeof ch.giveItem === 'string' && ch.giveItem.trim().length > 0 && ch.giveItem.length <= 40, 'Invalid giveItem');
+            cc.giveItem = ch.giveItem.trim();
+          }
+          if (ch.teleport !== undefined) {
+            cc.teleport = vector(ch.teleport, [[-19000, 19000], [-19000, 19000]], 'choice teleport');
+          }
+          if (ch.toggleTarget !== undefined && ch.toggleTarget !== null && ch.toggleTarget !== '') {
+            check(typeof ch.toggleTarget === 'string' && groupIds.has(ch.toggleTarget), 'Unknown choice toggleTarget ' + ch.toggleTarget);
+            cc.toggleTarget = ch.toggleTarget;
+          }
+          return cc;
+        });
+      }
+    } else if (kind === 'teleport') {
+      cleanAct.to = vector(act.to, [[-19000, 19000], [-19000, 19000]], 'teleport destination [x,z]');
+      if (act.message !== undefined) {
+        check(typeof act.message === 'string' && act.message.length <= 120, 'Invalid teleport message');
+        if (act.message.trim()) cleanAct.message = act.message.trim();
+      }
+    } else if (kind === 'toast') {
+      check(typeof act.text === 'string' && act.text.trim().length > 0 && act.text.length <= 180, 'Invalid toast text');
+      cleanAct.text = act.text.trim();
+    } else if (kind === 'toggle_light') {
+      if (act.onIntensity !== undefined) cleanAct.onIntensity = checkFiniteRange(act.onIntensity, 0, 8, 'onIntensity');
+      if (act.offIntensity !== undefined) cleanAct.offIntensity = checkFiniteRange(act.offIntensity, 0, 8, 'offIntensity');
+    } else if (kind === 'collectible') {
+      check(typeof act.item === 'string' && act.item.trim().length > 0 && act.item.length <= 40, 'Invalid collectible item');
+      cleanAct.item = act.item.trim();
+      if (act.points !== undefined) {
+        const pts = checkFiniteRange(act.points, 1, 1000, 'collectible points');
+        check(Number.isInteger(pts), 'collectible points must be an integer');
+        cleanAct.points = pts;
+      }
+      if (act.respawn !== undefined) cleanAct.respawn = checkFiniteRange(act.respawn, 0, 300, 'collectible respawn');
+      if (act.message !== undefined) {
+        check(typeof act.message === 'string' && act.message.length <= 120, 'Invalid collectible message');
+        if (act.message.trim()) cleanAct.message = act.message.trim();
+      }
+    }
+
+    item.action = cleanAct;
+    return item;
+  });
+}
+
 export function cleanObjects(input, { strict = false, groupIds = new Set(), prefabMap = new Map() } = {}) {
   check(Array.isArray(input) && input.length <= MAX_OBJECTS, `Expected up to ${MAX_OBJECTS} objects per build`);
   let lights = 0;
@@ -340,13 +494,15 @@ export function cleanBuild(b, { strict = false } = {}) {
   const groups = cleanGroups(b.groups, { strict });
   const { prefabs, prefabMap } = cleanPrefabs(b.prefabs, { strict });
   const groupIds = new Set(groups.map((g) => g.id));
-  const objects = cleanObjects(b.objects, { strict, groupIds, prefabMap });
+  const terrain = cleanTerrain(b.terrain, { strict });
+  const behaviors = cleanBehaviors(b.behaviors, { strict, groupIds });
+  const objects = cleanObjects(b.objects === undefined && terrain.length > 0 ? [] : b.objects, { strict, groupIds, prefabMap });
 
   if (removed) {
     check(objects.length === 0, 'Removed build must not contain objects');
-    check(groups.length === 0 && !prefabs, 'Removed build must not contain groups or prefabs');
+    check(groups.length === 0 && !prefabs && terrain.length === 0 && behaviors.length === 0, 'Removed build must not contain groups, prefabs, terrain, or behaviors');
   } else {
-    check(objects.length > 0, 'Empty build. Use remove to delete an existing build.');
+    check(objects.length > 0 || terrain.length > 0, 'Empty build. Use remove to delete an existing build.');
   }
   const result = {
     id: b.id,
@@ -360,11 +516,16 @@ export function cleanBuild(b, { strict = false } = {}) {
   };
   if (groups.length > 0) result.groups = groups;
   if (prefabs) result.prefabs = prefabs;
+  if (terrain.length > 0) result.terrain = terrain;
+  if (behaviors.length > 0) result.behaviors = behaviors;
   return result;
 }
 
 export function computeBuildBounds(build) {
-  if (!build || build.removed || !Array.isArray(build.objects) || !build.objects.length) return null;
+  if (!build || build.removed) return null;
+  const hasObjects = Array.isArray(build.objects) && build.objects.length > 0;
+  const hasTerrain = Array.isArray(build.terrain) && build.terrain.length > 0;
+  if (!hasObjects && !hasTerrain) return null;
   const [ax, az] = build.at;
   const groupMap = new Map((build.groups || []).map((g) => [g.id, g]));
   const groupOffset = (gid) => {
@@ -400,7 +561,7 @@ export function computeBuildBounds(build) {
     maxZ = Math.max(maxZ, wz + hz);
   };
 
-  for (const obj of build.objects) {
+  for (const obj of build.objects || []) {
     const go = groupOffset(obj.group);
     const [dx, py, dz] = obj.pos || [0, 0, 0];
     const [osx, osy, osz] = obj.scale || [1, 1, 1];
@@ -427,6 +588,14 @@ export function computeBuildBounds(build) {
     const hy = obj.type === 'pointlight' ? 0.25 : osy * go.sy * 0.5;
     const hz = obj.type === 'pointlight' ? 0.25 : osz * go.sz * 0.5;
     include(baseWx, baseWy, baseWz, hx, hy, hz);
+  }
+  if (!hasObjects && hasTerrain) {
+    for (const s of build.terrain) {
+      const [dx, dz] = s.pos || [0, 0];
+      const r = s.radius || 6;
+      const h = Math.max(1.5, Number(s.height) || 1.5);
+      include(ax + dx, h * 0.5, az + dz, r, h * 0.5, r);
+    }
   }
   if (!Number.isFinite(minX)) return null;
   const round = (n) => Math.round(n * 1000) / 1000;
@@ -924,9 +1093,11 @@ export class WorldProject {
       opId,
       title: edit.title || confirmedPrev?.build.title,
       at: edit.at ?? confirmedPrev?.build.at ?? [0, 0],
-      objects: edit.remove ? [] : edit.objects,
+      objects: edit.remove ? [] : (edit.objects === undefined && Array.isArray(edit.terrain) && edit.terrain.length > 0 ? [] : edit.objects),
       groups: edit.remove ? undefined : edit.groups,
       prefabs: edit.remove ? undefined : edit.prefabs,
+      terrain: edit.remove ? undefined : edit.terrain,
+      behaviors: edit.remove ? undefined : edit.behaviors,
       removed: edit.remove === true,
     });
 
@@ -982,6 +1153,10 @@ export class WorldProject {
       maxGroups: MAX_GROUPS,
       prefabsCount: b.prefabs ? Object.keys(b.prefabs).length : 0,
       maxPrefabs: MAX_PREFABS,
+      terrainCount: b.terrain?.length || 0,
+      maxTerrain: MAX_TERRAIN_STAMPS,
+      behaviorsCount: b.behaviors?.length || 0,
+      maxBehaviors: MAX_BEHAVIORS,
       expandedPrimitives,
       maxPrimitives: MAX_EXPANDED_PRIMITIVES,
       bounds,
@@ -1030,15 +1205,23 @@ export class WorldProject {
       const { build, packet } = rec;
       const mine = packet.pk === this.identity.publicKeyB64 && builder === build.builder;
       if (build.removed && !mine) continue;
-      const { objects, groups, prefabs, opId, ...meta } = build;
+      const { objects, groups, prefabs, terrain, behaviors, opId, ...meta } = build;
       all.push({
         ...meta,
         owner: packet.pk,
         mine,
         count: objects.length,
         expandedPrimitives: countExpandedPrimitives(build),
+        ...(terrain?.length ? { terrainCount: terrain.length } : {}),
+        ...(behaviors?.length ? { behaviorsCount: behaviors.length } : {}),
         bounds: computeBuildBounds(build),
-        ...(detail ? { objects, ...(groups ? { groups } : {}), ...(prefabs ? { prefabs } : {}) } : {}),
+        ...(detail ? {
+          objects,
+          ...(groups ? { groups } : {}),
+          ...(prefabs ? { prefabs } : {}),
+          ...(terrain ? { terrain } : {}),
+          ...(behaviors ? { behaviors } : {}),
+        } : {}),
       });
     }
     const dist = (b) => Math.hypot(b.at[0] - x, b.at[1] - z);
@@ -1082,6 +1265,103 @@ export class WorldProject {
       ...(unsavedDrafts.length ? { unsavedDrafts } : {}),
       ...(activePreviews.length ? { previews: activePreviews } : {}),
     };
+  }
+
+  landmarks(builder, { x = 0, z = 0, creator = '', query = '' } = {}) {
+    const byKey = new Map();
+    for (const [k, s] of this.summaries.entries()) {
+      if (s.removed) continue;
+      byKey.set(k, {
+        id: s.id,
+        builder: s.builder,
+        owner: s.pk,
+        mine: s.pk === this.identity?.publicKeyB64 && builder === s.builder,
+        title: s.title || s.id,
+        at: s.at || [0, 0],
+        revision: s.revision,
+        interactive: false,
+        hasTerrain: false,
+      });
+    }
+    for (const [k, rec] of this.records.entries()) {
+      const b = rec.build;
+      if (b.removed) { byKey.delete(k); continue; }
+      byKey.set(k, {
+        id: b.id,
+        builder: b.builder,
+        owner: rec.packet.pk,
+        mine: rec.packet.pk === this.identity?.publicKeyB64 && builder === b.builder,
+        title: b.title || b.id,
+        at: b.at,
+        revision: b.revision,
+        count: b.objects.length,
+        expandedPrimitives: countExpandedPrimitives(b),
+        interactive: Boolean(b.behaviors?.length),
+        behaviorsCount: b.behaviors?.length || 0,
+        hasTerrain: Boolean(b.terrain?.length),
+        bounds: computeBuildBounds(b),
+      });
+    }
+    const creatorLc = String(creator || '').trim().toLowerCase();
+    const queryLc = String(query || '').trim().toLowerCase();
+    const list = [];
+    const creatorCounts = {};
+    for (const item of byKey.values()) {
+      creatorCounts[item.builder] = (creatorCounts[item.builder] || 0) + 1;
+      if (creatorLc && item.builder.toLowerCase() !== creatorLc) continue;
+      if (queryLc && !`${item.title} ${item.id} ${item.builder}`.toLowerCase().includes(queryLc)) continue;
+      const dist = Math.round(Math.hypot(item.at[0] - x, item.at[1] - z) * 100) / 100;
+      list.push({ ...item, distance: dist });
+    }
+    list.sort((a, b) => a.distance - b.distance || a.id.localeCompare(b.id));
+    return {
+      world: WORLD,
+      total: list.length,
+      creators: Object.entries(creatorCounts)
+        .map(([name, count]) => ({ name, count }))
+        .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
+      landmarks: list.slice(0, 120),
+    };
+  }
+
+  async commitBehaviorPatch(builder, patch) {
+    check(patch && typeof patch === 'object', 'Invalid behavior patch', 400);
+    const id = String(patch.id || '').trim();
+    check(id.length > 0, 'Build id is required', 400);
+    const pk = this.identity.publicKeyB64;
+    const key = keyOf(pk, { builder, id });
+    const prev = this.records.get(key);
+    const confirmedPrev = prev?.persisted && !prev.build.removed ? prev.build : null;
+    check(Boolean(confirmedPrev), 'Build not found or not owned by you', 404, { code: 'unknown_build' });
+
+    let nextBehaviors;
+    if (Array.isArray(patch.behaviors)) {
+      nextBehaviors = patch.behaviors;
+    } else if (patch.removeBehaviorId) {
+      const remId = String(patch.removeBehaviorId);
+      nextBehaviors = (confirmedPrev.behaviors || []).filter((x) => x.id !== remId);
+    } else if (patch.behavior && typeof patch.behavior === 'object') {
+      const existing = [...(confirmedPrev.behaviors || [])];
+      const idx = existing.findIndex((x) => x.id === patch.behavior.id);
+      if (idx >= 0) existing[idx] = patch.behavior;
+      else existing.push(patch.behavior);
+      nextBehaviors = existing;
+    } else {
+      check(false, 'Provide behavior, behaviors[], or removeBehaviorId', 400);
+    }
+
+    return this.commit(builder, {
+      id: confirmedPrev.id,
+      title: patch.title || confirmedPrev.title,
+      at: confirmedPrev.at,
+      objects: confirmedPrev.objects,
+      groups: confirmedPrev.groups,
+      prefabs: confirmedPrev.prefabs,
+      terrain: confirmedPrev.terrain,
+      behaviors: nextBehaviors.length > 0 ? nextBehaviors : undefined,
+      baseRevision: patch.baseRevision ?? confirmedPrev.revision,
+      opId: patch.opId,
+    });
   }
 
   async _reconcileAfterUnknownWrite(pk, builder, id) {
@@ -1132,9 +1412,11 @@ export class WorldProject {
         opId: edit.opId,
         title: edit.title || confirmedPrev.build.title,
         at: edit.at ?? confirmedPrev.build.at ?? [0, 0],
-        objects: edit.remove ? [] : edit.objects,
+        objects: edit.remove ? [] : (edit.objects === undefined && Array.isArray(edit.terrain) && edit.terrain.length > 0 ? [] : edit.objects),
         groups: edit.remove ? undefined : edit.groups,
         prefabs: edit.remove ? undefined : edit.prefabs,
+        terrain: edit.remove ? undefined : edit.terrain,
+        behaviors: edit.remove ? undefined : edit.behaviors,
         removed: edit.remove === true,
       });
       const candidateHash = await sha256Hex(canonicalJson(candidate));
@@ -1176,9 +1458,11 @@ export class WorldProject {
       opId: edit.opId,
       title: edit.title || confirmedPrev?.build.title,
       at: edit.at ?? confirmedPrev?.build.at ?? [0, 0],
-      objects: edit.remove ? [] : edit.objects,
+      objects: edit.remove ? [] : (edit.objects === undefined && Array.isArray(edit.terrain) && edit.terrain.length > 0 ? [] : edit.objects),
       groups: edit.remove ? undefined : edit.groups,
       prefabs: edit.remove ? undefined : edit.prefabs,
+      terrain: edit.remove ? undefined : edit.terrain,
+      behaviors: edit.remove ? undefined : edit.behaviors,
       removed: edit.remove === true,
     });
     const contentHash = await sha256Hex(canonicalJson(b));

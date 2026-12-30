@@ -127,21 +127,28 @@ export class WorldPlayer {
     this.pitch=limit(this.pitch-dy*0.004,-1.2,1.14);
   }
 
-  move(dt, right, ahead, running, solids) {
+  move(dt, right, ahead, running, solids, getGroundY = null) {
     const p=this.position;
     const speed=running ? PLAYER.run : PLAYER.walk;
     const d=dt*speed/Math.max(1,Math.hypot(right,ahead));
     const c=Math.cos(this.yaw), s=Math.sin(this.yaw);
     const x0=p.x,z0=p.z;
-    const clear=(x,z) => !solids.some(({min,max}) => {
-      if (min.y>=PLAYER.height || max.y<=0.18) return false;
-      const dx=x-limit(x,min.x,max.x), dz=z-limit(z,min.z,max.z);
-      return dx*dx+dz*dz < PLAYER.radius**2;
-    });
+    const groundAt=(gx,gz) => (typeof getGroundY === 'function' ? Number(getGroundY(gx,gz)) || 0 : 0);
+    const clear=(x,z) => {
+      const gy=groundAt(x,z);
+      return !solids.some(({min,max}) => {
+        if (min.y>=gy+PLAYER.height || max.y<=gy+0.18) return false;
+        const dx=x-limit(x,min.x,max.x), dz=z-limit(z,min.z,max.z);
+        return dx*dx+dz*dz < PLAYER.radius**2;
+      });
+    };
     const x=limit(x0+(right*c-ahead*s)*d,-19000,19000);
     const z=limit(z0-(right*s+ahead*c)*d,-19000,19000);
     if (clear(x,z0)) p.x=x;
     if (clear(p.x,z)) p.z=z;
+    const targetY=groundAt(p.x,p.z);
+    if (Math.abs(p.y-targetY) < 0.002) p.y=targetY;
+    else p.y += (targetY - p.y) * (1 - Math.exp(-14 * dt));
     this.speed=Math.hypot(p.x-x0,p.z-z0)/Math.max(dt,0.001);
     this.rig.group.rotation.y=this.yaw;
   }

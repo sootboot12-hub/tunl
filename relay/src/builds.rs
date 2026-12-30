@@ -60,6 +60,12 @@ const ALLOWED_MATERIALS: &[&str] = &[
 ];
 
 const ALLOWED_ANIM_KINDS: &[&str] = &["spin", "bob", "bounce", "orbit", "sway", "pulse"];
+const ALLOWED_TERRAIN_OPS: &[&str] = &["flatten", "raise", "lower", "smooth", "paint"];
+const ALLOWED_TERRAIN_BIOMES: &[&str] = &["grass", "meadow", "forest", "sand", "stone", "snow", "water", "path"];
+const ALLOWED_BEHAVIOR_TRIGGERS: &[&str] = &["interact", "proximity", "timer"];
+const ALLOWED_ACTION_KINDS: &[&str] = &["door", "toggle_transform", "dialog", "teleport", "toast", "toggle_light", "collectible"];
+const MAX_TERRAIN_STAMPS: usize = 8;
+const MAX_BEHAVIORS: usize = 12;
 
 const ALLOWED_PAYLOAD_KEYS: &[&str] = &[
     "id",
@@ -72,9 +78,18 @@ const ALLOWED_PAYLOAD_KEYS: &[&str] = &[
     "removed",
     "groups",
     "prefabs",
+    "terrain",
+    "behaviors",
 ];
 
 const ALLOWED_GROUP_KEYS: &[&str] = &["id", "parent", "pos", "rot", "scale", "anim"];
+const ALLOWED_TERRAIN_KEYS: &[&str] = &["op", "pos", "radius", "height", "strength", "biome"];
+const ALLOWED_BEHAVIOR_KEYS: &[&str] = &["id", "trigger", "label", "pos", "radius", "cooldown", "interval", "target", "action"];
+const ALLOWED_ACTION_KEYS: &[&str] = &[
+    "kind", "pos", "rot", "scale", "duration", "speaker", "text", "choices",
+    "to", "message", "onIntensity", "offIntensity", "item", "points", "respawn",
+];
+const ALLOWED_CHOICE_KEYS: &[&str] = &["label", "reply", "giveItem", "teleport", "toggleTarget"];
 
 const ALLOWED_OBJECT_KEYS: &[&str] = &[
     "type",
@@ -809,6 +824,277 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         }
     }
 
+    // Validate optional terrain sculpting stamps
+    let mut canonical_terrain: Vec<Value> = Vec::new();
+    if let Some(terrain_val) = build.get("terrain") {
+        let arr = terrain_val
+            .as_array()
+            .ok_or_else(|| "Invalid terrain array".to_string())?;
+        if arr.len() > MAX_TERRAIN_STAMPS {
+            return Err(format!("Expected up to {MAX_TERRAIN_STAMPS} terrain stamps per build"));
+        }
+        for tv in arr {
+            let t = tv
+                .as_object()
+                .ok_or_else(|| "Each terrain stamp must be a JSON object".to_string())?;
+            for k in t.keys() {
+                if !ALLOWED_TERRAIN_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported terrain property: {k}"));
+                }
+            }
+            let raw_op = t
+                .get("op")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing terrain op".to_string())?;
+            let op = raw_op.to_ascii_lowercase();
+            if !ALLOWED_TERRAIN_OPS.contains(&op.as_str()) {
+                return Err(format!("Unsupported terrain op: {raw_op}"));
+            }
+            let pos = match t.get("pos") {
+                None => vec![0.0, 0.0],
+                Some(pv) => check_vector(pv, &[(-32.0, 32.0), (-32.0, 32.0)], "terrain pos")?,
+            };
+            let radius = match t.get("radius") {
+                None => 6.0,
+                Some(rv) => check_finite_range(rv, 1.0, 24.0, "terrain radius")?,
+            };
+            let mut ct = Map::new();
+            ct.insert("op".to_string(), json!(op));
+            ct.insert("pos".to_string(), json!(pos));
+            ct.insert("radius".to_string(), json!(radius));
+            if let Some(hv) = t.get("height") {
+                ct.insert("height".to_string(), json!(check_finite_range(hv, -6.0, 24.0, "terrain height")?));
+            }
+            if let Some(sv) = t.get("strength") {
+                ct.insert("strength".to_string(), json!(check_finite_range(sv, 0.1, 1.0, "terrain strength")?));
+            }
+            if let Some(bv) = t.get("biome") {
+                let bs = bv.as_str().ok_or_else(|| "Invalid terrain biome".to_string())?.to_ascii_lowercase();
+                if !ALLOWED_TERRAIN_BIOMES.contains(&bs.as_str()) {
+                    return Err(format!("Unsupported terrain biome: {bs}"));
+                }
+                ct.insert("biome".to_string(), json!(bs));
+            }
+            canonical_terrain.push(Value::Object(ct));
+        }
+    }
+
+    // Validate optional declarative interactive behaviors
+    let mut canonical_behaviors: Vec<Value> = Vec::new();
+    if let Some(beh_val) = build.get("behaviors") {
+        let arr = beh_val
+            .as_array()
+            .ok_or_else(|| "Invalid behaviors array".to_string())?;
+        if arr.len() > MAX_BEHAVIORS {
+            return Err(format!("Expected up to {MAX_BEHAVIORS} behaviors per build"));
+        }
+        let mut beh_ids: HashSet<String> = HashSet::new();
+        for bv in arr {
+            let b_obj = bv
+                .as_object()
+                .ok_or_else(|| "Each behavior must be a JSON object".to_string())?;
+            for k in b_obj.keys() {
+                if !ALLOWED_BEHAVIOR_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported behavior property: {k}"));
+                }
+            }
+            let bid = b_obj
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Invalid behavior id".to_string())?;
+            if !is_short_slug(bid, 32) {
+                return Err("Invalid behavior id".to_string());
+            }
+            if !beh_ids.insert(bid.to_string()) {
+                return Err(format!("Duplicate behavior id {bid}"));
+            }
+            let raw_trig = b_obj
+                .get("trigger")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing behavior trigger".to_string())?;
+            let trigger = raw_trig.to_ascii_lowercase();
+            if !ALLOWED_BEHAVIOR_TRIGGERS.contains(&trigger.as_str()) {
+                return Err(format!("Unsupported behavior trigger: {raw_trig}"));
+            }
+            let mut cb = Map::new();
+            cb.insert("id".to_string(), json!(bid));
+            cb.insert("trigger".to_string(), json!(trigger));
+
+            if let Some(lv) = b_obj.get("label") {
+                let ls = lv.as_str().ok_or_else(|| "Invalid behavior label".to_string())?;
+                if ls.encode_utf16().count() > 48 {
+                    return Err("Invalid behavior label".to_string());
+                }
+                let trimmed = ls.trim();
+                if !trimmed.is_empty() {
+                    cb.insert("label".to_string(), json!(trimmed));
+                }
+            }
+            if let Some(pv) = b_obj.get("pos") {
+                cb.insert("pos".to_string(), json!(check_vector(pv, &[(-32.0, 32.0), (0.0, 64.0), (-32.0, 32.0)], "behavior pos")?));
+            }
+            if let Some(rv) = b_obj.get("radius") {
+                cb.insert("radius".to_string(), json!(check_finite_range(rv, 1.0, 16.0, "behavior radius")?));
+            }
+            if let Some(cv) = b_obj.get("cooldown") {
+                cb.insert("cooldown".to_string(), json!(check_finite_range(cv, 0.0, 60.0, "behavior cooldown")?));
+            }
+            if let Some(iv) = b_obj.get("interval") {
+                cb.insert("interval".to_string(), json!(check_finite_range(iv, 1.0, 60.0, "behavior interval")?));
+            }
+            let mut has_target = false;
+            if let Some(tv) = b_obj.get("target") {
+                if !tv.is_null() {
+                    let ts = tv.as_str().ok_or_else(|| "Invalid behavior target".to_string())?;
+                    if !ts.is_empty() {
+                        if !group_ids.contains(ts) {
+                            return Err(format!("Unknown behavior target group {ts}"));
+                        }
+                        cb.insert("target".to_string(), json!(ts));
+                        has_target = true;
+                    }
+                }
+            }
+
+            let act = b_obj
+                .get("action")
+                .and_then(Value::as_object)
+                .ok_or_else(|| "Missing behavior action".to_string())?;
+            for k in act.keys() {
+                if !ALLOWED_ACTION_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported action property: {k}"));
+                }
+            }
+            let raw_kind = act
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing action kind".to_string())?;
+            let kind = raw_kind.to_ascii_lowercase();
+            if !ALLOWED_ACTION_KINDS.contains(&kind.as_str()) {
+                return Err(format!("Unsupported action kind: {raw_kind}"));
+            }
+            let mut ca = Map::new();
+            ca.insert("kind".to_string(), json!(kind));
+
+            match kind.as_str() {
+                "door" | "toggle_transform" => {
+                    if !has_target {
+                        return Err(format!("Behavior action {kind} requires a target group id"));
+                    }
+                    if let Some(v) = act.get("pos") {
+                        ca.insert("pos".to_string(), json!(check_vector(v, &[(-32.0, 32.0), (-32.0, 32.0), (-32.0, 32.0)], "action pos")?));
+                    }
+                    if let Some(v) = act.get("rot") {
+                        ca.insert("rot".to_string(), json!(check_vector(v, &[(-360.0, 360.0), (-360.0, 360.0), (-360.0, 360.0)], "action rot")?));
+                    }
+                    if let Some(v) = act.get("scale") {
+                        ca.insert("scale".to_string(), json!(check_vector(v, &[(0.05, 16.0), (0.05, 24.0), (0.05, 16.0)], "action scale")?));
+                    }
+                    if let Some(v) = act.get("duration") {
+                        ca.insert("duration".to_string(), json!(check_finite_range(v, 0.1, 5.0, "action duration")?));
+                    }
+                }
+                "dialog" => {
+                    if let Some(v) = act.get("speaker") {
+                        let s = v.as_str().ok_or_else(|| "Invalid dialog speaker".to_string())?;
+                        if s.encode_utf16().count() > 40 { return Err("Invalid dialog speaker".to_string()); }
+                        if !s.trim().is_empty() { ca.insert("speaker".to_string(), json!(s.trim())); }
+                    }
+                    let txt = act.get("text").and_then(Value::as_str).ok_or_else(|| "Invalid dialog text".to_string())?;
+                    if txt.trim().is_empty() || txt.encode_utf16().count() > 240 {
+                        return Err("Invalid dialog text".to_string());
+                    }
+                    ca.insert("text".to_string(), json!(txt.trim()));
+                    if let Some(cv) = act.get("choices") {
+                        let ch_arr = cv.as_array().ok_or_else(|| "Invalid dialog choices".to_string())?;
+                        if ch_arr.is_empty() || ch_arr.len() > 4 {
+                            return Err("Dialog choices must have 1..4 items".to_string());
+                        }
+                        let mut clean_choices = Vec::with_capacity(ch_arr.len());
+                        for chv in ch_arr {
+                            let ch = chv.as_object().ok_or_else(|| "Invalid dialog choice".to_string())?;
+                            for ck in ch.keys() {
+                                if !ALLOWED_CHOICE_KEYS.contains(&ck.as_str()) {
+                                    return Err(format!("Unsupported choice property: {ck}"));
+                                }
+                            }
+                            let cl = ch.get("label").and_then(Value::as_str).ok_or_else(|| "Invalid choice label".to_string())?;
+                            if cl.trim().is_empty() || cl.encode_utf16().count() > 48 { return Err("Invalid choice label".to_string()); }
+                            let cr = ch.get("reply").and_then(Value::as_str).ok_or_else(|| "Invalid choice reply".to_string())?;
+                            if cr.trim().is_empty() || cr.encode_utf16().count() > 240 { return Err("Invalid choice reply".to_string()); }
+                            let mut cc = Map::new();
+                            cc.insert("label".to_string(), json!(cl.trim()));
+                            cc.insert("reply".to_string(), json!(cr.trim()));
+                            if let Some(gv) = ch.get("giveItem") {
+                                let gs = gv.as_str().ok_or_else(|| "Invalid giveItem".to_string())?;
+                                if gs.trim().is_empty() || gs.encode_utf16().count() > 40 { return Err("Invalid giveItem".to_string()); }
+                                cc.insert("giveItem".to_string(), json!(gs.trim()));
+                            }
+                            if let Some(tpv) = ch.get("teleport") {
+                                cc.insert("teleport".to_string(), json!(check_vector(tpv, &[(-19_000.0, 19_000.0), (-19_000.0, 19_000.0)], "choice teleport")?));
+                            }
+                            if let Some(ttv) = ch.get("toggleTarget") {
+                                if !ttv.is_null() {
+                                    let tts = ttv.as_str().ok_or_else(|| "Invalid toggleTarget".to_string())?;
+                                    if !tts.is_empty() {
+                                        if !group_ids.contains(tts) { return Err(format!("Unknown choice toggleTarget {tts}")); }
+                                        cc.insert("toggleTarget".to_string(), json!(tts));
+                                    }
+                                }
+                            }
+                            clean_choices.push(Value::Object(cc));
+                        }
+                        ca.insert("choices".to_string(), Value::Array(clean_choices));
+                    }
+                }
+                "teleport" => {
+                    let to = check_vector(act.get("to").ok_or_else(|| "Missing teleport destination".to_string())?, &[(-19_000.0, 19_000.0), (-19_000.0, 19_000.0)], "teleport destination [x,z]")?;
+                    ca.insert("to".to_string(), json!(to));
+                    if let Some(mv) = act.get("message") {
+                        let ms = mv.as_str().ok_or_else(|| "Invalid teleport message".to_string())?;
+                        if ms.encode_utf16().count() > 120 { return Err("Invalid teleport message".to_string()); }
+                        if !ms.trim().is_empty() { ca.insert("message".to_string(), json!(ms.trim())); }
+                    }
+                }
+                "toast" => {
+                    let txt = act.get("text").and_then(Value::as_str).ok_or_else(|| "Invalid toast text".to_string())?;
+                    if txt.trim().is_empty() || txt.encode_utf16().count() > 180 { return Err("Invalid toast text".to_string()); }
+                    ca.insert("text".to_string(), json!(txt.trim()));
+                }
+                "toggle_light" => {
+                    if let Some(v) = act.get("onIntensity") {
+                        ca.insert("onIntensity".to_string(), json!(check_finite_range(v, 0.0, 8.0, "onIntensity")?));
+                    }
+                    if let Some(v) = act.get("offIntensity") {
+                        ca.insert("offIntensity".to_string(), json!(check_finite_range(v, 0.0, 8.0, "offIntensity")?));
+                    }
+                }
+                "collectible" => {
+                    let item = act.get("item").and_then(Value::as_str).ok_or_else(|| "Invalid collectible item".to_string())?;
+                    if item.trim().is_empty() || item.encode_utf16().count() > 40 { return Err("Invalid collectible item".to_string()); }
+                    ca.insert("item".to_string(), json!(item.trim()));
+                    if let Some(pv) = act.get("points") {
+                        let pts = check_finite_range(pv, 1.0, 1000.0, "collectible points")?;
+                        if pts.fract() != 0.0 { return Err("collectible points must be an integer".to_string()); }
+                        ca.insert("points".to_string(), json!(pts as i64));
+                    }
+                    if let Some(rv) = act.get("respawn") {
+                        ca.insert("respawn".to_string(), json!(check_finite_range(rv, 0.0, 300.0, "collectible respawn")?));
+                    }
+                    if let Some(mv) = act.get("message") {
+                        let ms = mv.as_str().ok_or_else(|| "Invalid collectible message".to_string())?;
+                        if ms.encode_utf16().count() > 120 { return Err("Invalid collectible message".to_string()); }
+                        if !ms.trim().is_empty() { ca.insert("message".to_string(), json!(ms.trim())); }
+                    }
+                }
+                _ => return Err(format!("Unsupported action kind: {raw_kind}")),
+            }
+
+            cb.insert("action".to_string(), Value::Object(ca));
+            canonical_behaviors.push(Value::Object(cb));
+        }
+    }
+
     let raw_objects = build
         .get("objects")
         .and_then(Value::as_array)
@@ -817,10 +1103,15 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         return Err("Expected up to 48 objects per build".to_string());
     }
     if removed {
-        if !raw_objects.is_empty() || !canonical_groups.is_empty() || !canonical_prefabs.is_empty() {
-            return Err("Removed build must not contain objects, groups, or prefabs".to_string());
+        if !raw_objects.is_empty()
+            || !canonical_groups.is_empty()
+            || !canonical_prefabs.is_empty()
+            || !canonical_terrain.is_empty()
+            || !canonical_behaviors.is_empty()
+        {
+            return Err("Removed build must not contain objects, groups, prefabs, terrain, or behaviors".to_string());
         }
-    } else if raw_objects.is_empty() {
+    } else if raw_objects.is_empty() && canonical_terrain.is_empty() {
         return Err("Empty build. Use remove to delete an existing build.".to_string());
     }
 
@@ -863,6 +1154,12 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
     }
     if !canonical_prefabs.is_empty() {
         canonical_map.insert("prefabs".to_string(), Value::Object(canonical_prefabs));
+    }
+    if !canonical_terrain.is_empty() {
+        canonical_map.insert("terrain".to_string(), Value::Array(canonical_terrain));
+    }
+    if !canonical_behaviors.is_empty() {
+        canonical_map.insert("behaviors".to_string(), Value::Array(canonical_behaviors));
     }
 
     Ok(ValidatedBuild {

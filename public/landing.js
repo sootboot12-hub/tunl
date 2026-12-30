@@ -67,6 +67,7 @@ import {
 import { SharedCubeWorld } from './live/world-engine.js';
 import { PLAYER } from './live/world-player.js';
 import { WorldProject } from './live/world-project.js';
+import { sampleTerrain } from './live/world-terrain.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -1195,9 +1196,12 @@ async function bootHostMode() {
       if (!build.removed) byKey.set(k, build);
       else byKey.delete(k);
     }
-    const entries = [...byKey.values()].reverse();
+    const filterQ = String($('world-map-search')?.value || '').trim().toLowerCase();
+    const entries = [...byKey.values()]
+      .reverse()
+      .filter((b) => !filterQ || `${b.title || ''} ${b.id || ''} @${b.builder || ''}`.toLowerCase().includes(filterQ));
     if (!entries.length) {
-      list.textContent = 'The first build will appear here.';
+      list.textContent = filterQ ? 'No matching landmarks.' : 'The first build will appear here.';
       return;
     }
     for (const build of entries) {
@@ -1215,6 +1219,11 @@ async function bootHostMode() {
         const tag = document.createElement('span');
         tag.className = 'preview-tag';
         tag.textContent = 'Preview';
+        titleEl.appendChild(tag);
+      } else if (build.behaviors?.length) {
+        const tag = document.createElement('span');
+        tag.className = 'interact-tag';
+        tag.textContent = 'Interactive';
         titleEl.appendChild(tag);
       }
       row.querySelector('.item-sub').textContent = '@' + build.builder + ' · ' + build.at.join(', ') + ' · v' + build.revision +
@@ -1264,8 +1273,43 @@ async function bootHostMode() {
         const qx = payload.query?.x ?? pos?.x ?? 0;
         const qz = payload.query?.z ?? pos?.z ?? 0;
         await session.ensureArea(qx, qz);
+        cubeWorld?.setAgentAvatar(agentId, { name: builder, target: [qx, qz], state: 'inspecting' });
         reply.result = session.snapshot(builder, { ...payload.query, x: qx, z: qz });
         if (pos) reply.result.player = { position: pos.toArray(), height: PLAYER.height, radius: PLAYER.radius, facing: cubeWorld.player.yaw };
+        reply.result.terrain = cubeWorld.sampleTerrainAt(qx, qz);
+      } else if (action === 'terrain_query') {
+        const pos = cubeWorld.player?.position;
+        const q = payload.query || {};
+        const qx = Number.isFinite(q.x) ? q.x : (pos?.x ?? 0);
+        const qz = Number.isFinite(q.z) ? q.z : (pos?.z ?? 0);
+        await session.ensureArea(qx, qz);
+        if (Number.isFinite(q.radius) && q.radius > 0) {
+          reply.result = cubeWorld.sampleTerrainGrid(qx, qz, q.radius, q.step ?? 4);
+        } else {
+          reply.result = { x: qx, z: qz, ...cubeWorld.sampleTerrainAt(qx, qz) };
+        }
+      } else if (action === 'landmarks') {
+        const pos = cubeWorld.player?.position;
+        const q = payload.query || {};
+        await session.refreshSummaries();
+        reply.result = session.landmarks(builder, {
+          x: Number.isFinite(q.x) ? q.x : (pos?.x ?? 0),
+          z: Number.isFinite(q.z) ? q.z : (pos?.z ?? 0),
+          creator: q.creator || '',
+          query: q.q || '',
+        });
+      } else if (action === 'teleport') {
+        const to = payload.to;
+        if (!Array.isArray(to) || to.length !== 2 || !to.every((n) => Number.isFinite(n))) {
+          throw Object.assign(new Error('Expected destination to:[x,z]'), { status: 400, rejected: true });
+        }
+        await session.ensureArea(to[0], to[1]);
+        cubeWorld.teleportTo(to);
+        const p = cubeWorld.player?.position;
+        reply.result = {
+          position: p ? p.toArray() : [to[0], 0, to[1]],
+          terrain: cubeWorld.sampleTerrainAt(to[0], to[1]),
+        };
       } else if (action === 'validate') {
         const pos = cubeWorld.player?.position;
         const at = Array.isArray(payload.edit?.at) ? payload.edit.at : null;
@@ -1281,6 +1325,7 @@ async function bootHostMode() {
         const at = Array.isArray(payload.edit?.at) ? payload.edit.at : null;
         if (at && Number.isFinite(at[0]) && Number.isFinite(at[1])) {
           await session.ensureArea(at[0], at[1]);
+          cubeWorld?.setAgentAvatar(agentId, { name: builder, target: at, state: 'previewing' });
         }
         reply.result = session.setPreview(builder, payload.edit, {
           playerPos: pos ? pos.toArray() : null,
@@ -1324,9 +1369,30 @@ async function bootHostMode() {
             height: q.height,
             quality: q.quality,
             build: targetBuild,
+            time: q.time,
           }),
           ...(targetBuild ? { buildId: targetBuild.id } : {}),
         };
+      } else if (action === 'behavior') {
+        if (taskId && state.coordCode && state.coordHostSecret) {
+          const snap = await fetchCoordState({ coordCode: state.coordCode, hostSecret: state.coordHostSecret, apiBase: state.coordApiBase, limit: 50 });
+          const t = snap?.tasks?.find((x) => x.id === taskId);
+          const ownerMismatch = !t || t.assignee?.toLowerCase() !== builder.toLowerCase();
+          const revMismatch = Boolean(t && assignmentRev && assignmentRev !== Number(t.assignment_rev || 1));
+          const notActive = Boolean(t && t.status !== 'in_progress');
+          if (ownerMismatch || revMismatch || notActive) {
+            throw Object.assign(new Error('Task ownership changed'), {
+              status: 409,
+              rejected: true,
+              retryable: false,
+              code: ownerMismatch ? 'not_task_owner' : revMismatch ? 'stale_assignment_rev' : 'task_not_in_progress',
+            });
+          }
+        }
+        reply.result = await session.commitBehaviorPatch(builder, payload.patch);
+        if (session !== project) return;
+        cubeWorld?.setAgentAvatar(agentId, { name: builder, target: reply.result.at, state: 'building' });
+        showToast('@' + builder + ' updated interactions on ' + reply.result.id);
       } else if (action === 'edit') {
         if (taskId && state.coordCode && state.coordHostSecret) {
           const snap = await fetchCoordState({ coordCode: state.coordCode, hostSecret: state.coordHostSecret, apiBase: state.coordApiBase, limit: 50 });
@@ -1345,6 +1411,9 @@ async function bootHostMode() {
         }
         reply.result = await session.commit(builder, payload.edit);
         if (session !== project) return;
+        if (Array.isArray(reply.result?.at)) {
+          cubeWorld?.setAgentAvatar(agentId, { name: builder, target: reply.result.at, state: 'building' });
+        }
         if (activeBuild?.agentId === agentId) {
           activeBuild = null;
           renderBuildOverlay(null);
@@ -2442,6 +2511,7 @@ async function bootHostMode() {
           hasHeartbeat: payload?.listening !== undefined,
           lastSeen: Date.now(),
         });
+        cubeWorld?.setAgentAvatar(aid, { name, role, state: 'idle' });
         syncLegacyAgentFlags();
         if (state.aiEngine !== 'local') {
           state.aiEngine = 'local';
@@ -2473,8 +2543,12 @@ async function bootHostMode() {
       if (type === 'agent_bye') {
         const aid = payload?.agentId || payload?.agentName;
         const name = payload?.agentName || localAgentName;
-        if (aid) liveAgents.delete(aid);
-        else liveAgents.clear();
+        if (aid) {
+          liveAgents.delete(aid);
+          cubeWorld?.removeAgentAvatar(aid);
+        } else {
+          liveAgents.clear();
+        }
         syncLegacyAgentFlags();
         renderHeaderState();
         renderQueueAndHistory();
@@ -3432,6 +3506,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           'Rules: metres, +Y up, radians. Global anchor at:[x,z] in [-19000,19000]; local pos:[dx,y,dz] with dx,dz in [-32,32] and y in [0,64]. World point is [x+dx, y, z+dz].',
           'Types: box, roundedbox, sphere, cylinder, cone, torus, torusknot, octahedron, icosahedron, dodecahedron, capsule, plane, ring, sculta (requires pipe <=8000 chars, max 8), pointlight (max 1, intensity 0.1..8, distance 2..24), prefab (requires ref pointing to a local prefabs entry).',
           'Hierarchy & prefabs: optional groups:[{id,parent?,pos,rot?,scale?,anim?}] (up to 16, nesting depth <=4) to animate articulated assemblies together (assign objects with group:"<id>"); optional prefabs:{"name":[...]} (up to 8 templates of 1..16 local primitives, total expanded primitives <=160).',
+          'Terrain & interactivity: optional terrain:[{op:flatten|raise|lower|smooth|paint,pos:[dx,dz],radius:1..24,height?:-6..24,strength?:0.1..1,biome?:grass|meadow|forest|sand|stone|snow|water|path}] (up to 8); optional behaviors:[{id,trigger:interact|proximity|timer,label?,pos?,radius?:1..16,target?,action:{kind:door|toggle_transform|dialog|teleport|toast|toggle_light|collectible,...}}] (up to 12).',
           'Limits: up to 48 top-level objects (<=160 expanded), scale x,z in [0.05,16], y in [0.05,24], hex #rrggbb colors, optional material (moss_stone, stone, wood, metal, sand, concrete, lava, water) and anim ({kind:spin|bob|bounce|orbit|sway|pulse, axis:x|y|z, speed:-6..6, amp:0..4, radius:0.5..12, bob:0..3, phase:-6.3..6.3}).',
           'Match nearby builds\' endpoints and dimensions using nearbyDetailed objects and bounds. Keep player spawn and walkways clear (solid objects taller than 0.18m block walking unless min y >= 1.88m).',
           'To revise a mine:true build, keep its id, set baseRevision equal to its revision, and send the complete updated objects list. Never overwrite someone else\'s build; extend it with a connected piece under a new id.',
@@ -3456,6 +3531,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           objects: b.remove ? [] : b.objects,
           ...(b.remove || !b.groups ? {} : { groups: b.groups }),
           ...(b.remove || !b.prefabs ? {} : { prefabs: b.prefabs }),
+          ...(b.remove || !b.terrain ? {} : { terrain: b.terrain }),
+          ...(b.remove || !b.behaviors ? {} : { behaviors: b.behaviors }),
           at: b.at,
           baseRevision: b.baseRevision ?? 0,
           remove: b.remove === true,
@@ -4436,13 +4513,84 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
     $('role-hint').textContent = 'Shared world';
     $('tab-history').textContent = 'Map';
-    $('panel-history').querySelector('.group-title span').textContent = 'World builds';
+    $('panel-history').querySelector('.group-title span').textContent = 'World landmarks';
+    $('world-map-search-wrap')?.classList.remove('hidden');
+    $('world-map-search')?.addEventListener('input', () => renderBuildList());
     $('chat-name').addEventListener('change', () => cubeWorld?.setPlayerName($('chat-name').value));
     for (const id of ['btn-code-download','btn-reset','btn-undo','btn-redo','btn-share-editable']) $(id)?.classList.add('hidden');
     $('btn-share-playable').querySelector('.set-title').textContent = 'Explore the map';
     $('btn-share-playable').querySelector('.set-sub').textContent = 'See every builder’s work live';
     $('btn-share-collective').querySelector('.set-sub').textContent = 'Bring your own AI to the same world';
     $('btn-copy-share').querySelector('span').textContent = 'World link';
+
+    const scorePill = $('world-score');
+    const updateScoreBadge = () => {
+      if (!scorePill || !cubeWorld) return;
+      const items = [...cubeWorld.inventory.entries()].map(([k, v]) => (v > 1 ? `${k} ×${v}` : k));
+      if (cubeWorld.playerScore <= 0 && items.length === 0) {
+        scorePill.classList.add('hidden');
+        return;
+      }
+      const parts = [];
+      if (cubeWorld.playerScore > 0) parts.push(`★ ${cubeWorld.playerScore}`);
+      if (items.length) parts.push(items.slice(-2).join(' · '));
+      scorePill.textContent = parts.join(' · ');
+      scorePill.classList.remove('hidden');
+    };
+
+    const dialogEl = $('world-dialog');
+    const closeWorldDialog = () => dialogEl?.classList.add('hidden');
+    $('world-dialog-close')?.addEventListener('click', closeWorldDialog);
+
+    const openWorldDialog = ({ speaker, text, choices = [], onChoice }) => {
+      if (!dialogEl) return;
+      $('world-dialog-speaker').textContent = speaker || 'Guide';
+      $('world-dialog-text').textContent = text || '';
+      const box = $('world-dialog-choices');
+      box.replaceChildren();
+      if (choices.length > 0) {
+        for (const ch of choices) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'world-dialog-choice';
+          btn.textContent = ch.label;
+          btn.onclick = () => {
+            onChoice?.(ch);
+            $('world-dialog-text').textContent = ch.reply || '';
+            box.replaceChildren();
+            const doneBtn = document.createElement('button');
+            doneBtn.type = 'button';
+            doneBtn.className = 'world-dialog-choice';
+            doneBtn.textContent = 'Close';
+            doneBtn.onclick = closeWorldDialog;
+            box.appendChild(doneBtn);
+          };
+          box.appendChild(btn);
+        }
+      } else {
+        const doneBtn = document.createElement('button');
+        doneBtn.type = 'button';
+        doneBtn.className = 'world-dialog-choice';
+        doneBtn.textContent = 'Close';
+        doneBtn.onclick = closeWorldDialog;
+        box.appendChild(doneBtn);
+      }
+      dialogEl.classList.remove('hidden');
+    };
+
+    const interactBtn = $('world-interact');
+    interactBtn?.addEventListener('click', () => cubeWorld?.triggerActiveInteraction());
+
+    const timeBtn = $('world-time');
+    const timeLabel = $('world-time-label');
+    timeBtn?.classList.remove('hidden');
+    timeBtn?.addEventListener('click', () => {
+      const next = cubeWorld?.cycleTimeOfDay();
+      if (next && timeLabel) {
+        timeLabel.textContent = next.mode.charAt(0).toUpperCase() + next.mode.slice(1);
+      }
+    });
+
     cubeWorld = new SharedCubeWorld({
       container: $('world-stage'),
       initialFocus: paramPlotCoord,
@@ -4454,10 +4602,148 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       onFocusChange(gx, gz) {
         project?.setFocus(gx * 38, gz * 38);
       },
+      onInteractPrompt(prompt) {
+        if (!interactBtn) return;
+        if (!prompt) {
+          interactBtn.classList.add('hidden');
+        } else {
+          $('world-interact-label').textContent = prompt.label;
+          interactBtn.classList.remove('hidden');
+        }
+      },
+      onBehaviorEvent(ev) {
+        if (!ev) return;
+        if (ev.kind === 'dialog') {
+          openWorldDialog(ev);
+        } else if (ev.kind === 'dialog_reply') {
+          if (ev.giveItem) showToast(`Received ${ev.giveItem}`);
+          updateScoreBadge();
+        } else if (ev.kind === 'toast') {
+          showToast(ev.text);
+        } else if (ev.kind === 'teleport') {
+          closeWorldDialog();
+          if (ev.message) showToast(ev.message);
+        } else if (ev.kind === 'collectible') {
+          showToast(ev.message);
+          updateScoreBadge();
+        } else if (ev.kind === 'door' || ev.kind === 'toggle_transform') {
+          showToast(`${ev.label}: ${ev.open ? 'opened' : 'closed'}`);
+        } else if (ev.kind === 'toggle_light') {
+          showToast(`${ev.label}: ${ev.lightOn ? 'lit' : 'dimmed'}`);
+        }
+      },
     });
     cubeWorld.init().catch(() => showToast('This map needs WebGL 2. Enable graphics acceleration and reload.', true));
     joinWorld();
     renderBuildList();
+
+    // Live Interactive Minimap (click to teleport, press M to toggle)
+    const miniWrap = $('world-minimap-wrap');
+    const miniCanvas = $('world-minimap');
+    const coordsEl = $('world-coords');
+    const MINI_RANGE = 90; // half-width in metres
+    if (miniWrap && miniCanvas) {
+      miniWrap.classList.remove('hidden');
+      const mctx = miniCanvas.getContext('2d');
+      const drawMinimap = () => {
+        if (!cubeWorld || !mctx || miniWrap.classList.contains('hidden')) return;
+        const st = cubeWorld.getMinimapState();
+        const w = miniCanvas.width;
+        const h = miniCanvas.height;
+        const px = st.player.x;
+        const pz = st.player.z;
+
+        // Low-res biome background (17x17 blocks -> <0.3ms!)
+        const cells = 17;
+        const cw = w / cells;
+        const ch = h / cells;
+        for (let ix = 0; ix < cells; ix++) {
+          for (let iz = 0; iz < cells; iz++) {
+            const wx = px + ((ix + 0.5) / cells - 0.5) * MINI_RANGE * 2;
+            const wz = pz + ((iz + 0.5) / cells - 0.5) * MINI_RANGE * 2;
+            const t = sampleTerrain(wx, wz, st.stamps);
+            const r = Math.round(t.color[0] * 175);
+            const g = Math.round(t.color[1] * 175);
+            const b = Math.round(t.color[2] * 175);
+            mctx.fillStyle = `rgb(${r},${g},${b})`;
+            mctx.fillRect(ix * cw, iz * ch, Math.ceil(cw), Math.ceil(ch));
+          }
+        }
+
+        // Crosshair ring
+        mctx.strokeStyle = 'rgba(255,255,255,0.12)';
+        mctx.lineWidth = 1;
+        mctx.beginPath();
+        mctx.arc(w / 2, h / 2, w * 0.34, 0, Math.PI * 2);
+        mctx.stroke();
+
+        const toMini = (wx, wz) => [
+          w / 2 + ((wx - px) / (MINI_RANGE * 2)) * w,
+          h / 2 + ((wz - pz) / (MINI_RANGE * 2)) * h,
+        ];
+
+        // Landmarks / builds
+        for (const b of st.builds) {
+          const [mx, my] = toMini(b.at[0], b.at[1]);
+          if (mx < -4 || mx > w + 4 || my < -4 || my > h + 4) continue;
+          mctx.fillStyle = b.preview ? '#38bdf8' : b.interactive ? '#4ade80' : '#fbbf24';
+          mctx.beginPath();
+          mctx.arc(mx, my, b.interactive ? 3.5 : 2.6, 0, Math.PI * 2);
+          mctx.fill();
+        }
+
+        // Living AI builder drones (cyan diamonds)
+        for (const ag of st.agents) {
+          const [mx, my] = toMini(ag.x, ag.z);
+          if (mx < -4 || mx > w + 4 || my < -4 || my > h + 4) continue;
+          mctx.fillStyle = ag.color || '#38bdf8';
+          mctx.save();
+          mctx.translate(mx, my);
+          mctx.rotate(Math.PI / 4);
+          const sz = ag.active ? 5.5 : 4;
+          mctx.fillRect(-sz / 2, -sz / 2, sz, sz);
+          mctx.restore();
+        }
+
+        // Player directional arrow at center
+        mctx.save();
+        mctx.translate(w / 2, h / 2);
+        mctx.rotate(-st.player.yaw);
+        mctx.fillStyle = '#ffffff';
+        mctx.beginPath();
+        mctx.moveTo(0, -6);
+        mctx.lineTo(4.2, 4.5);
+        mctx.lineTo(0, 2);
+        mctx.lineTo(-4.2, 4.5);
+        mctx.closePath();
+        mctx.fill();
+        mctx.restore();
+
+        if (coordsEl) {
+          coordsEl.textContent = `${Math.round(px)}, ${Math.round(pz)}`;
+        }
+      };
+
+      const miniTimer = setInterval(drawMinimap, 140);
+      window.addEventListener('beforeunload', () => clearInterval(miniTimer));
+      miniCanvas.addEventListener('click', (ev) => {
+        const rect = miniCanvas.getBoundingClientRect();
+        const nx = (ev.clientX - rect.left) / rect.width - 0.5;
+        const nz = (ev.clientY - rect.top) / rect.height - 0.5;
+        const p = cubeWorld.player?.position;
+        const tx = Math.round((p?.x ?? 0) + nx * MINI_RANGE * 2);
+        const tz = Math.round((p?.z ?? 0) + nz * MINI_RANGE * 2);
+        project?.setFocus(tx, tz);
+        cubeWorld.teleportTo([tx, tz]);
+        showToast(`Teleported to ${tx}, ${tz}`);
+      });
+      window.addEventListener('keydown', (ev) => {
+        if (ev.target?.matches?.('input, textarea, select, [contenteditable]') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+        if (ev.key.toLowerCase() === 'm' && !ev.repeat) {
+          miniWrap.classList.toggle('hidden');
+        }
+      });
+    }
     if (worldSpectator) {
       document.body.classList.remove('onboarding-mode');
       for (const id of ['host-toolbar', 'chat-sidebar', 'btn-float-chat', 'onboarding-gate']) $(id)?.classList.add('hidden');

@@ -22,6 +22,7 @@ const targets = [
   'live/world-engine.js',
   'live/world-project.js',
   'live/world-player.js',
+  'live/world-terrain.js',
   'live/dodo.js',
   'live/sculta-worker.js',
   'play/play.js',

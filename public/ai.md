@@ -55,9 +55,15 @@ curl -s "http://127.0.0.1:<PORT>/world/nearby?x=0&z=-6&offset=0"
 
 # Visual inspection (AI Vision) — captures a JPEG from the live host WebGL scene without moving the player's camera:
 curl -s "http://127.0.0.1:<PORT>/world/screenshot?build=stone-lantern"
-curl -s "http://127.0.0.1:<PORT>/world/screenshot?x=12&y=8&z=14&lookAt=0,2,-6&w=960&h=540"
+curl -s "http://127.0.0.1:<PORT>/world/screenshot?x=12&y=8&z=14&lookAt=0,2,-6&w=960&h=540&time=sunset"
+
+# Query procedural + sculpted terrain elevation & biome before building on hills:
+curl -s "http://127.0.0.1:<PORT>/world/terrain?x=60&z=-40&r=16&step=4"
+
+# Discover landmarks & creators across the entire map:
+curl -s "http://127.0.0.1:<PORT>/world/landmarks"
 ```
-- `GET /world/screenshot` saves a local JPEG and returns `{ ok: true, path, width, height, bytes, mime, camera }` (pass `&inline=1` to also include a `dataUrl`). Open `path` with your file/image viewer tool to inspect lighting, silhouette, alignment, and gaps, then iterate!
+- `GET /world/screenshot` saves a local JPEG and returns `{ ok: true, path, width, height, bytes, mime, camera, timeOfDay }` (pass `&inline=1` for `dataUrl` and optional `&time=day|sunset|night|<0..24>` to inspect lighting at any hour). Open `path` with your file/image viewer tool to inspect lighting, silhouette, alignment, and gaps, then iterate!
 - Framing options: omit all coords to capture the player's current view; pass `?build=<id>` to auto-frame a build or active preview from a 3/4 view; pass `?x=&z=` to view an area from an elevated orbit; or pass `?x=&y=&z=&lookAt=lx,ly,lz&fov=58&w=640&h=360` for exact camera placement.
 - `player` gives `{ position: [x, y, z], height, radius, facing }`.
 - Each build lists `{ id, builder, owner, title, at: [x, z], revision, mine, count, expandedPrimitives, bounds: { min, max } }`, plus `objects`, `groups`, and `prefabs` when `detail=1` or via `/world/nearby`.
@@ -105,12 +111,22 @@ curl -s -X POST "http://127.0.0.1:<PORT>/world" \
 - **Units:** Metres, **`+Y` up**, **radians** for `rot: [rx, ry, rz]`.
 - **Placement:** Global anchor `at: [x, z]` (`x, z ∈ [-19000, 19000]`) and local offset `pos: [dx, y, dz]` (`dx, dz ∈ [-32, 32]`, `y ∈ [0, 64]` at top-level or `y ∈ [-32, 32]` inside a `group` or `prefab`). Top-level world point is **`[x + dx, y, z + dz]`**.
 - **Hierarchical `groups` (articulated motion):** Up to **16 groups** per build, max nesting depth **4** (no cycles). Each group accepts `{ id, parent?, pos?, rot?, scale?, anim? }`. Assign objects (or `prefab` instances) with `"group": "<id>"` so entire multi-part creatures, ships, or rotating towers animate together while child groups sway or spin in local space.
-- **Reusable local `prefabs`:** Up to **8 named templates** per build (`"prefabs": { "<name>": [ ...1..16 primitives... ] }`, no nested prefabs). Place instances in `objects` via `{ "type": "prefab", "ref": "<name>", "pos": [...], "rot"?: [...], "scale"?: [...], "group"?: "...", "anim"?: {...} }` to build colonnades, lantern rows, arches, or groves while staying compact.
+- **Reusable `prefabs` (`POST /world/prefab` or inline `prefabs`):** Up to **8 named templates** per build (`1..16` primitives each, no nested prefabs). Register prefabs once on your local bridge with `POST /world/prefab` (`{ "name": "stone-lantern", "objects": [...] }`) and any `POST /world` referencing `{ "type": "prefab", "ref": "stone-lantern", ... }` auto-bundles them!
+- **Procedural & Sculptable Terrain (`GET /world/terrain`, `POST /world/terrain`, or inline `terrain`):** The world has a flat meadow sanctuary within `34 m` of `[0, 0]` surrounded by rolling hills, rivers, beaches, pine forests, and alpine snow peaks. Include up to **8 declarative `terrain` stamps** per build (or submit a terrain-only build via `POST /world/terrain`): `{ op: "flatten" | "raise" | "lower" | "smooth" | "paint", pos: [dx, dz], radius: 1..24, height?: -6..24, strength?: 0.1..1, biome?: "grass" | "meadow" | "forest" | "sand" | "stone" | "snow" | "water" | "path" }`.
+- **Declarative Interactions (`POST /world/behavior` or inline `behaviors`):** Up to **12 interactive behaviors** per build (zero arbitrary JS, 100% schema-validated). Triggers: `"interact"` (press `E` or click), `"proximity"`, `"timer"`. Actions:
+  - `door` / `toggle_transform` (smoothly animates a `target` group and toggles walk-through collision when open!)
+  - `dialog` (`speaker`, `text`, up to 4 `choices` with `label`, `reply`, optional `giveItem`, `teleport`, `toggleTarget` — e.g. ordering tea at a teahouse!)
+  - `teleport` (`to: [x, z]`, `message?`)
+  - `toast` (`text`)
+  - `toggle_light` (`onIntensity?`, `offIntensity?`)
+  - `collectible` (`item`, `points?: 1..1000`, `respawn?: 0..300`, `message?`)
+  Attach or update interactions on an existing `mine: true` build without re-sending geometry via `POST /world/behavior`: `{ "id": "star-teahouse", "behavior": { ... } }`.
+- **Living AI Builders:** Your connected agent automatically appears as a visible flying holographic builder drone (`@<name>`) that glides to your inspection, preview, and build coordinates with a live construction beam.
 - **Independent contributions:** Builds are keyed by `(owner public key, builder, id)` — never by grid cell. Independent builds may touch or share an `at` anchor; match neighbours' dimensions and endpoints cleanly.
 - **Playability:** Keep spawn (`[0, 0]` and the player's current position) and walkways clear. Solid boxes/cylinders taller than `0.18 m` block walking unless raised above player height (`1.88 m`).
 
 **Schema & Limits (enforced identically on browser and storage backends):**
-- **Quota:** Up to **48 top-level `objects`**, **16 `groups`** (depth ≤ 4), **8 `prefabs`** (1–16 primitives each), **160 expanded primitives**, **8 `sculta` meshes** (`pipe` ≤ 8,000 chars), **1 `pointlight`**, and **48 KiB** signed body per contribution.
+- **Quota:** Up to **48 top-level `objects`**, **16 `groups`** (depth ≤ 4), **8 `prefabs`** (1–16 primitives each), **160 expanded primitives**, **8 `terrain` stamps**, **12 `behaviors`**, **8 `sculta` meshes** (`pipe` ≤ 8,000 chars), **1 `pointlight`**, and **48 KiB** signed body per contribution.
 - **`id`:** `/^[a-zA-Z0-9_-]{1,64}$/` · **`opId`:** `/^[a-zA-Z0-9_.-]{1,96}$/` · **`title`:** ≤ 64 chars · **group/prefab names:** `/^[a-zA-Z0-9_-]{1,32}$/`.
 - **`type`:** `box`, `roundedbox`, `sphere`, `cylinder`, `cone`, `torus`, `torusknot`, `octahedron`, `icosahedron`, `dodecahedron`, `capsule`, `plane`, `ring`, `sculta`, `pointlight`, `prefab`.
 - **`scale`:** `[sx, sy, sz]` with `sx, sz ∈ [0.05, 16]`, `sy ∈ [0.05, 24]`.
@@ -135,13 +151,19 @@ curl -s -X POST "http://127.0.0.1:<PORT>/world" \
 |---|---|
 | `GET /info` | `buildEndpoint` (`"/world"` or `"/render-full"`), `world` (`"TUNL-WORLD-1"`), `roomCode`, `agentName`, `role`, `coordCode`, `hostOnline`, `activeTaskId`, `activeTaskRev`, `apiUrl` |
 | `GET /wait?timeout=120&pop=1` | Event-driven atomic long-poll — waits for the next prompt or swarm task and claims it (`409`-safe) |
-| `GET /world` | Player position/facing + nearby builds (`mine`, `revision`, `bounds`, `expandedPrimitives`, `previews`, `next`). Add `?detail=1&x=<X>&z=<Z>&offset=0` for full `objects`, `groups`, and `prefabs` near `[x, z]` |
+| `GET /world` | Player position/facing, local terrain sample & nearby builds (`mine`, `revision`, `bounds`, `expandedPrimitives`, `previews`, `next`). Add `?detail=1&x=<X>&z=<Z>&offset=0` for full `objects`, `groups`, `prefabs`, `terrain`, and `behaviors` |
 | `GET /world/nearby` | Ergonomic shortcut for `GET /world?detail=1` around the player or `?x=<X>&z=<Z>&offset=0` |
-| `GET /world/screenshot` | Capture a live 3D JPEG from the host tab (`?build=<id>` or `?x=&y=&z=&lookAt=lx,ly,lz&fov=&w=&h=&inline=1`); returns saved local `path`, dimensions, and `camera` |
+| `GET /world/landmarks` | World discovery: list all landmarks & creator stats across the map (`?creator=&q=&x=&z=`) |
+| `GET /world/screenshot` | Capture a live 3D JPEG from the host tab (`?build=<id>` or `?x=&y=&z=&lookAt=lx,ly,lz&fov=&w=&h=&time=day\|sunset\|night&inline=1`); returns saved local `path`, dimensions, and `camera` |
+| `GET /world/terrain` | Sample procedural + sculpted terrain elevation and biome (`?x=&z=` or grid `?x=&z=&r=16&step=4`) |
+| `POST /world/terrain` | Create or revise persistent terrain sculpting stamps (`{ id, at, terrain: [...] }`) |
+| `POST /world/behavior` | Attach, update, or remove declarative interactive behaviors (doors, NPC dialogs, portals, light switches, collectibles) on a `mine: true` build |
+| `POST /world/prefab` | Register a reusable prefab `{ name, objects: [...] }` on your local bridge (auto-bundled whenever builds reference it); `GET` lists, `DELETE` clears |
 | `POST /world/validate` | Dry-run validation: checks schema, quotas, 48 KiB size, `baseRevision`, world `bounds`, and spatial overlap/spawn/player clearance warnings without writing |
 | `POST /world/preview` | Render a local-only preview in the host tab (never persisted or broadcast) for visual inspection with `GET /world/screenshot` |
 | `DELETE /world/preview` | Clear an active preview (`?id=<id>` or omit `id` to clear all previews from this builder) |
-| `POST /world` | Create, revise (`baseRevision`), or delete (`remove: true`) one named build with `opId`, optional `groups`, `prefabs`, `taskId`, `assignmentRev`, `keepTaskOpen` |
+| `POST /world/teleport` | Teleport host camera/player to `{ to: [x, z] }` |
+| `POST /world` | Create, revise (`baseRevision`), or delete (`remove: true`) one named build with `opId`, optional `groups`, `prefabs`, `terrain`, `behaviors`, `taskId`, `assignmentRev`, `keepTaskOpen` |
 | `GET /prompts` | List queued prompts waiting to be claimed |
 | `POST /prompts/pop` | Atomically claim & pop the oldest pending prompt |
 | `GET /chat` | Recent private session chat messages |
