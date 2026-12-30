@@ -255,6 +255,16 @@ const isOwnSessionRoom = Boolean(
 // Host/Co-Dev mode unless ?mode=play OR viewing another room without secret #k=/#key=
 const isViewerMode = isPlayOnlyMode || (!invitedCoDev && Boolean(paramRoom && !isOwnSessionRoom));
 
+// Avoid any initial HUD flash for first-time hosts without a saved API key
+const hasAnySavedApiKey = Boolean(
+  saved.aiApiKey ||
+  saved.geminiApiKey ||
+  (saved.apiKeysByProvider && Object.values(saved.apiKeysByProvider).some((v) => typeof v === 'string' && v.trim())),
+);
+if (!isViewerMode && !invitedCoDev && !activeTabSession?.isCoDev && !hasAnySavedApiKey && params.get('hud') !== '0') {
+  document.body.classList.add('onboarding-mode');
+}
+
 // Shared Double-Buffered Zero-Flash 3D Renderer
 const frames = [$('frame-a'), $('frame-b')];
 let activeIdx = 0;
@@ -1145,6 +1155,8 @@ async function bootHostMode() {
   let lastAutoDirFp = '';
   let lastAutoDirApiFp = '';
   let autoDirTimer = null;
+  let onboardingActive = false;
+  let onboardingDismissed = false;
   let coordProvisionPromise = null;
   let coordProvisionRoom = '';
   let patchesSinceFull = 0;
@@ -1655,7 +1667,52 @@ async function bootHostMode() {
       $('set-sub-room').textContent = `${state.roomCode} · Links, OBS, Export, Reset`;
     }
     updatePluginPillStatuses();
+    if (onboardingActive && (aiReady || versions.length > 1 || currentVersion > 0)) {
+      const connectedLabel = onlineAgents.length >= 2
+        ? `${onlineAgents.length} AIs`
+        : onlineAgents.length === 1
+          ? onlineAgents[0].name
+          : (apiActive ? (pm.shortName || pm.name) : '');
+      exitOnboardingMode({ connectedName: connectedLabel });
+    }
     scheduleAutoPlayableSync();
+  }
+
+  function enterOnboardingMode() {
+    if (
+      onboardingDismissed ||
+      state.isCoDevSession ||
+      document.body.classList.contains('obs-mode') ||
+      isAiConnectedToProject() ||
+      versions.length > 1 ||
+      currentVersion > 0
+    ) {
+      document.body.classList.remove('onboarding-mode');
+      return;
+    }
+    onboardingActive = true;
+    document.body.classList.add('onboarding-mode');
+    const gate = $('onboarding-gate');
+    if (gate) {
+      gate.classList.remove('hidden', 'is-exiting');
+    }
+  }
+
+  function exitOnboardingMode({ connectedName = '', silent = false } = {}) {
+    onboardingDismissed = true;
+    if (!onboardingActive) return;
+    onboardingActive = false;
+    document.body.classList.remove('onboarding-mode');
+    const gate = $('onboarding-gate');
+    if (gate && !gate.classList.contains('hidden')) {
+      gate.classList.add('is-exiting');
+      setTimeout(() => {
+        if (!onboardingActive) gate.classList.add('hidden');
+      }, 220);
+    }
+    if (connectedName && !silent) {
+      showToast(`${connectedName} connected — Studio unlocked!`);
+    }
   }
 
   function isAiConnectedToProject() {
@@ -1739,6 +1796,9 @@ async function bootHostMode() {
   }
 
   function renderQueueAndHistory() {
+    if (onboardingActive && (currentVersion > 0 || versions.length > 1)) {
+      exitOnboardingMode({ connectedName: localAgentName || 'AI' });
+    }
     scheduleAutoPlayableSync();
     const ab = $('active-build-box');
     if (activeBuild) {
@@ -3451,6 +3511,42 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('btn-close-ai')?.addEventListener('click', closeAiModal);
   $('ai-backdrop')?.addEventListener('click', closeAiModal);
   $('btn-ai-copy-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
+
+  // First-visit minimal onboarding CTA (one big Copy AI Connect Link button)
+  let onboardCopyBusy = false;
+  $('btn-onboard-copy')?.addEventListener('click', async () => {
+    if (onboardCopyBusy) return;
+    const btn = $('btn-onboard-copy');
+    const label = $('onboard-copy-label');
+    const waitEl = $('onboard-wait');
+    onboardCopyBusy = true;
+    try {
+      if (!state.coordCode || !state.coordJoinKey) {
+        if (label) label.textContent = 'Preparing link...';
+        await ensureCoordRoom();
+      }
+      const promptText = `Connect to my live tunl.ac 3D room: ${getAgentSessionUrl()}`;
+      const ok = await copyToClipboard(promptText);
+      if (ok) {
+        btn?.classList.add('is-copied');
+        if (label) label.textContent = 'Copied ✓ — Copy Link Again';
+        waitEl?.classList.remove('hidden');
+        showToast('Copied! Paste into Claude Code, Cursor, Codex, or Antigravity');
+      } else {
+        if (label) label.textContent = 'Tap Again to Copy Link';
+        showToast('Link ready — tap once more to copy', true);
+      }
+    } finally {
+      onboardCopyBusy = false;
+    }
+  });
+  $('btn-onboard-api')?.addEventListener('click', () => {
+    exitOnboardingMode({ silent: true });
+    openDrawer('api');
+  });
+  $('btn-onboard-skip')?.addEventListener('click', () => {
+    exitOnboardingMode({ silent: true });
+  });
   $('btn-ai-toggle-reveal')?.addEventListener('click', () => {
     aiUrlRevealed = !aiUrlRevealed;
     renderHeaderState();
@@ -3978,6 +4074,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   hydrateDrawer();
   resetToStarter(false);
   connectRelay();
+  enterOnboardingMode();
   scheduleAutoPlayableSync({ forceApi: true });
   onRuntimeConfigUpgrade(() => {
     connectRelay();

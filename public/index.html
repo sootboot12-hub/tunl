@@ -117,6 +117,33 @@
         </div>
       </div>
 
+      <!-- First-Visit Minimal Onboarding Gate (unlocks full Studio HUD as soon as AI connects) -->
+      <section id="onboarding-gate" class="onboard-gate hidden" aria-label="Connect your AI to start">
+        <div class="onboard-card">
+          <div class="onboard-kicker">
+            <span class="dot connected"></span>
+            <span>Live 3D AI Game Stage</span>
+          </div>
+          <h1 class="onboard-title">Connect your AI to build live</h1>
+          <p class="onboard-sub">Copy your link and paste it into <b>Claude Code, Cursor, Codex, or Antigravity</b>. The full Studio unlocks automatically once connected.</p>
+          <button id="btn-onboard-copy" class="onboard-cta" type="button">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            <span id="onboard-copy-label">Copy AI Connect Link</span>
+          </button>
+          <div id="onboard-wait" class="onboard-wait hidden" aria-live="polite">
+            <span class="dot warn"></span>
+            <span>Copied — paste into your AI chat, listening for connection...</span>
+          </div>
+          <div class="onboard-links">
+            <button id="btn-onboard-api" class="onboard-link-btn" type="button">Use API key</button>
+            <span aria-hidden="true">·</span>
+            <button id="btn-onboard-skip" class="onboard-link-btn" type="button">Open Studio</button>
+            <span aria-hidden="true">·</span>
+            <a class="onboard-link-btn" href="./play/">Play live games →</a>
+          </div>
+        </div>
+      </section>
+
       <!-- Subtle Site Policy & Pricing Footer (hidden in OBS mode) -->
       <footer class="site-legal-bar" aria-label="Playable links, pricing and legal policies">
         <a href="./play/">Play List</a>
