@@ -18,8 +18,11 @@ const targets = [
   'live/coord.js',
   'live/mp-bridge.js',
   'live/plugins.js',
+  'live/playable-directory.js',
   'live/dodo.js',
   'live/sculta-worker.js',
+  'play/play.js',
+  'play/play.css',
 ];
 
 let totalBefore = 0;

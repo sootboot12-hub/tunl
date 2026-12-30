@@ -4,6 +4,7 @@
 
 mod coord;
 mod live_cache;
+mod playable;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -24,7 +25,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use dashmap::DashMap;
@@ -251,6 +252,7 @@ pub(crate) struct AppState {
     games: DashMap<String, GameState>,
     pub(crate) coord: coord::CoordStore,
     pub(crate) live_cache: live_cache::LiveRoomCache,
+    pub(crate) playable: playable::PlayableStore,
     next_conn_id: AtomicU64,
     started_at: Instant,
     total_messages: AtomicU64,
@@ -263,12 +265,17 @@ impl AppState {
             config.live_cache_max_rooms,
             config.live_cache_ttl_secs,
         );
+        let playable = playable::PlayableStore::try_new(
+            config.public_web_url.clone(),
+            config.coord_store_path.clone(),
+        )?;
         Ok(Self {
             config,
             rooms: DashMap::new(),
             games: DashMap::new(),
             coord,
             live_cache,
+            playable,
             next_conn_id: AtomicU64::new(1),
             started_at: Instant::now(),
             total_messages: AtomicU64::new(0),
@@ -473,6 +480,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<Value> {
         "active_rooms": state.rooms.len(),
         "coord_rooms": state.coord.rooms.len(),
         "cached_live_rooms": state.live_cache.len(),
+        "playable_links": state.playable.len(),
         "games_count": state.games.len(),
         "total_messages": state.total_messages.load(Ordering::Relaxed),
         "uptime_s": state.started_at.elapsed().as_secs(),
@@ -1081,6 +1089,15 @@ async fn main() {
         .route("/mp/v1/heartbeat", post(heartbeat_handler))
         .route("/v1/live/{room}/snapshot", get(live_cache::get_live_snapshot_handler))
         .route("/a2a/v1/live/{room}/snapshot", get(live_cache::get_live_snapshot_handler))
+        .route("/v1/playable", get(playable::list_playable_handler).post(playable::publish_playable_handler))
+        .route("/a2a/v1/playable", get(playable::list_playable_handler).post(playable::publish_playable_handler))
+        .route("/mp/v1/playable", get(playable::list_playable_handler).post(playable::publish_playable_handler))
+        .route("/v1/playable/{room}", delete(playable::delete_playable_handler))
+        .route("/a2a/v1/playable/{room}", delete(playable::delete_playable_handler))
+        .route("/mp/v1/playable/{room}", delete(playable::delete_playable_handler))
+        .route("/v1/playable/{room}/click", post(playable::click_playable_handler))
+        .route("/a2a/v1/playable/{room}/click", post(playable::click_playable_handler))
+        .route("/mp/v1/playable/{room}/click", post(playable::click_playable_handler))
         .nest("/v1", coord::coord_routes())
         .nest("/a2a/v1", coord::coord_routes())
         .layer(cors)

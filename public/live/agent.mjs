@@ -1176,6 +1176,7 @@ function recordVersion(meta, html, { forceRollback = false } = {}) {
   knownAuthoritativeVersion = Math.max(knownAuthoritativeVersion, entry.version);
   if (entry.kind === 'full') currentFullVersion = entry.version;
   if (html) currentHtml = html;
+  announcePlayableDirectory({ pushApi: true }).catch(() => {});
   return true;
 }
 
@@ -1440,6 +1441,86 @@ async function sendSignedConfirmed(type, payload, { waitForHostAck = false, patc
   return { confirmedBy: relayAck.confirmedBy || 'relay', version: payload?.meta?.version };
 }
 
+const DIRECTORY_TOPIC = 'realtime:live:DIRECTORY';
+let directoryJoinRef = null;
+let directoryJoined = false;
+let lastDirectoryApiFp = '';
+
+function inferAgentProjectMeta() {
+  const m = String(currentHtml || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const rawHtmlTitle = m ? m[1].replace(/\s+/g, ' ').trim().slice(0, 80) : '';
+  const htmlTitle = rawHtmlTitle && !/^tunl(?:\.ac)?\s*(?:3d\s*)?(?:live\s*)?stage$/i.test(rawHtmlTitle) ? rawHtmlTitle : '';
+  const nonStarter = versions.filter((v) => v && v.version > 0);
+  const latest = nonStarter[nonStarter.length - 1] || null;
+  const title = htmlTitle || String(latest?.prompt || latest?.summary || '').replace(/\s+/g, ' ').trim().slice(0, 64) || `AI 3D Project (${roomCode})`;
+  const description = String(latest?.summary || latest?.prompt || `Live AI-connected 3D project built by ${agentName}.`).replace(/\s+/g, ' ').trim().slice(0, 220);
+  const hay = `${title} ${description}`.toLowerCase();
+  const category = /race|drift|car/.test(hay) ? 'Racing & Drift'
+    : /parkour|rage|climb|obby/.test(hay) ? 'Parkour & Rage'
+      : /arena|pvp|fight|boss/.test(hay) ? 'Arena & PvP'
+        : /shoot|fps|space/.test(hay) ? 'Shooter'
+          : /sandbox|world|city|gta/.test(hay) ? 'Sandbox & World'
+            : /co-?op|party|stream/.test(hay) ? 'Co-op & Party'
+              : 'Showcase & 3D';
+  const multiplayer = /\b(?:window\.)?MP\.(?:setState|emit|onPlayers|onEvent|connect)\b/.test(currentHtml || '');
+  const tags = [];
+  if (/\bloadRapier\b|\bRAPIER\b/.test(currentHtml || '')) tags.push('rapier3d');
+  if (/\bSCULTA\b/.test(currentHtml || '')) tags.push('sculta');
+  if (multiplayer) tags.push('multiplayer');
+  tags.push('3d');
+  const cleanAgentTag = String(agentName || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20);
+  if (cleanAgentTag) tags.push(cleanAgentTag);
+  return {
+    room: roomCode,
+    title,
+    description,
+    category,
+    tags: [...new Set(tags)].slice(0, 6),
+    creator: String(agentName || 'AI').slice(0, 32),
+    version: currentVersion,
+    summary: String(latest?.summary || '').replace(/\s+/g, ' ').trim().slice(0, 160),
+    multiplayer,
+    players: 1,
+    updatedAt: Date.now(),
+  };
+}
+
+async function announcePlayableDirectory({ pushApi = false } = {}) {
+  const payload = inferAgentProjectMeta();
+  if (ws && ws.readyState === 1 && directoryJoined) {
+    try {
+      const signed = await signPacket('playable_announce', payload);
+      ws.send(JSON.stringify({
+        topic: DIRECTORY_TOPIC,
+        event: 'presence',
+        payload: {
+          type: 'presence',
+          event: 'track',
+          payload: { pk: publicKeyB64, signed },
+        },
+        ref: String(wsRef++),
+      }));
+    } catch {}
+  }
+  const fp = `${payload.room}|${payload.version}|${payload.title}|${payload.creator}|${payload.multiplayer}`;
+  if (pushApi && COORD_API_BASE && fp !== lastDirectoryApiFp) {
+    lastDirectoryApiFp = fp;
+    try {
+      const signed = await signPacket('playable_publish', payload);
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+      if (COORD_API_BASE.includes('.supabase.co')) {
+        headers.apikey = COORD_ANON_KEY;
+        headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
+      }
+      await fetch(`${COORD_API_BASE.replace(/\/+$/, '')}/v1/playable`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ pk: publicKeyB64, signed }),
+      });
+    } catch {}
+  }
+}
+
 async function announcePresence() {
   await sendSigned('agent_hello', {
     online: true,
@@ -1625,7 +1706,20 @@ function connectWs() {
   ws = new WebSocket(shardedWsUrl);
   ws.addEventListener('open', () => {
     liveJoinRef = String(wsRef++);
+    directoryJoined = false;
+    directoryJoinRef = String(wsRef++);
     ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: true } } }, ref: liveJoinRef }));
+    ws.send(JSON.stringify({
+      topic: DIRECTORY_TOPIC,
+      event: 'phx_join',
+      payload: {
+        config: {
+          broadcast: { self: false },
+          presence: { key: `${roomCode}:${publicKeyB64.slice(0, 12)}` },
+        },
+      },
+      ref: directoryJoinRef,
+    }));
     if (coordTopic) {
       ws.send(JSON.stringify({ topic: coordTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
     }
@@ -1648,6 +1742,17 @@ function connectWs() {
           return;
         }
         // Only treat the exact phx_join ref as join completion (prevents ack:true phx_reply feedback loop!)
+        if (
+          f.topic === DIRECTORY_TOPIC &&
+          f.payload?.status === 'ok' &&
+          directoryJoinRef !== null &&
+          refKey === directoryJoinRef
+        ) {
+          directoryJoinRef = null;
+          directoryJoined = true;
+          announcePlayableDirectory({ pushApi: true }).catch(() => {});
+          return;
+        }
         if (
           f.topic === liveTopic &&
           f.payload?.status === 'ok' &&
@@ -1672,6 +1777,8 @@ function connectWs() {
   ws.addEventListener('close', () => {
     clearInterval(hbTimer);
     liveJoinRef = null;
+    directoryJoinRef = null;
+    directoryJoined = false;
     rejectPendingDeliveries('WebSocket disconnected before delivery confirmation');
     if (closing) return;
     wsStatus = 'reconnecting';

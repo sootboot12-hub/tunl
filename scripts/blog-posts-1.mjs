@@ -65,6 +65,105 @@ export const POSTS_PART_1 = [
   },
 
   {
+    slug: 'how-to-build-games-like-xqc-with-tunl',
+    title: 'How to Build Games Like xQc Plays on Stream — Step-by-Step How-To With tunl.ac',
+    category: 'Streaming',
+    date: '2026-12-29',
+    dateLabel: 'Dec 29, 2026',
+    readTime: '8 min read',
+    description:
+      'Want to build the exact kind of viral rage-climb, scuffed physics knockout, and chaotic multiplayer stunt games xQc plays on stream? Follow this complete prompt-by-prompt tutorial on tunl.ac—from blank tab to playable 20-player link in under 5 minutes.',
+    coverAlt: 'Floating 3D neon sky-parkour rage-climb tower with swinging laser hammers, boost rings, and glowing multiplayer runners leaping toward a golden crown',
+    bodyHtml: `
+<p>Think about the biggest viral gaming segments xQc has ever streamed: <em>Only Up</em> vertical rage climbs, <em>Chained Together</em> physics disasters, <em>Fall Guys</em> knockout chaos, scuffed multiplayer stunt races, and horror anomaly corridors where one wrong jump sends 40 minutes of progress straight back to the ground.</p>
+
+<p>You do not need Unity, Unreal Engine, a C++ team, or six months of development to build games like that anymore. With <a href="../../"><strong>tunl.ac</strong></a>, you can build a playable, lit, 60 FPS multiplayer 3D game in one browser tab—using real <strong>Three.js</strong>, <strong>Rapier3D Rust/WASM physics</strong>, <strong>window.AAA studio lighting</strong>, and <strong>window.MP 20 Hz netcode</strong>—just by typing prompts in chat.</p>
+
+<div class="stat-grid">
+  <div class="stat-box"><div class="stat-num">&lt; 5 min</div><div class="stat-lbl">Blank tab to playable 3D rage game</div></div>
+  <div class="stat-box"><div class="stat-num">20 Players</div><div class="stat-lbl">Live browser lobby via one link</div></div>
+  <div class="stat-box"><div class="stat-num">0 Installs</div><div class="stat-lbl">Viewers join on PC or mobile instantly</div></div>
+</div>
+
+<h2>Why xQc-Style Stream Games Go Viral (The 4 Design Rules)</h2>
+<p>Before typing your first prompt, understand why viewers watch these games for 6 hours straight:</p>
+<ol>
+  <li><strong>Zero tutorial needed:</strong> The player understands the goal in 1 second ("climb to the crown," "don't fall into the slime," "survive the hammer").</li>
+  <li><strong>High-stakes physics comedy:</strong> Real rigid-body physics (knockback, spinning beams, slippery ice, spring bounce pads) turns every tiny mistake into an instant clip.</li>
+  <li><strong>Visible progress &amp; brutal setbacks:</strong> A live altitude meter (<code>142m / 250m</code>) or remaining-players counter creates natural tension every second.</li>
+  <li><strong>Instant multiplayer sabotage:</strong> Adding a simple shove button, race timer, or live chat mutation turns a solo climb into nonstop lobby chaos.</li>
+</ol>
+
+<h2>Step 1: Open tunl.ac and Connect Your AI (15 Seconds)</h2>
+<p>Go to <a href="../../"><strong>https://tunl.ac/</strong></a>. A live 3D room opens immediately with zero sign-up. Now connect an AI builder in 3 clicks:</p>
+<ol>
+  <li>Click <strong>Connect AI</strong> at the top of the screen.</li>
+  <li>Click <strong>Copy for AI</strong> and paste it into <strong>Claude Code, Cursor, Codex, or Antigravity</strong>—your coding AI immediately connects to your live room and sees the 3D scene.</li>
+  <li><em>Prefer an API key instead?</em> Click <strong>Use an API Key instead</strong> inside the same modal (or paste a Gemini, OpenAI, Claude, or OpenRouter key directly into chat—your key stays local in your browser only).</li>
+</ol>
+
+<div class="callout">
+  <div class="callout-title">Pro Move: Build 3× Faster With an AI Swarm</div>
+  <p>Paste the exact same <strong>Copy for AI</strong> link into <strong>2 or 3 AI coding agents at once</strong> (for example: Claude Code + Cursor + Codex). tunl.ac automatically gives them atomic task claims, exclusive locks, and conflict-free live patching so one AI builds the 3D obstacles, one tunes Rapier3D jump physics, and one wires the multiplayer HUD simultaneously.</p>
+</div>
+
+<h2>Step 2: Build Your Viral Rage-Climb Tower (Copy-Paste Prompts)</h2>
+<p>Don't try to cram everything into one giant messy prompt. Build in <strong>three tight passes</strong>—tunl.ac hot-patches the live 3D scene right in front of you after each message:</p>
+
+<h3>Prompt 1 — Core Vertical Tower, Lighting &amp; Snappy Controls</h3>
+<pre><code>@ai build a 3D vertical rage-climb parkour game using window.AAA sunset lighting and Rapier3D physics. Stack floating shipping containers, angled neon glass ramps, spinning bridge beams, and glowing spring bounce pads rising 250 meters into starry clouds. Give the player snappy WASD movement, Space jump with coyote time and air control, third-person follow camera, live altitude meter in meters, personal best tracker, and R to quick-respawn.</code></pre>
+
+<p>Wait ~20–30 seconds and jump straight into the viewport to test the jump feel. Feel like jumping is too floaty? Just type <code>@ai tighten gravity by 25% and add a double-jump jetpack puff with particles</code>—it hot-patches live with zero page reload.</p>
+
+<h3>Prompt 2 — Add 20-Player Live Multiplayer With <code>window.MP</code></h3>
+<pre><code>@ai wire window.MP multiplayer at 20 Hz so viewers who open the Play Game link spawn on the same tower with glowing colored runner avatars, floating username tags, a live top-5 height leaderboard in the corner, and an E-key knockback shove with a 4-second cooldown and spark burst.</code></pre>
+
+<h3>Prompt 3 — Add the Clip-Maker Traps &amp; Summit Finale</h3>
+<pre><code>@ai add giant swinging neon laser hammers at 60m, low-friction ice platforms at 110m, a moving glass elevator beam at 165m, a dramatic camera zoom + fall-distance counter whenever a player drops more than 25 meters, and a glowing golden crown summit at 250m that triggers fireworks and announces the winner in chat.</code></pre>
+
+<h2>Step 3: 3 More xQc-Style Game Recipes You Can Prompt Right Now</h2>
+<p>Want to switch genres mid-session? Open a fresh room (or click <strong>Settings → Room &amp; Stage → Reset stage</strong>) and paste any of these starter recipes:</p>
+
+<table>
+  <thead>
+    <tr><th>Viral Stream Genre</th><th>Copy-Paste Starter Prompt on tunl.ac</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Fall-Guys Hex Knockout</strong></td>
+      <td><code>@ai build a 4-layer floating neon hexagon arena using window.AAA and window.MP multiplayer. Every hex tile glows and vanishes 0.8s after a player steps on it. Add rising glowing lava below, last-player-standing round timer, and auto-rematch every 10 seconds.</code></td>
+    </tr>
+    <tr>
+      <td><strong>Scuffed Mega-Ramp Stunt Race</strong></td>
+      <td><code>@ai build a floating sky stunt racetrack with Rapier3D drift cars, giant boost rings, a vertical loop-the-loop, narrow container bridges with no guardrails, and window.MP multiplayer racing with lap times and horn honk on H.</code></td>
+    </tr>
+    <tr>
+      <td><strong>Chat-Mutated Horror Corridor</strong></td>
+      <td><code>@ai build a dark rainy first-person PBR hospital corridor with a flickering flashlight on F, spatial footsteps, an anomaly stalker AI that freezes when you look at it, and 5 keys hidden in rooms to unlock the exit elevator.</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<h2>Step 4: Let Friends &amp; Chat Join Live (Zero Downloads)</h2>
+<p>Once your game plays great, click <strong>Share</strong> at the top of tunl.ac. You get four purpose-built links—pick the one that fits your stream or hangout:</p>
+<ul>
+  <li><strong>Play Game (Public):</strong> Drop this in Twitch chat or Discord. Anyone who clicks it loads straight into your 3D multiplayer lobby on desktop or mobile in ~2 seconds—zero installs, zero accounts, zero access to your host controls.</li>
+  <li><strong>Build Together:</strong> Let viewers or friends type <code>@ai</code> prompts live to mutate the map while you're mid-jump ("add wind cannons at 120m!", "turn gravity to moon mode!").</li>
+  <li><strong>OBS Overlay:</strong> Copy this URL into an OBS Browser Source (<code>1920×1080</code>) for a clean full-screen 3D broadcast feed without exposing your settings drawer or keys.</li>
+  <li><strong>Co-Dev Access (Private):</strong> Share only with trusted co-builders or mods who should have full edit, Undo, and Redo permissions.</li>
+</ul>
+
+<div class="callout cyan">
+  <div class="callout-title">Streamer Safety Checklist (30 Seconds Before Going Live)</div>
+  <p>Open <strong>Settings → Chat Rules &amp; Mods</strong> to set a <strong>12s–30s cooldown</strong>, filter prompts to <strong>Subs / VIP / Mods</strong> (or enable <strong>Approve prompts manually</strong>), and remember your two instant panic buttons: <strong><code>Ctrl+Z</code> Undo</strong> rolls every connected player back to the last clean build, and <strong>Settings → Room &amp; Stage → Export HTML</strong> saves a standalone copy of your viral game forever.</p>
+</div>
+
+<h2>Your First Viral Stream Game Is 3 Prompts Away</h2>
+<p>You don't need to wait for the next $5 indie rage game to blow up on Steam—you can invent your own live in front of your friends or chat in under five minutes. Open <a href="../../"><strong>tunl.ac</strong></a>, hit <strong>Connect AI</strong>, paste Prompt 1 above, and see who makes it to the 250m crown first.</p>
+`,
+  },
+
+  {
     slug: 'make-stream-games-like-xqc-chat-plays',
     title: 'How to Build & Play Live Chat-Built Games on Stream (The xQc-Style Chaos Blueprint)',
     category: 'Streaming',

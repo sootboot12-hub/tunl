@@ -54,6 +54,16 @@ import {
   hexToRgba,
   TunlPluginHost,
 } from './live/plugins.js';
+import {
+  PlayableHostAnnouncer,
+  cleanText as cleanDirText,
+  detectMultiplayerInHtml,
+  extractHtmlTitle,
+  inferProjectTags,
+  normalizeCategory as normalizeDirCategory,
+  publishPlayableToApi,
+  saveLocalPlayableLink,
+} from './live/playable-directory.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -1131,6 +1141,10 @@ async function bootHostMode() {
 
   let transport = null;
   let coordWakeup = null;
+  const directoryAnnouncer = new PlayableHostAnnouncer();
+  let lastAutoDirFp = '';
+  let lastAutoDirApiFp = '';
+  let autoDirTimer = null;
   let coordProvisionPromise = null;
   let coordProvisionRoom = '';
   let patchesSinceFull = 0;
@@ -1641,9 +1655,91 @@ async function bootHostMode() {
       $('set-sub-room').textContent = `${state.roomCode} · Links, OBS, Export, Reset`;
     }
     updatePluginPillStatuses();
+    scheduleAutoPlayableSync();
+  }
+
+  function isAiConnectedToProject() {
+    return Boolean(localAgentConnected || (state.aiEngine === 'api' && state.aiApiKey));
+  }
+
+  function deriveAutoPlayablePayload() {
+    const cur = getCurVer();
+    const html = cur?.html || '';
+    const htmlTitle = extractHtmlTitle(html);
+    const nonStarter = versions.filter((v) => v && v.version > 0);
+    const latestBuild = nonStarter[nonStarter.length - 1] || null;
+    const rawTitle =
+      htmlTitle ||
+      cleanDirText(latestBuild?.prompt || latestBuild?.summary || '', 64) ||
+      `AI 3D Project (${state.roomCode})`;
+    const summary = cleanDirText(cur?.summary || latestBuild?.summary || '', 160);
+    const onlineAgents = getOnlineSwarmAgents();
+    const pm = getProviderMeta(state.aiProvider);
+    const aiLabel = onlineAgents.length > 0
+      ? onlineAgents.map((a) => a.name).slice(0, 2).join(' + ')
+      : (state.aiEngine === 'api' && state.aiApiKey ? (pm.shortName || pm.name) : 'AI');
+    const hostName = cleanDirText($('chat-name')?.value || '', 18);
+    const creator = cleanDirText(hostName && hostName.toLowerCase() !== 'gamedev' ? `${hostName} · ${aiLabel}` : aiLabel, 32) || 'AI';
+    const description =
+      cleanDirText(latestBuild?.summary || latestBuild?.prompt || '', 220) ||
+      `Live AI-connected 3D project built with ${aiLabel}.`;
+    const category = normalizeDirCategory(`${rawTitle} ${description} ${latestBuild?.prompt || ''}`);
+    const multiplayer = Boolean(mpBridge?.active || detectMultiplayerInHtml(html));
+    const players = Math.max(1, mpBridge?.peers?.size || 1);
+    const tags = inferProjectTags(html, onlineAgents.map((a) => a.name).slice(0, 2));
+
+    return {
+      room: state.roomCode,
+      pk: state.identity.publicKeyB64,
+      privateKey: state.identity.privateKey,
+      title: rawTitle,
+      description,
+      category,
+      tags,
+      creator,
+      version: currentVersion,
+      summary,
+      multiplayer,
+      players,
+    };
+  }
+
+  function scheduleAutoPlayableSync({ forceApi = false } = {}) {
+    if (!isAiConnectedToProject() || !state.identity?.privateKey || !state.identity?.publicKeyB64) {
+      if (directoryAnnouncer.active) directoryAnnouncer.stop();
+      lastAutoDirFp = '';
+      lastAutoDirApiFp = '';
+      return;
+    }
+    clearTimeout(autoDirTimer);
+    autoDirTimer = setTimeout(() => {
+      autoDirTimer = null;
+      syncAutoPlayableDirectory({ forceApi }).catch(() => {});
+    }, 350);
+  }
+
+  async function syncAutoPlayableDirectory({ forceApi = false } = {}) {
+    if (!isAiConnectedToProject() || !state.identity?.privateKey || !state.identity?.publicKeyB64) {
+      directoryAnnouncer.stop();
+      return;
+    }
+    const payload = deriveAutoPlayablePayload();
+    const fp = `${payload.room}|${payload.version}|${payload.title}|${payload.creator}|${payload.players}|${payload.multiplayer}`;
+    const apiFp = `${payload.room}|${payload.version}|${payload.title}|${payload.creator}|${payload.multiplayer}`;
+
+    if (fp !== lastAutoDirFp || !directoryAnnouncer.active) {
+      lastAutoDirFp = fp;
+      await directoryAnnouncer.start(payload);
+      saveLocalPlayableLink({ ...payload, verified: true });
+    }
+    if (forceApi || apiFp !== lastAutoDirApiFp) {
+      lastAutoDirApiFp = apiFp;
+      await publishPlayableToApi(payload);
+    }
   }
 
   function renderQueueAndHistory() {
+    scheduleAutoPlayableSync();
     const ab = $('active-build-box');
     if (activeBuild) {
       ab.classList.remove('hidden');
@@ -3229,6 +3325,10 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     patchesSinceFull = 0;
     hostAppliedPatchIds.clear();
     if (coordWakeup) { coordWakeup.disconnect(); coordWakeup = null; }
+    clearTimeout(autoDirTimer);
+    directoryAnnouncer.stop();
+    lastAutoDirFp = '';
+    lastAutoDirApiFp = '';
     state.coordCode = '';
     state.coordHostSecret = '';
     state.coordJoinKey = '';
@@ -3303,6 +3403,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       initMpBridge(state.roomCode);
       pluginHost?.updateContext();
       loadPersistedHostOps(state.roomCode);
+      scheduleAutoPlayableSync({ forceApi: true });
       if (state.coordCode && state.coordHostSecret) {
         connectCoordWakeup();
         refreshCoordState();
@@ -3868,15 +3969,20 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     },
   });
   pluginHost.loadSaved();
-  window.addEventListener('beforeunload', () => pluginHost?.destroyAll());
+  window.addEventListener('beforeunload', () => {
+    directoryAnnouncer.stop();
+    pluginHost?.destroyAll();
+  });
 
   initMpBridge(state.roomCode);
   hydrateDrawer();
   resetToStarter(false);
   connectRelay();
+  scheduleAutoPlayableSync({ forceApi: true });
   onRuntimeConfigUpgrade(() => {
     connectRelay();
     initMpBridge(state.roomCode);
+    scheduleAutoPlayableSync({ forceApi: true });
     // Never yank an existing team off the backend where it was created
     if (
       state.coordCode &&

@@ -46,6 +46,7 @@ function navHtml(relRoot) {
       <span class="blog-brand-tag">Blog</span>
     </a>
     <nav class="blog-nav-links" aria-label="Blog navigation">
+      <a class="nav-link" href="${relRoot}play/">Play List</a>
       <a class="nav-link" href="${relRoot}blog/">All Posts</a>
       <a class="nav-link hide-sm" href="${relRoot}pricing/">Pricing</a>
       <a class="nav-link hide-sm" href="${relRoot}rooms/">War Room</a>
@@ -62,6 +63,7 @@ function footerHtml(relRoot) {
     <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio · Payments processed by Dodo Payments (Merchant of Record)</span>
     <div class="blog-footer-links">
       <a href="${relRoot}">Studio</a>
+      <a href="${relRoot}play/">Play List</a>
       <a href="${relRoot}pricing/">Pricing</a>
       <a href="${relRoot}blog/">Blog</a>
       <a href="${relRoot}rooms/">War Room</a>
@@ -323,6 +325,7 @@ ${footerHtml(relRoot)}
 function renderSitemap() {
   const staticUrls = [
     { loc: `${SITE_ORIGIN}/`, priority: '1.0' },
+    { loc: `${SITE_ORIGIN}/play/`, priority: '0.95' },
     { loc: `${SITE_ORIGIN}/pricing/`, priority: '0.9' },
     { loc: `${SITE_ORIGIN}/blog/`, priority: '0.9' },
     { loc: `${SITE_ORIGIN}/rooms/`, priority: '0.8' },

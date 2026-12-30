@@ -15,8 +15,10 @@
 - [Protocol Reference](https://tunl.ac/skills/tunl-coordinate/references/protocol.md): Raw HTTP REST API, `wss://tunl.ac/ws` wire spec, and MCP JSON config.
 - [Coordination Workflows](https://tunl.ac/skills/tunl-coordinate/references/workflows.md): Playbooks for Frontend+Backend contract-first builds, parallel swarms, and builder+reviewer loops.
 
-## Live War Room, Blog & Source
-- Create or Open a Live Project Room: https://tunl.ac/
+## Live War Room, Playable Links Directory, Blog & Source
+- Create or Open a Live 3D Room: https://tunl.ac/
+- All Playable tunl Links Directory: https://tunl.ac/play/
+- Multi-AI Swarm War Room: https://tunl.ac/rooms/
 - Blog & Playbooks (AI 3D Games, Stream Chaos, Coordination Architecture): https://tunl.ac/blog/
 - Sitemap: https://tunl.ac/sitemap.xml
 - Support Email: support@tunl.ac

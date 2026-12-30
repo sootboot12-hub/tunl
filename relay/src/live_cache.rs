@@ -82,10 +82,73 @@ pub struct CachedLiveSnapshot {
     pub room_code: String,
     pub pk: String,
     pub version: i64,
+    pub title: String,
+    pub summary: String,
+    pub creator: String,
+    pub multiplayer: bool,
     pub updated_at_ms: u64,
     pub latest_full: Option<Value>,
     pub patches: Vec<Value>,
     pub approx_bytes: usize,
+}
+
+fn extract_html_title(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let Some(start_tag) = lower.find("<title") else {
+        return String::new();
+    };
+    let rest_after_tag = &html[start_tag..];
+    let Some(gt_offset) = rest_after_tag.find('>') else {
+        return String::new();
+    };
+    let content_start = start_tag + gt_offset + 1;
+    let Some(end_offset) = lower[content_start..].find("</title>") else {
+        return String::new();
+    };
+    let raw = html[content_start..content_start + end_offset]
+        .replace(|c: char| c.is_control(), " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed: String = raw.chars().take(80).collect();
+    if trimmed.eq_ignore_ascii_case("tunl.ac 3D Live Stage")
+        || trimmed.eq_ignore_ascii_case("tunl 3D Live Stage")
+    {
+        return String::new();
+    }
+    trimmed
+}
+
+fn detect_mp_in_html(html: &str) -> bool {
+    html.contains("MP.setState")
+        || html.contains("MP.emit")
+        || html.contains("MP.onPlayers")
+        || html.contains("window.MP")
+}
+
+fn extract_meta_fields(payload: &Value, html: &str) -> (String, String, String, bool) {
+    let html_title = extract_html_title(html);
+    let meta = payload
+        .get("meta")
+        .or_else(|| payload.get("currentMeta"))
+        .unwrap_or(&Value::Null);
+    let prompt = meta.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let summary = meta.get("summary").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let author = meta.get("author").and_then(|v| v.as_str()).unwrap_or("").trim();
+
+    let title = if !html_title.is_empty() {
+        html_title
+    } else if !prompt.is_empty() {
+        prompt.chars().take(64).collect()
+    } else if !summary.is_empty() {
+        summary.chars().take(64).collect()
+    } else {
+        String::new()
+    };
+    let clean_summary: String = summary.chars().take(160).collect();
+    let clean_author: String = author.chars().take(32).collect();
+    let mp = detect_mp_in_html(html);
+    (title, clean_summary, clean_author, mp)
 }
 
 pub struct LiveRoomCache {
@@ -261,6 +324,7 @@ impl LiveRoomCache {
                 .pointer("/meta/version")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
+            let (title, summary, creator, multiplayer) = extract_meta_fields(payload, html);
             if !self.snapshots.contains_key(&cache_key) {
                 self.evict_if_full();
             }
@@ -270,6 +334,10 @@ impl LiveRoomCache {
                     room_code: room_code.to_string(),
                     pk: pk.to_string(),
                     version: ver,
+                    title,
+                    summary,
+                    creator,
+                    multiplayer,
                     updated_at_ms: now,
                     latest_full: Some(stored_packet),
                     patches: Vec::new(),
@@ -288,6 +356,7 @@ impl LiveRoomCache {
                 .get("currentVersion")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
+            let (title, summary, creator, multiplayer) = extract_meta_fields(payload, html);
             if let Some(existing) = self.snapshots.get(&cache_key) {
                 if ver < existing.version {
                     return;
@@ -301,6 +370,10 @@ impl LiveRoomCache {
                     room_code: room_code.to_string(),
                     pk: pk.to_string(),
                     version: ver,
+                    title,
+                    summary,
+                    creator,
+                    multiplayer,
                     updated_at_ms: now,
                     latest_full: Some(stored_packet),
                     patches: Vec::new(),
@@ -315,17 +388,28 @@ impl LiveRoomCache {
                 .pointer("/meta/version")
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            let has_fallback_html = payload
-                .get("html")
-                .and_then(|v| v.as_str())
-                .map(|s| !s.is_empty())
-                .unwrap_or(false);
+            let fallback_html = payload.get("html").and_then(|v| v.as_str()).unwrap_or("");
+            let has_fallback_html = !fallback_html.is_empty();
+            let (patch_title, patch_summary, patch_creator, patch_mp) =
+                extract_meta_fields(payload, fallback_html);
 
             let mut invalidate_stale = false;
             if let Some(mut entry) = self.snapshots.get_mut(&cache_key) {
                 let snap = entry.value_mut();
                 if ver <= snap.version {
                     return;
+                }
+                if !patch_title.is_empty() {
+                    snap.title = patch_title;
+                }
+                if !patch_summary.is_empty() {
+                    snap.summary = patch_summary;
+                }
+                if !patch_creator.is_empty() {
+                    snap.creator = patch_creator;
+                }
+                if patch_mp {
+                    snap.multiplayer = true;
                 }
                 if has_fallback_html {
                     // Self-contained merged HTML inside patch -> compact into latest_full directly!
@@ -352,6 +436,10 @@ impl LiveRoomCache {
                         room_code: room_code.to_string(),
                         pk: pk.to_string(),
                         version: ver,
+                        title: patch_title,
+                        summary: patch_summary,
+                        creator: patch_creator,
+                        multiplayer: patch_mp,
                         updated_at_ms: now,
                         latest_full: Some(stored_packet),
                         patches: Vec::new(),
@@ -393,6 +481,15 @@ impl LiveRoomCache {
             }
         }
         found.into_iter().next()
+    }
+
+    pub fn list_snapshots(&self) -> Vec<CachedLiveSnapshot> {
+        let now = now_ms();
+        self.snapshots
+            .iter()
+            .filter(|e| now.saturating_sub(e.value().updated_at_ms) <= self.ttl_ms)
+            .map(|e| e.value().clone())
+            .collect()
     }
 
     pub fn replay_packets(&self, raw_room: &str, pk_opt: Option<&str>) -> Vec<Value> {

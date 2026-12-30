@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MJZBX3P4"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#9147ff" />
+  <title>All Playable tunl Links — Live AI-Connected 3D Projects | tunl.ac</title>
+  <meta name="description" content="Every AI-connected 3D project on tunl.ac automatically becomes a playable browser link. Browse, filter, and jump straight into live WebGL worlds with zero installs." />
+  <link rel="canonical" href="https://tunl.ac/play/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:url" content="https://tunl.ac/play/" />
+  <meta property="og:title" content="All Playable tunl Links — Live AI-Connected 3D Projects" />
+  <meta property="og:description" content="Every AI-connected project on tunl.ac automatically becomes playable. One click to jump into live 3D browser games." />
+  <meta property="og:image" content="https://tunl.ac/og-image.jpg?v=2" />
+  <meta property="og:image:secure_url" content="https://tunl.ac/og-image.jpg?v=2" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="All Playable tunl Links — Live AI-Connected 3D Projects" />
+  <meta name="twitter:description" content="Every AI-connected project on tunl.ac automatically becomes playable in your browser." />
+  <meta name="twitter:image" content="https://tunl.ac/og-image.jpg?v=2" />
+  <link rel="manifest" href="../manifest.webmanifest" />
+  <link rel="icon" href="../favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" href="../icons/icon.svg?v=2" type="image/svg+xml" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32x32.png?v=2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png?v=2" />
+  <link rel="stylesheet" href="../blog/blog.css" />
+  <link rel="stylesheet" href="./play.css?v=1" />
+</head>
+<body>
+  <header class="blog-nav">
+    <div class="blog-nav-inner">
+      <a class="blog-brand" href="../">
+        <span class="blog-brand-mark" aria-hidden="true">t</span>
+        <span>tunl.ac</span>
+        <span class="blog-brand-tag">Play</span>
+      </a>
+      <nav class="blog-nav-links" aria-label="Site navigation">
+        <a class="nav-link" href="./">Play List</a>
+        <a class="nav-link hide-sm" href="../rooms/">War Room</a>
+        <a class="nav-link hide-sm" href="../blog/">Blog</a>
+        <a class="nav-link hide-sm" href="../pricing/">Pricing</a>
+        <a class="btn-cta" href="../">Launch 3D Studio →</a>
+      </nav>
+    </div>
+  </header>
+
+  <section class="play-hero">
+    <div class="play-status-pill">
+      <span id="relay-dot" class="live-dot"></span>
+      <span id="relay-status-text">Connecting to live directory...</span>
+    </div>
+    <h1>All Playable tunl Links</h1>
+    <p>Every AI-connected project on <strong>tunl.ac</strong> automatically becomes a playable 3D link—no publish button required. Click any link below to jump straight in.</p>
+  </section>
+
+  <section class="play-stats-row" aria-label="Live directory metrics">
+    <div class="play-stat-card">
+      <span id="stat-total" class="play-stat-val">0</span>
+      <span class="play-stat-lbl">Playable Links</span>
+    </div>
+    <div class="play-stat-card">
+      <span id="stat-live" class="play-stat-val green">0</span>
+      <span class="play-stat-lbl">Live Now</span>
+    </div>
+    <div class="play-stat-card">
+      <span id="stat-cached" class="play-stat-val cyan">0</span>
+      <span class="play-stat-lbl">Instant Snapshots</span>
+    </div>
+    <div class="play-stat-card">
+      <span id="stat-players" class="play-stat-val violet">0</span>
+      <span class="play-stat-lbl">Players Online</span>
+    </div>
+  </section>
+
+  <main class="play-main">
+    <section class="play-toolbar" aria-label="Filter and view controls">
+      <div class="play-toolbar-top">
+        <div class="scope-tabs" role="tablist" aria-label="Filter playable links by status">
+          <button class="scope-tab active" type="button" data-scope="all">
+            <span>All Playable</span>
+            <span id="cnt-all" class="tab-count">0</span>
+          </button>
+          <button class="scope-tab" type="button" data-scope="live">
+            <span class="live-dot ok"></span>
+            <span>Live Now</span>
+            <span id="cnt-live" class="tab-count">0</span>
+          </button>
+          <button class="scope-tab" type="button" data-scope="cached">
+            <span>Instant Snapshot</span>
+            <span id="cnt-cached" class="tab-count">0</span>
+          </button>
+          <button class="scope-tab" type="button" data-scope="multiplayer">
+            <span>Multiplayer</span>
+            <span id="cnt-mp" class="tab-count">0</span>
+          </button>
+          <button class="scope-tab" type="button" data-scope="mine">
+            <span>My Projects</span>
+            <span id="cnt-mine" class="tab-count">0</span>
+          </button>
+        </div>
+
+        <div class="toolbar-right">
+          <div class="search-box">
+            <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="search-input" class="search-input" type="search" placeholder="Search title, room, AI agent..." />
+          </div>
+
+          <select id="sort-select" class="sort-select" aria-label="Sort playable links">
+            <option value="live">Sort: Live First</option>
+            <option value="updated">Sort: Recently Updated</option>
+            <option value="plays">Sort: Most Played</option>
+            <option value="newest">Sort: Newest</option>
+          </select>
+
+          <div class="view-toggle" role="group" aria-label="Display mode">
+            <button id="btn-view-grid" class="view-btn active" type="button">Cards</button>
+            <button id="btn-view-list" class="view-btn" type="button">Link List</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="cat-row">
+        <div id="cat-pills" class="cat-pills" aria-label="Filter by genre"></div>
+        <div class="list-actions-bar">
+          <span id="visible-count-label" style="font-size:12px;color:var(--subtle);font-weight:600;"></span>
+          <button id="btn-copy-all-links" class="btn-sm" type="button" title="Copy all currently visible playable URLs">Copy All Links</button>
+          <button id="btn-refresh-list" class="btn-sm" type="button" title="Refresh directory">Refresh</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="games-container" aria-live="polite"></section>
+
+    <section class="how-section" aria-labelledby="how-heading">
+      <h2 id="how-heading">Automatic Playable Discovery</h2>
+      <div class="how-grid">
+        <div class="how-card">
+          <div class="how-step">1</div>
+          <h3>Connect Any AI</h3>
+          <p>Open the <a href="../">tunl.ac Studio</a> and connect Claude Code, Cursor, Codex, Antigravity, or paste an AI API key.</p>
+        </div>
+        <div class="how-card">
+          <div class="how-step">2</div>
+          <h3>Automatically Listed</h3>
+          <p>Every AI-connected project is automatically signed with its P-256 public key and listed here as a safe <code>?mode=play</code> link—private <code>#k=</code> keys never leave your session.</p>
+        </div>
+        <div class="how-card">
+          <div class="how-step">3</div>
+          <h3>Instant Browser Play</h3>
+          <p>Active rooms appear in real time via WebSocket presence, and cached relay snapshots stay playable in under 50 ms even after the host tab closes.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="blog-footer">
+    <div class="blog-footer-inner">
+      <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio · Payments processed by Dodo Payments (Merchant of Record)</span>
+      <div class="blog-footer-links">
+        <a href="../">Studio</a>
+        <a href="./">Play List</a>
+        <a href="../rooms/">War Room</a>
+        <a href="../blog/">Blog</a>
+        <a href="../pricing/">Pricing</a>
+        <a href="../terms/">Terms</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="../refund-policy/">Refund Policy</a>
+        <a href="../contact/">Contact</a>
+        <a href="mailto:support@tunl.ac">support@tunl.ac</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="play-toast" class="play-toast hidden" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./play.js?v=1"></script>
+</body>
+</html>

@@ -36,6 +36,133 @@ const VALID_MSG_KINDS = new Set([
   'system',
 ]);
 
+const PLAYABLE_CATEGORIES = [
+  'Arena & PvP',
+  'Parkour & Rage',
+  'Racing & Drift',
+  'Sandbox & World',
+  'Shooter',
+  'Co-op & Party',
+  'Showcase & 3D',
+];
+
+function cleanPlayableRoom(raw: unknown): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 28);
+}
+
+function cleanPlayableText(raw: unknown, maxLen: number): string {
+  return String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function normalizePlayableCategory(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  const exact = PLAYABLE_CATEGORIES.find((c) => c.toLowerCase() === s.toLowerCase());
+  if (exact) return exact;
+  const lower = s.toLowerCase();
+  if (/race|drift|car/.test(lower)) return 'Racing & Drift';
+  if (/parkour|rage|climb|obby/.test(lower)) return 'Parkour & Rage';
+  if (/arena|pvp|fight|boss/.test(lower)) return 'Arena & PvP';
+  if (/shoot|fps|space/.test(lower)) return 'Shooter';
+  if (/sandbox|world|city|gta/.test(lower)) return 'Sandbox & World';
+  if (/co-?op|party|stream/.test(lower)) return 'Co-op & Party';
+  return 'Showcase & 3D';
+}
+
+function normalizePlayableTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  for (const t of raw) {
+    const clean = String(t ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_ -]/g, '')
+      .trim()
+      .slice(0, 20);
+    if (clean && !out.includes(clean)) {
+      out.push(clean);
+      if (out.length >= 6) break;
+    }
+  }
+  return out;
+}
+
+function decodeBase64Url(str: string): Uint8Array | null {
+  try {
+    const clean = String(str || '').trim().replace(/-/g, '+').replace(/_/g, '/');
+    const padded = clean + '==='.slice((clean.length + 3) % 4);
+    const bin = atob(padded);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function isValidP256Pk(pk: string): boolean {
+  const bytes = decodeBase64Url(pk);
+  return Boolean(bytes && bytes.length === 65 && bytes[0] === 0x04);
+}
+
+async function verifyP256Packet(pk: string, body: string, sig: string): Promise<boolean> {
+  const pubBytes = decodeBase64Url(pk);
+  const sigBytes = decodeBase64Url(sig);
+  if (!pubBytes || pubBytes.length !== 65 || pubBytes[0] !== 0x04) return false;
+  if (!sigBytes || sigBytes.length !== 64) return false;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      pubBytes,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify'],
+    );
+    return await crypto.subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      sigBytes,
+      new TextEncoder().encode(body),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function formatPlayableRow(row: Record<string, unknown>, publicWeb: string) {
+  const room = String(row.room_code ?? '');
+  const pk = String(row.pk ?? '');
+  const common = `${publicWeb}/?room=${encodeURIComponent(room)}&pk=${encodeURIComponent(pk)}`;
+  return {
+    room,
+    pk,
+    play_url: `${common}&mode=play`,
+    collective_url: common,
+    title: String(row.title ?? `Live 3D World (${room})`),
+    description: String(row.description ?? ''),
+    category: String(row.category ?? 'Showcase & 3D'),
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    creator: String(row.creator ?? 'Creator'),
+    version: Number(row.version ?? 0),
+    summary: String(row.summary ?? ''),
+    multiplayer: Boolean(row.multiplayer),
+    verified: Boolean(row.verified),
+    is_live: false,
+    has_snapshot: false,
+    players_online: 0,
+    plays: Number(row.plays ?? 0),
+    created_at_ms: Date.parse(String(row.created_at ?? '')) || Date.now(),
+    updated_at_ms: Date.parse(String(row.updated_at ?? '')) || Date.now(),
+  };
+}
+
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers':
@@ -2127,6 +2254,185 @@ Deno.serve(async (req: Request) => {
       });
 
       return jsonResp({ context: ctxRow });
+    }
+
+    // =========================================================================
+    // PUBLIC PLAYABLE LINKS DIRECTORY (/v1/playable)
+    // =========================================================================
+
+    // GET /v1/playable — List public playable tunl links
+    if (req.method === 'GET' && segs.length === 2 && segs[1] === 'playable') {
+      const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+      const cat = (url.searchParams.get('category') ?? '').trim().toLowerCase();
+      const mpOnly = ['1', 'true', 'yes'].includes((url.searchParams.get('multiplayer') ?? '').toLowerCase());
+      const limit = Math.max(1, Math.min(250, Number(url.searchParams.get('limit') ?? 100) || 100));
+
+      let query = sb
+        .schema('tunl')
+        .from('playable_links')
+        .select('*')
+        .order('verified', { ascending: false })
+        .order('updated_at', { ascending: false })
+        .limit(250);
+
+      if (mpOnly) query = query.eq('multiplayer', true);
+
+      const { data, error } = await query;
+      if (error) return errResp(error.message, 500);
+
+      let items = (data ?? []).map((r: Record<string, unknown>) => formatPlayableRow(r, publicWeb));
+      if (cat && cat !== 'all') {
+        items = items.filter((it) => it.category.toLowerCase() === cat);
+      }
+      if (q) {
+        items = items.filter((it) => {
+          const hay = `${it.title} ${it.room} ${it.description} ${it.creator} ${it.summary} ${it.tags.join(' ')}`.toLowerCase();
+          return hay.includes(q);
+        });
+      }
+
+      return jsonResp({
+        ok: true,
+        source: 'supabase',
+        total: items.length,
+        live_now: 0,
+        snapshot_count: 0,
+        items: items.slice(0, limit),
+      });
+    }
+
+    // POST /v1/playable — Publish (P-256 host-verified) or submit a public playable tunl link
+    if (req.method === 'POST' && segs.length === 2 && segs[1] === 'playable') {
+      const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+      if (body.k !== undefined || body.d !== undefined || body.privateJwk !== undefined) {
+        return errResp('Never submit private room keys (#k= or privateJwk). Only public Play Game links are allowed.', 400);
+      }
+
+      const pk = String(body.pk ?? '').trim();
+      if (!isValidP256Pk(pk)) {
+        return errResp('Invalid P-256 public key (pk).', 400);
+      }
+
+      let verified = false;
+      let payload: Record<string, unknown> = body;
+      if (body.signed && typeof body.signed === 'object') {
+        const signed = body.signed as Record<string, unknown>;
+        const rawBody = String(signed.body ?? '');
+        const sig = String(signed.sig ?? '');
+        const okSig = await verifyP256Packet(pk, rawBody, sig);
+        if (!okSig) return errResp('Invalid ECDSA P-256 host signature.', 401);
+        let env: Record<string, unknown>;
+        try {
+          env = JSON.parse(rawBody);
+        } catch {
+          return errResp('Malformed signed payload JSON.', 400);
+        }
+        if (env.type !== 'playable_publish') {
+          return errResp('Unexpected signed packet type.', 400);
+        }
+        verified = true;
+        payload = (env.payload && typeof env.payload === 'object' ? env.payload : {}) as Record<string, unknown>;
+      }
+
+      const room = cleanPlayableRoom(payload.room);
+      if (room.length < 4) return errResp('Valid room code is required (e.g. LIVE-XXXXXX).', 400);
+
+      const { data: existing } = await sb
+        .schema('tunl')
+        .from('playable_links')
+        .select('*')
+        .eq('room_code', room)
+        .eq('pk', pk)
+        .maybeSingle();
+
+      if (existing && existing.verified && !verified) {
+        return errResp('Verified room listing can only be updated by its host.', 403);
+      }
+
+      const title = cleanPlayableText(payload.title, 80) || existing?.title || `Live 3D World (${room})`;
+      const description = cleanPlayableText(payload.description, 280) || existing?.description || '';
+      const category = normalizePlayableCategory(payload.category ?? existing?.category);
+      const tags = normalizePlayableTags(payload.tags);
+      const creator = cleanPlayableText(payload.creator, 32) || existing?.creator || 'Creator';
+      const version = Math.max(Number(existing?.version ?? 0), Number(payload.version ?? 0) || 0);
+      const summary = cleanPlayableText(payload.summary, 160) || existing?.summary || '';
+      const multiplayer = payload.multiplayer !== undefined
+        ? Boolean(payload.multiplayer)
+        : Boolean(existing?.multiplayer);
+
+      const nowIso = new Date().toISOString();
+      const { data: saved, error } = await sb
+        .schema('tunl')
+        .from('playable_links')
+        .upsert(
+          {
+            room_code: room,
+            pk,
+            title,
+            description,
+            category,
+            tags: tags.length ? tags : (existing?.tags ?? []),
+            creator,
+            version,
+            summary,
+            multiplayer,
+            verified: Boolean(existing?.verified || verified),
+            updated_at: nowIso,
+          },
+          { onConflict: 'room_code,pk' },
+        )
+        .select('*')
+        .single();
+
+      if (error) return errResp(error.message, 500);
+      return jsonResp({ ok: true, item: formatPlayableRow(saved as Record<string, unknown>, publicWeb) });
+    }
+
+    // DELETE /v1/playable/:room — Host-signed unpublish
+    if (req.method === 'DELETE' && segs.length === 3 && segs[1] === 'playable') {
+      const room = cleanPlayableRoom(segs[2]);
+      const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+      const pk = String(body.pk ?? '').trim();
+      const signed = (body.signed && typeof body.signed === 'object' ? body.signed : {}) as Record<string, unknown>;
+      const rawBody = String(signed.body ?? '');
+      const sig = String(signed.sig ?? '');
+
+      if (!room || !isValidP256Pk(pk)) return errResp('Valid room and pk required.', 400);
+      if (!(await verifyP256Packet(pk, rawBody, sig))) return errResp('Invalid host signature.', 401);
+
+      let env: Record<string, unknown>;
+      try {
+        env = JSON.parse(rawBody);
+      } catch {
+        return errResp('Malformed signed body.', 400);
+      }
+      const envPayload = (env.payload && typeof env.payload === 'object' ? env.payload : {}) as Record<string, unknown>;
+      if (env.type !== 'playable_unpublish' || cleanPlayableRoom(envPayload.room) !== room) {
+        return errResp('Invalid playable_unpublish payload.', 400);
+      }
+
+      const { error } = await sb
+        .schema('tunl')
+        .from('playable_links')
+        .delete()
+        .eq('room_code', room)
+        .eq('pk', pk);
+      if (error) return errResp(error.message, 500);
+      return jsonResp({ ok: true, removed: true });
+    }
+
+    // POST /v1/playable/:room/click — Increment play counter
+    if (req.method === 'POST' && segs.length === 4 && segs[1] === 'playable' && segs[3] === 'click') {
+      const room = cleanPlayableRoom(segs[2]);
+      const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+      const pk = typeof body.pk === 'string' ? body.pk.trim() : null;
+      const { data: plays, error } = await sb.schema('tunl').rpc('increment_playable_clicks', {
+        p_room_code: room,
+        p_pk: pk,
+      });
+      if (error) return errResp(error.message, 500);
+      if (plays === null || plays === undefined) return errResp('Playable link not found.', 404);
+      return jsonResp({ ok: true, plays: Number(plays) });
     }
 
     return errResp('endpoint not found', 404);

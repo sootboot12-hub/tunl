@@ -321,9 +321,9 @@ node worker/deploy.mjs --vps</code></pre>
 
 <h2>Where a $1.5B AI Gaming War Chest Actually Goes</h2>
 <div class="stat-grid">
-  <div class="stat-box"><div class="stat-num">60%+</div><div class="stat-label">GPU training &amp; video-inference compute clusters</div></div>
-  <div class="stat-box"><div class="stat-num">25%</div><div class="stat-label">Foundation research &amp; custom engine teams</div></div>
-  <div class="stat-box"><div class="stat-num">$6/mo</div><div class="stat-label">tunl.ac Rust + SQLite WAL VPS for thousands of live players</div></div>
+  <div class="stat-box"><div class="stat-num">60%+</div><div class="stat-lbl">GPU training &amp; video-inference compute clusters</div></div>
+  <div class="stat-box"><div class="stat-num">25%</div><div class="stat-lbl">Foundation research &amp; custom engine teams</div></div>
+  <div class="stat-box"><div class="stat-num">$6/mo</div><div class="stat-lbl">tunl.ac Rust + SQLite WAL VPS for thousands of live players</div></div>
 </div>
 
 <p>When a platform trains and streams real-time pixel-generating world models from the cloud, every active player is a permanent cost center. Going viral on Twitch or TikTok is terrifying—a 10,000-viewer spike can torch tens of thousands of dollars in GPU minutes before dinner.</p>
