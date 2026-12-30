@@ -1175,7 +1175,6 @@ async function bootHostMode() {
   let transport = null;
   let coordWakeup = null;
   let cubeWorld = null;
-  let selectedPlotInfo = null;
   const cachedPlot = isSharedCubeMap ? loadCachedMyPlot() : null;
   const fallbackPlotCoord = (() => {
     if (cachedPlot && Number.isInteger(cachedPlot.gx) && Number.isInteger(cachedPlot.gz) && !(cachedPlot.gx === 0 && cachedPlot.gz === 0)) {
@@ -4182,47 +4181,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     $('frame-a')?.classList.add('hidden');
     $('frame-b')?.classList.add('hidden');
     $('world-stage')?.classList.remove('hidden');
-    $('world-hud-bar')?.classList.remove('hidden');
-    const coordPill = $('world-coord-pill');
-    if (coordPill) {
-      coordPill.textContent = `(${state.worldGx}, ${state.worldGz})`;
-      coordPill.classList.remove('hidden');
-    }
-
-    const showPlotCard = (plot) => {
-      selectedPlotInfo = plot;
-      const card = $('world-plot-card');
-      if (!card || !plot) return;
-      $('wpc-title').textContent = plot.title || `Plot (${plot.gx}, ${plot.gz})`;
-      $('wpc-coord').textContent = `(${plot.gx}, ${plot.gz})`;
-      $('wpc-sub').textContent = plot.description || `by ${plot.creator || 'Builder'}${plot.version ? ` · v${plot.version}` : ''}`;
-      const pBtn = $('btn-wpc-portal');
-      if (pBtn) {
-        const pUrl = plot.portal_url || plot.scene?.portalUrl || '';
-        if (pUrl) {
-          pBtn.href = pUrl;
-          pBtn.classList.remove('hidden');
-        } else {
-          pBtn.classList.add('hidden');
-        }
-      }
-      card.classList.remove('hidden');
-    };
-
-    $('btn-wpc-close')?.addEventListener('click', () => $('world-plot-card')?.classList.add('hidden'));
-    $('btn-wpc-copy')?.addEventListener('click', async () => {
-      if (!selectedPlotInfo) return;
-      const u = `${new URL('./', location.href).href}?plot=${encodeURIComponent(`${selectedPlotInfo.gx},${selectedPlotInfo.gz}`)}`;
-      const ok = await copyToClipboard(u);
-      showToast(ok ? `Copied link to plot (${selectedPlotInfo.gx}, ${selectedPlotInfo.gz})` : 'Copy failed', !ok);
-    });
-    $('btn-world-home')?.addEventListener('click', () => {
-      cubeWorld?.focusPlot(state.worldGx, state.worldGz);
-      $('world-plot-card')?.classList.add('hidden');
-    });
-    $('btn-world-hub')?.addEventListener('click', () => {
-      cubeWorld?.focusPlot(0, 0);
-    });
 
     cubeWorld = new SharedCubeWorld({
       container: $('world-stage'),
@@ -4234,14 +4192,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       onStatus(st) {
         const dot = $('relay-dot');
         if (dot) dot.className = `dot ${st}`;
-      },
-      onStats(info) {
-        if ($('world-stats-label')) {
-          $('world-stats-label').textContent = `${info.plots} cubes · ${info.players} live`;
-        }
-      },
-      onSelectPlot(plot) {
-        if (!onboardingActive) showPlotCard(plot);
       },
       onPortal(url) {
         if (url) window.location.href = url;
@@ -4255,7 +4205,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       resetToStarter(false);
     });
 
-    // Claim persistent server-allocated spiral plot if backend is reachable
+    // Silently auto-assign the user's space on the shared Cube Map (zero user steps!)
     claimWorldPlot({
       identity: state.identity,
       requested: cachedPlot ? [cachedPlot.gx, cachedPlot.gz] : null,
@@ -4264,7 +4214,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       if (claimed && Number.isInteger(claimed.gx) && Number.isInteger(claimed.gz)) {
         state.worldGx = claimed.gx;
         state.worldGz = claimed.gz;
-        if ($('world-coord-pill')) $('world-coord-pill').textContent = `(${claimed.gx}, ${claimed.gz})`;
         cubeWorld?.setMyPlotCoord(claimed.gx, claimed.gz, claimed);
         saveCachedMyPlot(claimed);
       }
@@ -4272,7 +4221,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
     // Keep baseline starter HTML record in versions[0] for standalone portal/export compatibility
     versions.length = 0;
-    versions.push({ version: 0, prompt: 'Cube Plot', author: 'tunl', summary: `Plot (${state.worldGx}, ${state.worldGz})`, kind: 'full', html: buildStarterHtml(state.commandPrefix), createdAt: Date.now() });
+    versions.push({ version: 0, prompt: 'Cube Plot', author: 'tunl', summary: 'Shared 3D space', kind: 'full', html: buildStarterHtml(state.commandPrefix), createdAt: Date.now() });
   } else {
     resetToStarter(false);
   }

@@ -1095,70 +1095,10 @@ body.obs-mode .hud-layer { display: none !important; }
 /* First-Visit Minimal Onboarding Mode (hides Studio chrome until an AI connects; cube stays center stage) */
 body.onboarding-mode .hud-top-right,
 body.onboarding-mode #chat-sidebar,
-body.onboarding-mode #btn-float-chat,
-body.onboarding-mode #world-hud-bar,
-body.onboarding-mode #world-coord-pill {
+body.onboarding-mode #btn-float-chat {
   opacity: 0 !important;
   pointer-events: none !important;
   transform: translateY(10px);
-}
-
-.world-hud-bar {
-  position: fixed;
-  top: max(12px, env(safe-area-inset-top, 12px));
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 0 7px;
-  gap: 5px;
-  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.world-plot-card {
-  pointer-events: auto;
-  position: fixed;
-  top: max(60px, calc(env(safe-area-inset-top, 12px) + 48px));
-  left: 50%;
-  transform: translateX(-50%);
-  width: min(320px, calc(100vw - 24px));
-  padding: 11px 13px;
-  border-radius: 14px;
-  background: rgba(16, 16, 23, 0.88);
-  border: 1px solid var(--border-hi);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  z-index: 24;
-}
-.world-plot-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-}
-.world-plot-head strong {
-  font-size: 13.5px;
-  font-weight: 800;
-  color: #fff;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex: 1;
-}
-.world-plot-sub {
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.4;
-}
-
-@media (max-width: 720px) {
-  .world-hud-bar {
-    top: max(56px, calc(env(safe-area-inset-top, 12px) + 44px));
-  }
-  .world-plot-card {
-    top: max(102px, calc(env(safe-area-inset-top, 12px) + 90px));
-  }
 }
 
 .hud-top-right,

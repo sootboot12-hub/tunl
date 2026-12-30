@@ -349,15 +349,14 @@ export class SharedCubeWorld {
     });
     this.controls = controls;
 
-    // Position camera directly in front of the focus Cube Plot (exact hero framing!)
+    // Position camera directly in front of the focus Cube (matches exact hero cube framing!)
     const fx = this.focusGx * PLOT_STRIDE;
     const fz = this.focusGz * PLOT_STRIDE;
-    controls.target.set(fx, 2.8, fz);
-    camera.position.set(fx, 7.6, fz + 18.5);
+    controls.target.set(fx, 2.4, fz);
+    camera.position.set(fx, 6.6, fz + 15.8);
     controls.update();
 
-    // Seed Central Hub Plaza at (0, 0) + initial empty/cached plot for user
-    this._seedHubPlaza();
+    // Load cached user space if already built (no cluttering hub monolith or empty gray boxes!)
     const cachedMine = loadCachedMyPlot();
     if (cachedMine && cachedMine.gx === this.myGx && cachedMine.gz === this.myGz) {
       this.plotsData.set(plotKey(this.myGx, this.myGz), cachedMine);
@@ -586,23 +585,17 @@ export class SharedCubeWorld {
     if (!this.scene) return;
     const needed = new Map(); // key -> 'full' | 'lod' | 'empty'
 
-    // 1. All known plots within LOD_RADIUS
+    // 1. All actual built neighbor plots within LOD_RADIUS
     for (const [k, p] of this.plotsData.entries()) {
       const dist = Math.max(Math.abs(p.gx - this.focusGx), Math.abs(p.gz - this.focusGz));
       if (dist <= FULL_RADIUS) needed.set(k, 'full');
       else if (dist <= LOD_RADIUS) needed.set(k, 'lod');
     }
 
-    // 2. Always render user's own home plot if within LOD_RADIUS + subtle empty plot frames within radius 2
-    for (let dx = -FULL_RADIUS; dx <= FULL_RADIUS; dx++) {
-      for (let dz = -FULL_RADIUS; dz <= FULL_RADIUS; dz++) {
-        const gx = this.focusGx + dx;
-        const gz = this.focusGz + dz;
-        const k = plotKey(gx, gz);
-        if (!needed.has(k)) {
-          needed.set(k, (gx === this.myGx && gz === this.myGz) ? 'full' : 'empty');
-        }
-      }
+    // 2. Always render the user's own Cube center stage when within range — leave empty cells as clean dark grid!
+    const myDist = Math.max(Math.abs(this.myGx - this.focusGx), Math.abs(this.myGz - this.focusGz));
+    if (myDist <= FULL_RADIUS) {
+      needed.set(plotKey(this.myGx, this.myGz), 'full');
     }
 
     // Unload plots outside active ring
@@ -698,41 +691,18 @@ export class SharedCubeWorld {
     const isMine = gx === this.myGx && gz === this.myGz;
     const scene = data?.scene || {};
     const accent = cleanHex(scene.accentColor || data?.accent_color, isMine ? '#38bdf8' : '#9147ff');
-    const groundColor = cleanHex(scene.groundColor, '#101118');
-
-    // Ground pad + glowing plot border frame
-    const pad = new THREE.Mesh(
-      this._getGeo('box'),
-      this._getMat({ color: groundColor, roughness: 0.78, metalness: 0.18 }),
-    );
-    pad.scale.set(PLOT_SIZE, 0.18, PLOT_SIZE);
-    pad.position.y = 0.05;
-    pad.receiveShadow = true;
-    pad.userData = { plotCoord: [gx, gz] };
-    group.add(pad);
-
-    const borderMat = new THREE.LineBasicMaterial({
-      color: new THREE.Color(accent),
-      transparent: true,
-      opacity: isMine ? 0.78 : 0.42,
-    });
-    const borderEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(PLOT_SIZE + 0.05, 0.22, PLOT_SIZE + 0.05));
-    const border = new THREE.LineSegments(borderEdges, borderMat);
-    border.position.y = 0.12;
-    group.add(border);
-
+    const objs = Array.isArray(scene.objects) ? scene.objects.slice(0, MAX_OBJECTS) : [];
     const anims = [];
     const portals = [];
-    const objs = Array.isArray(scene.objects) ? scene.objects.slice(0, MAX_OBJECTS) : [];
 
-    // Empty user plot -> render the iconic sculptural rotating 3D Cube + glowing cyan ring!
+    // Empty starter space -> pure floating sculptural rotating 3D Cube + glowing cyan ring (no distracting box border!)
     if (objs.length === 0) {
       const core = new THREE.Mesh(
         this._getGeo('roundedbox'),
         this._getMat({ color: '#27272a', roughness: 0.24, metalness: 0.78 }),
       );
-      core.scale.set(2.4, 2.4, 2.4);
-      core.position.y = 2.8;
+      core.scale.set(2.3, 2.3, 2.3);
+      core.position.y = 2.6;
       core.castShadow = true;
       core.receiveShadow = true;
       core.userData = { plotCoord: [gx, gz] };
@@ -742,19 +712,40 @@ export class SharedCubeWorld {
         this._getGeo('torus'),
         this._getMat({ color: accent, emissive: accent, emissiveIntensity: 0.95, roughness: 0.2 }),
       );
-      ring.scale.set(5.2, 5.2, 1.5);
-      ring.position.y = 2.8;
+      ring.scale.set(4.8, 4.8, 1.4);
+      ring.position.y = 2.6;
       ring.rotation.x = Math.PI * 0.35;
       group.add(ring);
 
       anims.push((dt, t) => {
         core.rotation.y += dt * 0.45;
         core.rotation.x = Math.sin(t * 0.7) * 0.22;
-        core.position.y = 2.8 + Math.sin(t * 1.4) * 0.26;
+        core.position.y = 2.6 + Math.sin(t * 1.4) * 0.25;
         ring.rotation.z -= dt * 0.6;
         ring.position.y = core.position.y;
       });
     } else {
+      const groundColor = cleanHex(scene.groundColor, '#101118');
+      const pad = new THREE.Mesh(
+        this._getGeo('box'),
+        this._getMat({ color: groundColor, roughness: 0.78, metalness: 0.18 }),
+      );
+      pad.scale.set(PLOT_SIZE, 0.14, PLOT_SIZE);
+      pad.position.y = 0.03;
+      pad.receiveShadow = true;
+      pad.userData = { plotCoord: [gx, gz] };
+      group.add(pad);
+
+      const borderMat = new THREE.LineBasicMaterial({
+        color: new THREE.Color(accent),
+        transparent: true,
+        opacity: isMine ? 0.45 : 0.25,
+      });
+      const borderEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(PLOT_SIZE + 0.05, 0.18, PLOT_SIZE + 0.05));
+      const border = new THREE.LineSegments(borderEdges, borderMat);
+      border.position.y = 0.08;
+      group.add(border);
+
       let lightCount = 0;
       let scultaCount = 0;
 

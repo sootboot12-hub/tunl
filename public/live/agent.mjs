@@ -1879,10 +1879,32 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/plot') {
       const b = await readJson(req);
-      const gx = Number.isInteger(Number(b.gx)) && b.gx !== undefined ? Number(b.gx) : worldGx;
-      const gz = Number.isInteger(Number(b.gz)) && b.gz !== undefined ? Number(b.gz) : worldGz;
+      let gx = Number.isInteger(Number(b.gx)) && b.gx !== undefined ? Number(b.gx) : worldGx;
+      let gz = Number.isInteger(Number(b.gz)) && b.gz !== undefined ? Number(b.gz) : worldGz;
+      // Auto-claim a plot silently if coordinates were not yet assigned
       if (!Number.isInteger(gx) || !Number.isInteger(gz) || (gx === 0 && gz === 0)) {
-        return send(400, { ok: false, error: 'Missing valid plot coordinates (gx, gz). Pass gx & gz or connect using a Cube Map URL.' });
+        try {
+          const signedClaim = await signPacket('world_claim', { creator: agentName || 'AI' });
+          const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+          if (COORD_API_BASE.includes('.supabase.co')) {
+            headers.apikey = COORD_ANON_KEY;
+            headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
+          }
+          const cr = await fetch(`${COORD_API_BASE}/v1/world/claim`, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ pk: publicKeyB64, signed: signedClaim }),
+          });
+          const cd = await cr.json().catch(() => null);
+          if (cr.ok && cd?.plot && Number.isInteger(cd.plot.gx) && Number.isInteger(cd.plot.gz)) {
+            gx = cd.plot.gx;
+            gz = cd.plot.gz;
+          }
+        } catch {}
+      }
+      if (!Number.isInteger(gx) || !Number.isInteger(gz) || (gx === 0 && gz === 0)) {
+        gx = 1;
+        gz = 0;
       }
       worldGx = gx;
       worldGz = gz;
