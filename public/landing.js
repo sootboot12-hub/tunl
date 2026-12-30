@@ -3512,40 +3512,35 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   $('ai-backdrop')?.addEventListener('click', closeAiModal);
   $('btn-ai-copy-url')?.addEventListener('click', (ev) => copySessionUrlWithFeedback(ev.currentTarget));
 
-  // First-visit minimal onboarding CTA (one big Copy AI Connect Link button)
+  // First-visit minimal bottom button (one button + tiny paste hint; cube stays center stage)
   let onboardCopyBusy = false;
   $('btn-onboard-copy')?.addEventListener('click', async () => {
     if (onboardCopyBusy) return;
     const btn = $('btn-onboard-copy');
     const label = $('onboard-copy-label');
-    const waitEl = $('onboard-wait');
+    const sub = $('onboard-sub');
     onboardCopyBusy = true;
     try {
       if (!state.coordCode || !state.coordJoinKey) {
-        if (label) label.textContent = 'Preparing link...';
+        if (label) label.textContent = 'Copying...';
         await ensureCoordRoom();
       }
       const promptText = `Connect to my live tunl.ac 3D room: ${getAgentSessionUrl()}`;
       const ok = await copyToClipboard(promptText);
       if (ok) {
         btn?.classList.add('is-copied');
-        if (label) label.textContent = 'Copied ✓ — Copy Link Again';
-        waitEl?.classList.remove('hidden');
-        showToast('Copied! Paste into Claude Code, Cursor, Codex, or Antigravity');
+        if (label) label.textContent = 'Copied ✓';
+        if (sub) {
+          sub.textContent = 'Paste into Claude Code, Cursor, Codex, or Antigravity — listening...';
+          sub.classList.add('is-listening');
+        }
       } else {
-        if (label) label.textContent = 'Tap Again to Copy Link';
-        showToast('Link ready — tap once more to copy', true);
+        if (label) label.textContent = 'Tap to Copy';
+        showToast('Ready — tap once more to copy', true);
       }
     } finally {
       onboardCopyBusy = false;
     }
-  });
-  $('btn-onboard-api')?.addEventListener('click', () => {
-    exitOnboardingMode({ silent: true });
-    openDrawer('api');
-  });
-  $('btn-onboard-skip')?.addEventListener('click', () => {
-    exitOnboardingMode({ silent: true });
   });
   $('btn-ai-toggle-reveal')?.addEventListener('click', () => {
     aiUrlRevealed = !aiUrlRevealed;
