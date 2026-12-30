@@ -3,12 +3,16 @@ import { acquirePhoenixMux, buildRoomWsUrl } from './ws-mux.js';
 import { getRuntimeConfig } from './runtime-config.js';
 import { THREE_VENDOR_URL, TUNL_WS_URL } from './shared.js';
 import { PLAYER, WorldPlayer, playerProfile, createRig } from './world-player.js';
+import { computeBuildBounds, countExpandedPrimitives } from './world-project.js';
 const PLOT_STRIDE = 38;
 const CHUNK_PLOTS = 4;
 const FULL_RADIUS = 2;
 const LOD_RADIUS = 6;
 const PLOT_HALF = 32;
 const PLOT_MAX_Y = 64;
+const MAX_GROUPS = 16;
+const MAX_GROUP_DEPTH = 4;
+const MAX_EXPANDED_PRIMITIVES = 160;
 export function plotToChunk(gx, gz) {
   return [Math.floor(gx / CHUNK_PLOTS), Math.floor(gz / CHUNK_PLOTS)];
 }
@@ -343,11 +347,12 @@ export class SharedCubeWorld {
     const needed = new Map();
     const distance = ({at:[x,z]}) => Math.max(Math.abs(x/PLOT_STRIDE - this.focusGx), Math.abs(z/PLOT_STRIDE - this.focusGz));
     const visible = [...this.builds].filter(([,b]) => distance(b) <= LOD_RADIUS)
-      .sort(([a,x],[b,y]) => distance(x) - distance(y) || a.localeCompare(b));
-    let budget = 1200;
+      .sort(([a,x],[b,y]) => (Number(Boolean(y.preview)) - Number(Boolean(x.preview))) || (distance(x) - distance(y)) || a.localeCompare(b));
+    let budget = 2400;
     for (const [key,b] of visible.slice(0,256)) {
-      const full = distance(b) <= FULL_RADIUS && b.objects.length <= budget;
-      if (full) budget -= b.objects.length;
+      const prims = Math.max(1, countExpandedPrimitives(b));
+      const full = (b.preview || distance(b) <= FULL_RADIUS) && prims <= budget;
+      if (full) budget -= prims;
       needed.set(key,{build:b, full});
     }
     if (!this.builds.size && Math.max(Math.abs(this.focusGx), Math.abs(this.focusGz)) <= FULL_RADIUS) {
@@ -371,12 +376,12 @@ export class SharedCubeWorld {
     this.solids = [];
     for (const {group,full} of this.rendered.values()) {
       if (!full) continue;
-      group.updateMatrixWorld();
-      for (const obj of group.children) {
-        if (!obj.userData.solid) continue;
-        if (!obj.userData.bounds) obj.userData.bounds=new this.THREE.Box3().setFromObject(obj);
+      group.updateMatrixWorld(true);
+      group.traverse((obj) => {
+        if (!obj.userData?.solid) return;
+        if (!obj.userData.bounds) obj.userData.bounds = new this.THREE.Box3().setFromObject(obj);
         this.solids.push(obj.userData.bounds);
-      }
+      });
     }
   }
 
@@ -385,8 +390,17 @@ export class SharedCubeWorld {
     const group = new THREE.Group();
     group.position.set(x, 0, z);
 
-    const accent = cleanHex(data.objects[0]?.color, '#38bdf8');
-    const h = Math.max(2, ...data.objects.map(o => o.pos[1] + (o.scale?.[1] || 1)/2));
+    let firstColor = data?.objects?.[0]?.color;
+    if (!firstColor && data?.prefabs) {
+      for (const list of Object.values(data.prefabs)) {
+        if (Array.isArray(list) && list[0]?.color) { firstColor = list[0].color; break; }
+      }
+    }
+    const accent = cleanHex(firstColor, '#38bdf8');
+    const bounds = computeBuildBounds(data);
+    const h = bounds
+      ? Math.max(2, bounds.max[1])
+      : Math.max(2, ...(data?.objects || []).map((o) => (o.pos?.[1] || 0) + (o.scale?.[1] || 1) / 2));
 
     const silhouette = new THREE.Mesh(
       this._getGeo('box'),
@@ -405,6 +419,87 @@ export class SharedCubeWorld {
     group.add(cap);
 
     return { group, anims: [] };
+  }
+
+  _spawnPrimitive(parent, spec, anims, { data, accent, allowSolid, localSpace, counters }) {
+    const THREE = this.THREE;
+    if (!spec || typeof spec !== 'object') return;
+    if (counters.expanded >= MAX_EXPANDED_PRIMITIVES) return;
+    const kind = String(spec.type || 'box').trim().toLowerCase();
+    if (kind === 'prefab') return;
+    counters.expanded++;
+
+    const defaultPos = localSpace ? [0, 0, 0] : [0, 1, 0];
+    const pos = Array.isArray(spec.pos) ? spec.pos : defaultPos;
+    const px = clamp(pos[0], -PLOT_HALF, PLOT_HALF, 0);
+    const py = localSpace
+      ? clamp(pos[1], -PLOT_HALF, PLOT_HALF, 0)
+      : clamp(pos[1], 0, PLOT_MAX_Y, 1);
+    const pz = clamp(pos[2], -PLOT_HALF, PLOT_HALF, 0);
+
+    if (kind === 'pointlight' || kind === 'light') {
+      if (counters.lights >= 1) return;
+      counters.lights++;
+      const pt = new THREE.PointLight(
+        new THREE.Color(cleanHex(spec.color, accent)),
+        clamp(spec.intensity, 0.1, 8, 2.2),
+        clamp(spec.distance, 2, 24, 16),
+      );
+      pt.position.set(px, py, pz);
+      parent.add(pt);
+      this._attachSafeAnim(pt, spec.anim, anims, [px, py, pz], localSpace);
+      return;
+    }
+
+    if (kind === 'sculta' && spec.pipe && this.compileScultaGlb && this.gltfLoader) {
+      if (counters.sculta >= 8) return;
+      counters.sculta++;
+      const holder = new THREE.Group();
+      holder.position.set(px, py, pz);
+      if (Array.isArray(spec.rot)) {
+        holder.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0);
+      }
+      const sc = Array.isArray(spec.scale) ? spec.scale : [1, 1, 1];
+      holder.scale.set(clamp(sc[0], 0.05, 16, 1), clamp(sc[1], 0.05, 24, 1), clamp(sc[2], 0.05, 16, 1));
+      parent.add(holder);
+
+      this.compileScultaGlb(String(spec.pipe).slice(0, 8000), {})
+        .then((bytes) => {
+          if (this.disposed) return;
+          this.gltfLoader.parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '', (gltf) => {
+            const root = gltf.scene || new THREE.Group();
+            root.traverse((n) => {
+              if (n.isMesh) {
+                n.castShadow = !data?.unsaved;
+                n.receiveShadow = true;
+              }
+            });
+            holder.add(root);
+          });
+        })
+        .catch(() => {});
+
+      this._attachSafeAnim(holder, spec.anim, anims, [px, py, pz], localSpace);
+      return;
+    }
+
+    const matSpec = data?.unsaved
+      ? { ...spec, opacity: Math.min(spec.opacity ?? 1, 0.72), emissive: spec.emissive || '#f59e0b', emissiveIntensity: Math.max(spec.emissiveIntensity ?? 0, 0.35) }
+      : spec;
+    const mesh = new THREE.Mesh(this._getGeo(kind), this._getMat(matSpec));
+    mesh.position.set(px, py, pz);
+    if (Array.isArray(spec.rot)) {
+      mesh.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0);
+    }
+    const sc = Array.isArray(spec.scale) ? spec.scale : [1, 1, 1];
+    mesh.scale.set(clamp(sc[0], 0.05, 16, 1), clamp(sc[1], 0.05, 24, 1), clamp(sc[2], 0.05, 16, 1));
+    mesh.castShadow = !data?.unsaved;
+    mesh.receiveShadow = true;
+    mesh.userData.solid = allowSolid && !data?.unsaved && !data?.preview && !spec.anim && !spec.wireframe &&
+      (spec.opacity ?? 1) >= 0.8 && ['box', 'roundedbox', 'cylinder'].includes(kind);
+    parent.add(mesh);
+
+    this._attachSafeAnim(mesh, spec.anim, anims, [px, py, pz], localSpace);
   }
 
   _buildGroup(x, z, data) {
@@ -445,122 +540,340 @@ export class SharedCubeWorld {
         ring.position.y = core.position.y;
       });
     } else {
-      let lightCount = 0;
-      let scultaCount = 0;
+      const groupNodes = new Map();
+      const rawGroups = Array.isArray(data?.groups) ? data.groups.slice(0, MAX_GROUPS) : [];
+      for (const g of rawGroups) {
+        if (!g || typeof g !== 'object' || typeof g.id !== 'string' || groupNodes.has(g.id)) continue;
+        const gNode = new THREE.Group();
+        gNode.name = g.id;
+        const hasParent = Boolean(g.parent);
+        const gp = Array.isArray(g.pos) ? g.pos : [0, 0, 0];
+        const gpx = clamp(gp[0], -PLOT_HALF, PLOT_HALF, 0);
+        const gpy = hasParent
+          ? clamp(gp[1], -PLOT_HALF, PLOT_HALF, 0)
+          : clamp(gp[1], 0, PLOT_MAX_Y, 0);
+        const gpz = clamp(gp[2], -PLOT_HALF, PLOT_HALF, 0);
+        gNode.position.set(gpx, gpy, gpz);
+        if (Array.isArray(g.rot)) {
+          gNode.rotation.set(Number(g.rot[0]) || 0, Number(g.rot[1]) || 0, Number(g.rot[2]) || 0);
+        }
+        const gsc = Array.isArray(g.scale) ? g.scale : [1, 1, 1];
+        gNode.scale.set(clamp(gsc[0], 0.05, 16, 1), clamp(gsc[1], 0.05, 24, 1), clamp(gsc[2], 0.05, 16, 1));
+        this._attachSafeAnim(gNode, g.anim, anims, [gpx, gpy, gpz], hasParent);
+        groupNodes.set(g.id, { node: gNode, spec: g, animated: Boolean(g.anim) });
+      }
+
+      // Wire group parent hierarchy safely (no cycles, max depth 4)
+      for (const entry of groupNodes.values()) {
+        const pid = entry.spec.parent;
+        let validParent = null;
+        if (pid && groupNodes.has(pid)) {
+          const seen = new Set([entry.spec.id]);
+          let cur = groupNodes.get(pid);
+          let depth = 1;
+          let ok = true;
+          while (cur) {
+            if (seen.has(cur.spec.id) || depth >= MAX_GROUP_DEPTH) { ok = false; break; }
+            seen.add(cur.spec.id);
+            depth++;
+            cur = cur.spec.parent ? groupNodes.get(cur.spec.parent) : null;
+          }
+          if (ok) validParent = groupNodes.get(pid).node;
+        }
+        (validParent || group).add(entry.node);
+      }
+
+      const isGroupAnimated = (gid) => {
+        const seen = new Set();
+        let cur = gid ? groupNodes.get(gid) : null;
+        while (cur && !seen.has(cur.spec.id)) {
+          if (cur.animated) return true;
+          seen.add(cur.spec.id);
+          cur = cur.spec.parent ? groupNodes.get(cur.spec.parent) : null;
+        }
+        return false;
+      };
+
+      const counters = { lights: 0, sculta: 0, expanded: 0 };
+      const prefabs = data?.prefabs && typeof data.prefabs === 'object' ? data.prefabs : null;
 
       for (const spec of objs) {
         if (!spec || typeof spec !== 'object') continue;
         const kind = String(spec.type || 'box').trim().toLowerCase();
-        const pos = Array.isArray(spec.pos) ? spec.pos : [0, 1, 0];
-        const px = clamp(pos[0], -PLOT_HALF, PLOT_HALF, 0);
-        const py = clamp(pos[1], 0, PLOT_MAX_Y, 1);
-        const pz = clamp(pos[2], -PLOT_HALF, PLOT_HALF, 0);
+        const parentEntry = spec.group ? groupNodes.get(spec.group) : null;
+        const parentNode = parentEntry ? parentEntry.node : group;
+        const inGroup = Boolean(parentEntry);
+        const parentAnimated = parentEntry ? isGroupAnimated(spec.group) : false;
 
-        if (kind === 'pointlight' || kind === 'light') {
-          if (lightCount >= 1) continue;
-          lightCount++;
-          const pt = new THREE.PointLight(
-            new THREE.Color(cleanHex(spec.color, accent)),
-            clamp(spec.intensity, 0.1, 8, 2.2),
-            clamp(spec.distance, 2, 24, 16),
-          );
-          pt.position.set(px, py, pz);
-          group.add(pt);
-          continue;
-        }
-
-        if (kind === 'sculta' && spec.pipe && this.compileScultaGlb && this.gltfLoader) {
-          if (scultaCount >= 8) continue;
-          scultaCount++;
-          const holder = new THREE.Group();
-          holder.position.set(px, py, pz);
+        if (kind === 'prefab') {
+          const tpl = prefabs && typeof spec.ref === 'string' ? prefabs[spec.ref] : null;
+          if (!Array.isArray(tpl) || tpl.length === 0) continue;
+          const inst = new THREE.Group();
+          inst.name = `prefab:${spec.ref}`;
+          const pos = Array.isArray(spec.pos) ? spec.pos : (inGroup ? [0, 0, 0] : [0, 1, 0]);
+          const px = clamp(pos[0], -PLOT_HALF, PLOT_HALF, 0);
+          const py = inGroup
+            ? clamp(pos[1], -PLOT_HALF, PLOT_HALF, 0)
+            : clamp(pos[1], 0, PLOT_MAX_Y, 1);
+          const pz = clamp(pos[2], -PLOT_HALF, PLOT_HALF, 0);
+          inst.position.set(px, py, pz);
           if (Array.isArray(spec.rot)) {
-            holder.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0);
+            inst.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0);
           }
           const sc = Array.isArray(spec.scale) ? spec.scale : [1, 1, 1];
-          holder.scale.set(clamp(sc[0], 0.1, 8, 1), clamp(sc[1], 0.1, 8, 1), clamp(sc[2], 0.1, 8, 1));
-          group.add(holder);
+          inst.scale.set(clamp(sc[0], 0.05, 16, 1), clamp(sc[1], 0.05, 24, 1), clamp(sc[2], 0.05, 16, 1));
+          parentNode.add(inst);
+          this._attachSafeAnim(inst, spec.anim, anims, [px, py, pz], inGroup);
 
-          this.compileScultaGlb(String(spec.pipe).slice(0, 8000), {})
-            .then((bytes) => {
-              if (this.disposed) return;
-              this.gltfLoader.parse(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '', (gltf) => {
-                const root = gltf.scene || new THREE.Group();
-                root.traverse((n) => {
-                  if (n.isMesh) {
-                    n.castShadow = true;
-                    n.receiveShadow = true;
-                  }
-                });
-                holder.add(root);
-              });
-            })
-            .catch(() => {});
-
-          this._attachSafeAnim(holder, spec.anim, anims, [px, py, pz]);
+          const allowSolid = !parentAnimated && !spec.anim;
+          for (const child of tpl.slice(0, 16)) {
+            this._spawnPrimitive(inst, child, anims, {
+              data,
+              accent,
+              allowSolid,
+              localSpace: true,
+              counters,
+            });
+          }
           continue;
         }
 
-        const matSpec = data?.unsaved
-          ? { ...spec, opacity: Math.min(spec.opacity ?? 1, 0.72), emissive: spec.emissive || '#f59e0b', emissiveIntensity: Math.max(spec.emissiveIntensity ?? 0, 0.35) }
-          : spec;
-        const mesh = new THREE.Mesh(this._getGeo(kind), this._getMat(matSpec));
-        mesh.position.set(px, py, pz);
-        if (Array.isArray(spec.rot)) {
-          mesh.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0);
-        }
-        const sc = Array.isArray(spec.scale) ? spec.scale : [1, 1, 1];
-        mesh.scale.set(clamp(sc[0], 0.05, 16, 1), clamp(sc[1], 0.05, 24, 1), clamp(sc[2], 0.05, 16, 1));
-        mesh.castShadow = !data?.unsaved;
-        mesh.receiveShadow = true;
-        mesh.userData.solid = !data?.unsaved && !spec.anim && !spec.wireframe && (spec.opacity ?? 1) >= 0.8 &&
-          ['box','roundedbox','cylinder'].includes(kind);
-        group.add(mesh);
-
-        this._attachSafeAnim(mesh, spec.anim, anims, [px, py, pz]);
+        this._spawnPrimitive(parentNode, spec, anims, {
+          data,
+          accent,
+          allowSolid: !parentAnimated,
+          localSpace: inGroup,
+          counters,
+        });
       }
     }
 
     return { group, anims };
   }
 
-  _attachSafeAnim(obj, anim, anims, basePos) {
+  _attachSafeAnim(obj, anim, anims, basePos, localSpace = false) {
     if (!anim || typeof anim !== 'object') return;
     const kind = String(anim.kind || anim.type || '').toLowerCase();
     const speed = clamp(anim.speed, -6, 6, 1.0);
     const amp = clamp(anim.amp, 0, 4, 0.45);
     const axis = String(anim.axis || 'y').toLowerCase();
+    const phase = clamp(anim.phase, -6.3, 6.3, 0);
+    const minY = localSpace ? -PLOT_HALF : 0;
+    const maxY = localSpace ? PLOT_HALF : PLOT_MAX_Y;
+    const baseRotX = obj.rotation.x;
+    const baseRotY = obj.rotation.y;
+    const baseRotZ = obj.rotation.z;
 
     if (kind === 'spin') {
       const bobAmp = clamp(anim.bob, 0, 3, 0);
+      if (phase !== 0) {
+        if (axis === 'x') obj.rotation.x += phase;
+        else if (axis === 'z') obj.rotation.z += phase;
+        else obj.rotation.y += phase;
+      }
       anims.push((dt, t) => {
         if (axis === 'x') obj.rotation.x += dt * speed;
         else if (axis === 'z') obj.rotation.z += dt * speed;
         else obj.rotation.y += dt * speed;
-        if (bobAmp > 0) obj.position.y = clamp(basePos[1] + Math.sin(t * 1.6) * bobAmp, 0, PLOT_MAX_Y);
+        if (bobAmp > 0) obj.position.y = clamp(basePos[1] + Math.sin(t * 1.6 + phase) * bobAmp, minY, maxY);
       });
     } else if (kind === 'bob' || kind === 'bounce') {
       anims.push((_, t) => {
-        const wave = kind === 'bounce' ? Math.abs(Math.sin(t * speed)) : Math.sin(t * speed);
-        obj.position.y = clamp(basePos[1] + wave * amp, 0, PLOT_MAX_Y);
+        const wave = kind === 'bounce' ? Math.abs(Math.sin(t * speed + phase)) : Math.sin(t * speed + phase);
+        obj.position.y = clamp(basePos[1] + wave * amp, minY, maxY);
       });
     } else if (kind === 'orbit') {
       const r = clamp(anim.radius, 0.5, 12, 3.0);
       anims.push((_, t) => {
-        obj.position.x = clamp(basePos[0] + Math.cos(t * speed) * r, -PLOT_HALF, PLOT_HALF);
-        obj.position.z = clamp(basePos[2] + Math.sin(t * speed) * r, -PLOT_HALF, PLOT_HALF);
+        obj.position.x = clamp(basePos[0] + Math.cos(t * speed + phase) * r, -PLOT_HALF, PLOT_HALF);
+        obj.position.z = clamp(basePos[2] + Math.sin(t * speed + phase) * r, -PLOT_HALF, PLOT_HALF);
       });
     } else if (kind === 'sway') {
+      const swayAmp = clamp(amp, 0.05, 0.8, 0.25);
       anims.push((_, t) => {
-        obj.rotation.z = Math.sin(t * speed) * clamp(amp, 0.05, 0.8, 0.25);
+        const delta = Math.sin(t * speed + phase) * swayAmp;
+        if (axis === 'x') obj.rotation.x = baseRotX + delta;
+        else if (axis === 'z') obj.rotation.z = baseRotZ + delta;
+        else obj.rotation.y = baseRotY + delta;
       });
     } else if (kind === 'pulse') {
       const bx = obj.scale.x, by = obj.scale.y, bz = obj.scale.z;
       anims.push((_, t) => {
-        const f = 1 + Math.sin(t * speed * 2) * clamp(amp, 0.02, 0.35, 0.12);
+        const f = 1 + Math.sin(t * speed * 2 + phase) * clamp(amp, 0.02, 0.35, 0.12);
         obj.scale.set(bx * f, by * f, bz * f);
       });
     }
+  }
+
+  captureScreenshot({
+    x = null,
+    y = null,
+    z = null,
+    lookAt = null,
+    fov = 58,
+    width = 640,
+    height = 360,
+    quality = 0.78,
+    build = null,
+  } = {}) {
+    if (!this.THREE || !this.scene || !this.renderer || !this.camera) {
+      throw Object.assign(new Error('3D renderer not ready'), { status: 503, retryable: true });
+    }
+    const THREE = this.THREE;
+    const outW = Math.round(clamp(width, 160, 1280, 640));
+    const outH = Math.round(clamp(height, 120, 720, 360));
+    const outFov = clamp(fov, 25, 100, 58);
+    const outQ = clamp(quality, 0.35, 0.92, 0.78);
+
+    const hasXZ = Number.isFinite(x) && Number.isFinite(z);
+    const hasY = Number.isFinite(y);
+    const validLookAt = Array.isArray(lookAt) && lookAt.length === 3 && lookAt.every((n) => Number.isFinite(n))
+      ? lookAt.map(Number)
+      : null;
+
+    let camPos;
+    let target;
+
+    const buildBounds = build ? computeBuildBounds(build) : null;
+    const buildCenter = buildBounds
+      ? [
+          (buildBounds.min[0] + buildBounds.max[0]) / 2,
+          Math.max(0.8, (buildBounds.min[1] + buildBounds.max[1]) / 2),
+          (buildBounds.min[2] + buildBounds.max[2]) / 2,
+        ]
+      : build?.at
+        ? [build.at[0], 2.2, build.at[1]]
+        : null;
+
+    if (build && !hasXZ) {
+      const dx = buildBounds ? Math.max(2, buildBounds.max[0] - buildBounds.min[0]) : 6;
+      const dy = buildBounds ? Math.max(2, buildBounds.max[1] - buildBounds.min[1]) : 4;
+      const dz = buildBounds ? Math.max(2, buildBounds.max[2] - buildBounds.min[2]) : 6;
+      const radius = Math.max(2.5, Math.hypot(dx, dy, dz) * 0.55);
+      const vFovRad = (outFov * Math.PI) / 180;
+      const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * (outW / outH));
+      const dist = Math.min(110, Math.max(5.5, (radius / Math.sin(Math.min(vFovRad, hFovRad) / 2)) * 1.1));
+      target = validLookAt || buildCenter;
+      camPos = [
+        target[0] + dist * 0.58,
+        hasY ? clamp(y, 0.4, 140, 6) : Math.max(2.2, target[1] + dist * 0.42),
+        target[2] + dist * 0.72,
+      ];
+    } else if (hasXZ) {
+      if (validLookAt) {
+        camPos = [x, hasY ? clamp(y, 0.4, 140, 6) : 6, z];
+        target = validLookAt;
+      } else if (buildCenter) {
+        camPos = [x, hasY ? clamp(y, 0.4, 140, 6) : Math.max(2.4, buildCenter[1] + 4), z];
+        target = buildCenter;
+      } else if (hasY) {
+        camPos = [x, clamp(y, 0.4, 140, 6), z];
+        target = [x, Math.max(0.5, camPos[1] - 2.5), z - 12];
+      } else {
+        target = [x, 2, z];
+        camPos = [x + 12, 8.5, z + 14];
+      }
+    } else {
+      camPos = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
+      if (validLookAt) {
+        target = validLookAt;
+      } else {
+        const dir = new THREE.Vector3(0, 0, -1);
+        if (typeof this.camera.getWorldDirection === 'function') {
+          this.camera.getWorldDirection(dir);
+        }
+        target = [camPos[0] + dir.x * 14, camPos[1] + dir.y * 14, camPos[2] + dir.z * 14];
+      }
+    }
+
+    const origGx = this.focusGx;
+    const origGz = this.focusGz;
+    const targetGx = Math.round(target[0] / PLOT_STRIDE);
+    const targetGz = Math.round(target[2] / PLOT_STRIDE);
+    const movedFocus = Math.max(Math.abs(targetGx - origGx), Math.abs(targetGz - origGz)) > 1;
+
+    const origGround = this.groundPlane ? this.groundPlane.position.clone() : null;
+    const origGrid = this.worldGrid ? this.worldGrid.position.clone() : null;
+    const origKeyPos = this.keyLight ? this.keyLight.position.clone() : null;
+    const origKeyTarget = this.keyLight?.target ? this.keyLight.target.position.clone() : null;
+
+    const shotCam = new THREE.PerspectiveCamera(outFov, outW / outH, 0.1, 420);
+    shotCam.position.set(camPos[0], camPos[1], camPos[2]);
+    shotCam.lookAt(target[0], target[1], target[2]);
+    shotCam.updateMatrixWorld(true);
+
+    let dataUrl = '';
+    try {
+      if (movedFocus) {
+        this.focusGx = targetGx;
+        this.focusGz = targetGz;
+        this._syncRenderedRing();
+        const fx = targetGx * PLOT_STRIDE;
+        const fz = targetGz * PLOT_STRIDE;
+        if (this.groundPlane) this.groundPlane.position.set(fx, -0.06, fz);
+        if (this.worldGrid) this.worldGrid.position.set(fx, -0.02, fz);
+        if (this.keyLight) {
+          this.keyLight.position.set(fx + 24, 42, fz + 28);
+          this.keyLight.target.position.set(fx, 0, fz);
+        }
+      }
+
+      this.renderer.render(this.scene, shotCam);
+      const dom = this.renderer.domElement;
+      const srcW = dom?.width || outW;
+      const srcH = dom?.height || outH;
+
+      if (typeof document !== 'undefined' && typeof document.createElement === 'function' && dom) {
+        const off = document.createElement('canvas');
+        off.width = outW;
+        off.height = outH;
+        const ctx = off.getContext('2d');
+        if (ctx && typeof ctx.drawImage === 'function') {
+          ctx.drawImage(dom, 0, 0, srcW, srcH, 0, 0, outW, outH);
+          let q = outQ;
+          dataUrl = off.toDataURL('image/jpeg', q);
+          if (dataUrl.length > 360_000) {
+            q = Math.min(q, 0.6);
+            dataUrl = off.toDataURL('image/jpeg', q);
+          }
+          if (dataUrl.length > 360_000) {
+            dataUrl = off.toDataURL('image/jpeg', 0.45);
+          }
+        }
+      }
+      if (!dataUrl && typeof dom?.toDataURL === 'function') {
+        dataUrl = dom.toDataURL('image/jpeg', outQ);
+      }
+      if (!dataUrl || !dataUrl.includes(',')) {
+        throw Object.assign(new Error('Could not encode WebGL screenshot'), { status: 500 });
+      }
+    } finally {
+      if (movedFocus) {
+        this.focusGx = origGx;
+        this.focusGz = origGz;
+        this._syncRenderedRing();
+        if (origGround && this.groundPlane) this.groundPlane.position.copy(origGround);
+        if (origGrid && this.worldGrid) this.worldGrid.position.copy(origGrid);
+        if (origKeyPos && this.keyLight) this.keyLight.position.copy(origKeyPos);
+        if (origKeyTarget && this.keyLight?.target) this.keyLight.target.position.copy(origKeyTarget);
+      }
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+    const round3 = (n) => Math.round(n * 1000) / 1000;
+    return {
+      mime: 'image/jpeg',
+      base64,
+      width: outW,
+      height: outH,
+      bytes: Math.floor((base64.length * 3) / 4),
+      camera: {
+        position: camPos.map(round3),
+        lookAt: target.map(round3),
+        fov: outFov,
+      },
+    };
   }
 
   // ---------- Spatial WebSocket Chunk Sharding + World Index ----------

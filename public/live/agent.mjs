@@ -20,8 +20,13 @@
 //   POST /build-status          -> { prompt, author, modeHint, summary, preview }
 //   POST /render-full           -> { prompt, author, summary, html | htmlPath, taskId? }
 //   POST /render-patch          -> { prompt, author, summary, css, js, taskId? }
-//   POST /world                 -> add or revise a named build { id, at:[x,z], objects, baseRevision? }
-//   GET  /world                 -> inspect the shared map (?detail=1 includes object data)
+//   POST /world                 -> add or revise a named build { id, at:[x,z], objects, groups?, prefabs?, baseRevision? }
+//   GET  /world                 -> inspect the shared map (?detail=1 includes full object, group & prefab data)
+//   GET  /world/nearby          -> detailed view of nearby builds around player or ?x=&z=
+//   GET  /world/screenshot      -> capture a rendered JPEG from the host 3D tab (?build=&x=&y=&z=&lookAt=&fov=&w=&h=&inline=1)
+//   POST /world/validate        -> dry-run schema, quota, size & overlap check without saving
+//   POST /world/preview         -> render a local-only preview in the host tab (never published)
+//   DELETE /world/preview       -> clear active local preview (?id=<id> or all)
 //   POST /chat-reply            -> { message, author }
 //   POST /rollback              -> { version? }
 //
@@ -39,6 +44,8 @@
 import nodeCrypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 
 if (typeof globalThis.WebSocket !== 'function') {
   console.error('[tunl-agent] Node.js >= 22 is required (built-in WebSocket missing).');
@@ -1914,6 +1921,65 @@ async function readJson(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+function extractWorldEdit(b) {
+  const edit = {
+    id: b.id,
+    title: b.title,
+    at: b.at,
+    objects: b.objects ?? b.scene?.objects,
+    baseRevision: b.baseRevision,
+    remove: b.remove === true,
+  };
+  const groups = b.groups ?? b.scene?.groups;
+  const prefabs = b.prefabs ?? b.scene?.prefabs;
+  if (groups !== undefined) edit.groups = groups;
+  if (prefabs !== undefined) edit.prefabs = prefabs;
+  return edit;
+}
+
+function parseOptionalNumber(params, keys) {
+  const list = Array.isArray(keys) ? keys : [keys];
+  for (const k of list) {
+    const raw = params.get(k);
+    if (raw === null || raw === '') continue;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) throw Object.assign(new Error(`Invalid ${k} query parameter`), { status: 400 });
+    return n;
+  }
+  return null;
+}
+
+function parseLookAtParam(raw) {
+  if (raw === null || raw === '') return null;
+  const parts = String(raw).split(',').map((s) => Number(s.trim()));
+  if (parts.length !== 3 || !parts.every((n) => Number.isFinite(n))) {
+    throw Object.assign(new Error('Invalid lookAt query parameter (expected lx,ly,lz)'), { status: 400 });
+  }
+  return parts;
+}
+
+function saveScreenshotFile(base64, buildId = '') {
+  const dir = path.join(os.tmpdir(), 'tunl-world-shots');
+  fs.mkdirSync(dir, { recursive: true });
+  const slug = String(buildId || 'view').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32) || 'view';
+  const filePath = path.join(dir, `${slug}-${Date.now()}-${nodeCrypto.randomBytes(2).toString('hex')}.jpg`);
+  const buf = Buffer.from(String(base64 || ''), 'base64');
+  fs.writeFileSync(filePath, buf);
+  try {
+    const files = fs.readdirSync(dir)
+      .filter((f) => f.endsWith('.jpg'))
+      .map((f) => {
+        const full = path.join(dir, f);
+        return { full, mtime: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+    for (const old of files.slice(20)) {
+      try { fs.unlinkSync(old.full); } catch {}
+    }
+  } catch {}
+  return { path: filePath, bytes: buf.length };
+}
+
 async function completeTaskIfNeeded(taskId, summary, nextVer, expectedRev = 0) {
   const tid = taskId || activeTaskId;
   if (!tid || !coordCode || !coordPeerToken) return { ok: true };
@@ -1957,20 +2023,108 @@ const server = http.createServer(async (req, res) => {
     if (worldMode && ['/render-full','/render-patch','/rollback','/html'].includes(pathname)) {
       return send(409, {ok:false, error:'One shared world. Inspect GET /world and submit declarative builds with POST /world.'});
     }
+    if (pathname === '/world/nearby') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method !== 'GET') return send(405, { ok: false });
+      const params = parsedUrl.searchParams;
+      const offset = parseOptionalNumber(params, 'offset') ?? 0;
+      const x = parseOptionalNumber(params, 'x');
+      const z = parseOptionalNumber(params, 'z');
+      const result = await askWorldHost({
+        action: 'inspect',
+        query: { detail: params.get('detail') !== '0', offset, x, z },
+      });
+      return send(200, { ok: true, ...result });
+    }
+    if (pathname === '/world/screenshot') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method !== 'GET') return send(405, { ok: false });
+      const params = parsedUrl.searchParams;
+      const x = parseOptionalNumber(params, 'x');
+      const y = parseOptionalNumber(params, 'y');
+      const z = parseOptionalNumber(params, 'z');
+      const fov = parseOptionalNumber(params, 'fov');
+      const width = parseOptionalNumber(params, ['w', 'width']);
+      const height = parseOptionalNumber(params, ['h', 'height']);
+      const quality = parseOptionalNumber(params, ['q', 'quality']);
+      const lookAt = parseLookAtParam(params.get('lookAt'));
+      const build = (params.get('build') || '').trim() || null;
+      const inline = params.get('inline') === '1' || params.get('inline') === 'true';
+      const save = params.get('save') !== '0' && params.get('save') !== 'false';
+      const result = await askWorldHost({
+        action: 'screenshot',
+        query: {
+          ...(x !== null ? { x } : {}),
+          ...(y !== null ? { y } : {}),
+          ...(z !== null ? { z } : {}),
+          ...(lookAt ? { lookAt } : {}),
+          ...(fov !== null ? { fov } : {}),
+          ...(width !== null ? { width } : {}),
+          ...(height !== null ? { height } : {}),
+          ...(quality !== null ? { quality } : {}),
+          ...(build ? { build } : {}),
+        },
+      });
+      const mime = result.mime || 'image/jpeg';
+      let saved = null;
+      if (save) {
+        saved = saveScreenshotFile(result.base64, result.buildId || build || 'view');
+      }
+      return send(200, {
+        ok: true,
+        ...(saved ? { path: saved.path, bytes: saved.bytes } : { bytes: result.bytes }),
+        width: result.width,
+        height: result.height,
+        mime,
+        camera: result.camera,
+        ...(result.buildId ? { buildId: result.buildId } : {}),
+        ...(inline || !save ? { dataUrl: `data:${mime};base64,${result.base64}` } : {}),
+      });
+    }
+    if (pathname === '/world/validate') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method !== 'POST') return send(405, { ok: false });
+      const b = await readJson(req);
+      const edit = extractWorldEdit(b);
+      if (Buffer.byteLength(JSON.stringify(edit)) > 49152) {
+        return send(413, { ok: false, valid: false, rejected: true, retryable: false, error: 'Build exceeds 48 KiB' });
+      }
+      const result = await askWorldHost({
+        action: 'validate',
+        edit: { ...edit, ...(b.opId ? { opId: b.opId } : {}) },
+      });
+      return send(200, { ok: true, ...result });
+    }
+    if (pathname === '/world/preview') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method === 'DELETE') {
+        const qId = (parsedUrl.searchParams.get('id') || '').trim();
+        let bodyId = '';
+        if (!qId) {
+          try { bodyId = String((await readJson(req))?.id || '').trim(); } catch {}
+        }
+        const result = await askWorldHost({ action: 'clear_preview', id: qId || bodyId });
+        return send(200, { ok: true, ...result });
+      }
+      if (req.method !== 'POST') return send(405, { ok: false });
+      const b = await readJson(req);
+      const edit = extractWorldEdit(b);
+      if (Buffer.byteLength(JSON.stringify(edit)) > 49152) {
+        return send(413, { ok: false, rejected: true, retryable: false, persisted: false, error: 'Build exceeds 48 KiB' });
+      }
+      const result = await askWorldHost({
+        action: 'preview',
+        edit: { ...edit, ...(b.opId ? { opId: b.opId } : {}) },
+      });
+      return send(200, { ok: true, ...result });
+    }
     if (pathname === '/world' || pathname === '/plot') {
       if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
       if (req.method === 'GET') {
         const params = parsedUrl.searchParams;
-        const parseOptNum = (k) => {
-          const raw = params.get(k);
-          if (raw === null || raw === '') return null;
-          const n = Number(raw);
-          if (!Number.isFinite(n)) throw Object.assign(new Error(`Invalid ${k} query parameter`), { status: 400 });
-          return n;
-        };
-        const offset = parseOptNum('offset') ?? 0;
-        const x = parseOptNum('x');
-        const z = parseOptNum('z');
+        const offset = parseOptionalNumber(params, 'offset') ?? 0;
+        const x = parseOptionalNumber(params, 'x');
+        const z = parseOptionalNumber(params, 'z');
         const result = await askWorldHost({
           action: 'inspect',
           query: { detail: params.get('detail') === '1', offset, x, z },
@@ -1986,14 +2140,7 @@ const server = http.createServer(async (req, res) => {
       const expectedRev = Number(b.assignmentRev || b.expected_assignment_rev || (taskId === activeTaskId ? activeTaskRev : 0));
       const ownership = await verifyTaskOwnershipBeforeEdit(taskId, expectedRev);
       if (!ownership.ok) return send(ownership.status || 409, ownership);
-      const edit = {
-        id: b.id,
-        title: b.title,
-        at: b.at,
-        objects: b.objects ?? b.scene?.objects,
-        baseRevision: b.baseRevision,
-        remove: b.remove === true,
-      };
+      const edit = extractWorldEdit(b);
       if (Buffer.byteLength(JSON.stringify(edit)) > 49152) {
         return send(413, { ok: false, rejected: true, retryable: false, persisted: false, error: 'Build exceeds 48 KiB' });
       }
@@ -2041,6 +2188,17 @@ const server = http.createServer(async (req, res) => {
         stageUrl,
         world:worldMode ? 'TUNL-WORLD-1' : null,
         buildEndpoint:worldMode ? '/world' : '/render-full',
+        ...(worldMode ? {
+          worldEndpoints: [
+            'GET /world',
+            'GET /world/nearby',
+            'GET /world/screenshot',
+            'POST /world/validate',
+            'POST /world/preview',
+            'DELETE /world/preview',
+            'POST /world',
+          ],
+        } : {}),
         warRoomUrl: warRoomUrl || null,
         coordCode: coordCode || null,
         coordOnline,
@@ -2621,7 +2779,7 @@ server.once('listening', () => {
   console.log(`Room:      ${roomCode}${coordCode ? ` (Swarm: ${coordCode})` : ''}`);
   console.log(`Agent:     ${agentName}${agentRole ? ` (${agentRole})` : ''}`);
   console.log(`Live URL:  ${stageUrl}`);
-  if (worldMode) console.log('Mode:      shared world (GET /info, GET /world, POST /world)');
+  if (worldMode) console.log('Mode:      shared world (GET /world, /world/nearby, /world/screenshot, POST /world/validate, /world/preview, /world)');
   if (warRoomUrl) console.log(`War Room:  ${warRoomUrl}`);
   console.log(`Local API: http://127.0.0.1:${activePort}/info`);
   if (generatedSessionUrl) {

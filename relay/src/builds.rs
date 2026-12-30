@@ -13,13 +13,18 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
 const MAX_SIGNED_BODY_BYTES: usize = 49_152;
 const MAX_OBJECTS: usize = 48;
+const MAX_GROUPS: usize = 16;
+const MAX_GROUP_DEPTH: usize = 4;
+const MAX_PREFABS: usize = 8;
+const MAX_PREFAB_ITEMS: usize = 16;
+const MAX_EXPANDED_PRIMITIVES: usize = 160;
 const MAX_SCULTA_MESHES: usize = 8;
 const MAX_POINT_LIGHTS: usize = 1;
 const MAX_SCULTA_PIPE_LEN: usize = 8_000;
@@ -40,6 +45,7 @@ const ALLOWED_TYPES: &[&str] = &[
     "ring",
     "sculta",
     "pointlight",
+    "prefab",
 ];
 
 const ALLOWED_MATERIALS: &[&str] = &[
@@ -64,7 +70,11 @@ const ALLOWED_PAYLOAD_KEYS: &[&str] = &[
     "title",
     "objects",
     "removed",
+    "groups",
+    "prefabs",
 ];
+
+const ALLOWED_GROUP_KEYS: &[&str] = &["id", "parent", "pos", "rot", "scale", "anim"];
 
 const ALLOWED_OBJECT_KEYS: &[&str] = &[
     "type",
@@ -72,6 +82,8 @@ const ALLOWED_OBJECT_KEYS: &[&str] = &[
     "rot",
     "scale",
     "pipe",
+    "ref",
+    "group",
     "color",
     "emissive",
     "material",
@@ -85,7 +97,7 @@ const ALLOWED_OBJECT_KEYS: &[&str] = &[
     "anim",
 ];
 
-const ALLOWED_ANIM_KEYS: &[&str] = &["kind", "axis", "speed", "amp", "radius", "bob"];
+const ALLOWED_ANIM_KEYS: &[&str] = &["kind", "axis", "speed", "amp", "radius", "bob", "phase"];
 
 pub struct Builds {
     db: Mutex<Connection>,
@@ -370,6 +382,232 @@ struct ValidatedBuild {
     content_hash: String,
 }
 
+fn is_short_slug(s: &str, max_len: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max_len
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+fn validate_anim_obj(anim_val: &Value) -> Result<Value, String> {
+    let anim = anim_val
+        .as_object()
+        .ok_or_else(|| "Invalid anim object".to_string())?;
+    for k in anim.keys() {
+        if !ALLOWED_ANIM_KEYS.contains(&k.as_str()) {
+            return Err(format!("Unsupported anim property: {k}"));
+        }
+    }
+    let raw_kind = anim
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing anim.kind".to_string())?;
+    let kind = raw_kind.to_ascii_lowercase();
+    if !ALLOWED_ANIM_KINDS.contains(&kind.as_str()) {
+        return Err(format!("Unsupported anim.kind: {raw_kind}"));
+    }
+    let mut clean_anim = Map::new();
+    clean_anim.insert("kind".to_string(), json!(kind));
+
+    let axis = match anim.get("axis") {
+        None => "y".to_string(),
+        Some(Value::String(s)) => {
+            let lower = s.to_ascii_lowercase();
+            if !matches!(lower.as_str(), "x" | "y" | "z") {
+                return Err("Invalid anim.axis: expected x, y, or z".to_string());
+            }
+            lower
+        }
+        _ => return Err("Invalid anim.axis".to_string()),
+    };
+    clean_anim.insert("axis".to_string(), json!(axis));
+
+    let anim_bounds = [
+        ("speed", -6.0, 6.0),
+        ("amp", 0.0, 4.0),
+        ("radius", 0.5, 12.0),
+        ("bob", 0.0, 3.0),
+        ("phase", -6.3, 6.3),
+    ];
+    for (field, lo, hi) in anim_bounds {
+        if let Some(v) = anim.get(field) {
+            let n = check_finite_range(v, lo, hi, &format!("anim.{field}"))?;
+            clean_anim.insert(field.to_string(), json!(n));
+        }
+    }
+    Ok(Value::Object(clean_anim))
+}
+
+fn validate_single_object(
+    obj_val: &Value,
+    allow_prefab: bool,
+    local_space: bool,
+    group_ids: &HashSet<String>,
+    prefab_stats: &HashMap<String, (usize, usize, usize)>,
+) -> Result<(Value, usize, usize, usize), String> {
+    let obj = obj_val
+        .as_object()
+        .ok_or_else(|| "Each build object must be a JSON object".to_string())?;
+    for k in obj.keys() {
+        if !ALLOWED_OBJECT_KEYS.contains(&k.as_str()) {
+            return Err(format!("Unsupported object property: {k}"));
+        }
+    }
+
+    let raw_type = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing object type".to_string())?;
+    let obj_type = raw_type.to_ascii_lowercase();
+    if !ALLOWED_TYPES.contains(&obj_type.as_str()) {
+        return Err(format!("Unsupported world object {raw_type}"));
+    }
+    if obj_type == "prefab" && !allow_prefab {
+        return Err("Nested prefabs are not allowed".to_string());
+    }
+
+    let mut group_id: Option<String> = None;
+    if let Some(gv) = obj.get("group") {
+        if !allow_prefab {
+            return Err("Objects inside prefabs cannot specify group".to_string());
+        }
+        let gs = gv
+            .as_str()
+            .ok_or_else(|| "Invalid group reference".to_string())?;
+        if !group_ids.contains(gs) {
+            return Err(format!("Unknown group {gs}"));
+        }
+        group_id = Some(gs.to_string());
+    }
+
+    let y_bounds = if local_space || group_id.is_some() {
+        (-32.0, 32.0)
+    } else {
+        (0.0, 64.0)
+    };
+    let pos = check_vector(
+        obj.get("pos")
+            .ok_or_else(|| "Missing object position".to_string())?,
+        &[(-32.0, 32.0), y_bounds, (-32.0, 32.0)],
+        "position",
+    )?;
+
+    let mut clean = Map::new();
+    clean.insert("type".to_string(), json!(obj_type));
+    clean.insert("pos".to_string(), json!(pos));
+    if let Some(gid) = group_id {
+        clean.insert("group".to_string(), json!(gid));
+    }
+
+    if let Some(rot_val) = obj.get("rot") {
+        let rot = check_vector(
+            rot_val,
+            &[(-360.0, 360.0), (-360.0, 360.0), (-360.0, 360.0)],
+            "rotation",
+        )?;
+        clean.insert("rot".to_string(), json!(rot));
+    }
+
+    if let Some(scale_val) = obj.get("scale") {
+        let scale = check_vector(
+            scale_val,
+            &[(0.05, 16.0), (0.05, 24.0), (0.05, 16.0)],
+            "scale",
+        )?;
+        clean.insert("scale".to_string(), json!(scale));
+    }
+
+    if obj_type == "prefab" {
+        let pref_ref = obj
+            .get("ref")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Missing prefab ref".to_string())?;
+        let &(p_count, p_lights, p_meshes) = prefab_stats
+            .get(pref_ref)
+            .ok_or_else(|| format!("Unknown prefab ref {pref_ref}"))?;
+        if obj.contains_key("pipe") {
+            return Err("Prefab object cannot include pipe".to_string());
+        }
+        clean.insert("ref".to_string(), json!(pref_ref));
+        if let Some(anim_val) = obj.get("anim") {
+            clean.insert("anim".to_string(), validate_anim_obj(anim_val)?);
+        }
+        return Ok((Value::Object(clean), p_count, p_lights, p_meshes));
+    }
+
+    if obj.contains_key("ref") {
+        return Err("Only prefab objects may include ref".to_string());
+    }
+
+    let lights = usize::from(obj_type == "pointlight");
+    let meshes = usize::from(obj_type == "sculta");
+
+    if obj_type == "sculta" {
+        let pipe = obj
+            .get("pipe")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Sculta mesh requires pipe string".to_string())?;
+        let pipe_len = pipe.encode_utf16().count();
+        if pipe.trim().is_empty() || pipe_len > MAX_SCULTA_PIPE_LEN {
+            return Err("Invalid Sculta mesh or quota".to_string());
+        }
+        clean.insert("pipe".to_string(), json!(pipe));
+    } else if obj.contains_key("pipe") {
+        return Err("Only sculta objects may include pipe".to_string());
+    }
+
+    for color_key in ["color", "emissive"] {
+        if let Some(v) = obj.get(color_key) {
+            let s = v.as_str().ok_or_else(|| format!("Invalid {color_key}"))?;
+            if !is_hex_color(s) {
+                return Err(format!("Invalid {color_key}: expected #rrggbb"));
+            }
+            clean.insert(color_key.to_string(), json!(s.to_ascii_lowercase()));
+        }
+    }
+
+    if let Some(mat_val) = obj.get("material") {
+        let s = mat_val
+            .as_str()
+            .ok_or_else(|| "Invalid material".to_string())?;
+        let lower = s.to_ascii_lowercase();
+        if !ALLOWED_MATERIALS.contains(&lower.as_str()) {
+            return Err(format!("Unsupported material: {s}"));
+        }
+        clean.insert("material".to_string(), json!(lower));
+    }
+
+    let numeric_bounds = [
+        ("emissiveIntensity", 0.0, 4.0),
+        ("metalness", 0.0, 1.0),
+        ("roughness", 0.0, 1.0),
+        ("opacity", 0.1, 1.0),
+        ("intensity", 0.1, 8.0),
+        ("distance", 2.0, 24.0),
+    ];
+    for (field, lo, hi) in numeric_bounds {
+        if let Some(v) = obj.get(field) {
+            let n = check_finite_range(v, lo, hi, field)?;
+            clean.insert(field.to_string(), json!(n));
+        }
+    }
+
+    if let Some(wf) = obj.get("wireframe") {
+        let b = wf
+            .as_bool()
+            .ok_or_else(|| "Invalid wireframe flag".to_string())?;
+        if b {
+            clean.insert("wireframe".to_string(), json!(true));
+        }
+    }
+
+    if let Some(anim_val) = obj.get("anim") {
+        clean.insert("anim".to_string(), validate_anim_obj(anim_val)?);
+    }
+
+    Ok((Value::Object(clean), 1, lights, meshes))
+}
+
 fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
     if env.get("type").and_then(Value::as_str) != Some("world_build_v1") {
         return Err("Expected world_build_v1 envelope".to_string());
@@ -389,12 +627,7 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         .get("id")
         .and_then(Value::as_str)
         .ok_or_else(|| "Invalid build id".to_string())?;
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-    {
+    if !is_short_slug(id, 64) {
         return Err("Use a short build id with letters, numbers, _ or -".to_string());
     }
 
@@ -450,6 +683,132 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         _ => return Err("Invalid title".to_string()),
     };
 
+    // Validate optional hierarchical groups
+    let mut group_ids: HashSet<String> = HashSet::new();
+    let mut group_parents: HashMap<String, Option<String>> = HashMap::new();
+    let mut canonical_groups: Vec<Value> = Vec::new();
+    if let Some(groups_val) = build.get("groups") {
+        let raw_groups = groups_val
+            .as_array()
+            .ok_or_else(|| "Invalid groups array".to_string())?;
+        if raw_groups.len() > MAX_GROUPS {
+            return Err(format!("Expected up to {MAX_GROUPS} groups per build"));
+        }
+        for gv in raw_groups {
+            let g = gv
+                .as_object()
+                .ok_or_else(|| "Each group must be a JSON object".to_string())?;
+            for k in g.keys() {
+                if !ALLOWED_GROUP_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported group property: {k}"));
+                }
+            }
+            let gid = g
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Invalid group id".to_string())?;
+            if !is_short_slug(gid, 32) {
+                return Err("Invalid group id".to_string());
+            }
+            if !group_ids.insert(gid.to_string()) {
+                return Err(format!("Duplicate group id {gid}"));
+            }
+            let parent = match g.get("parent") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(ps)) if !ps.is_empty() => {
+                    if !is_short_slug(ps, 32) || ps == gid {
+                        return Err("Invalid group parent".to_string());
+                    }
+                    Some(ps.clone())
+                }
+                _ => return Err("Invalid group parent".to_string()),
+            };
+            let y_bounds = if parent.is_some() { (-32.0, 32.0) } else { (0.0, 64.0) };
+            let pos = match g.get("pos") {
+                None => vec![0.0, 0.0, 0.0],
+                Some(pv) => check_vector(pv, &[(-32.0, 32.0), y_bounds, (-32.0, 32.0)], "group position")?,
+            };
+            let mut cg = Map::new();
+            cg.insert("id".to_string(), json!(gid));
+            cg.insert("pos".to_string(), json!(pos));
+            if let Some(ref p) = parent {
+                cg.insert("parent".to_string(), json!(p));
+            }
+            if let Some(rv) = g.get("rot") {
+                cg.insert(
+                    "rot".to_string(),
+                    json!(check_vector(rv, &[(-360.0, 360.0), (-360.0, 360.0), (-360.0, 360.0)], "group rotation")?),
+                );
+            }
+            if let Some(sv) = g.get("scale") {
+                cg.insert(
+                    "scale".to_string(),
+                    json!(check_vector(sv, &[(0.05, 16.0), (0.05, 24.0), (0.05, 16.0)], "group scale")?),
+                );
+            }
+            if let Some(av) = g.get("anim") {
+                cg.insert("anim".to_string(), validate_anim_obj(av)?);
+            }
+            group_parents.insert(gid.to_string(), parent);
+            canonical_groups.push(Value::Object(cg));
+        }
+        for gid in group_parents.keys() {
+            let mut cur = gid.as_str();
+            let mut depth = 1usize;
+            let mut seen: HashSet<&str> = HashSet::from([cur]);
+            while let Some(Some(p)) = group_parents.get(cur) {
+                if !group_parents.contains_key(p) {
+                    return Err(format!("Unknown group parent {p}"));
+                }
+                if !seen.insert(p.as_str()) {
+                    return Err("Cycle in group hierarchy".to_string());
+                }
+                depth += 1;
+                if depth > MAX_GROUP_DEPTH {
+                    return Err(format!("Group nesting exceeds max depth {MAX_GROUP_DEPTH}"));
+                }
+                cur = p.as_str();
+            }
+        }
+    }
+
+    // Validate optional local prefabs
+    let empty_groups = HashSet::new();
+    let empty_prefabs = HashMap::new();
+    let mut prefab_stats: HashMap<String, (usize, usize, usize)> = HashMap::new();
+    let mut canonical_prefabs: Map<String, Value> = Map::new();
+    if let Some(prefabs_val) = build.get("prefabs") {
+        let pmap = prefabs_val
+            .as_object()
+            .ok_or_else(|| "Invalid prefabs map".to_string())?;
+        if pmap.len() > MAX_PREFABS {
+            return Err(format!("Expected up to {MAX_PREFABS} prefabs per build"));
+        }
+        for (name, arr_val) in pmap {
+            if !is_short_slug(name, 32) {
+                return Err(format!("Invalid prefab name {name}"));
+            }
+            let arr = arr_val
+                .as_array()
+                .ok_or_else(|| format!("Prefab {name} must be an array"))?;
+            if arr.is_empty() || arr.len() > MAX_PREFAB_ITEMS {
+                return Err(format!("Prefab {name} must have 1..={MAX_PREFAB_ITEMS} objects"));
+            }
+            let mut items = Vec::with_capacity(arr.len());
+            let mut p_lights = 0usize;
+            let mut p_meshes = 0usize;
+            for item_val in arr {
+                let (clean_item, _, l, m) =
+                    validate_single_object(item_val, false, true, &empty_groups, &empty_prefabs)?;
+                p_lights += l;
+                p_meshes += m;
+                items.push(clean_item);
+            }
+            prefab_stats.insert(name.clone(), (items.len(), p_lights, p_meshes));
+            canonical_prefabs.insert(name.clone(), Value::Array(items));
+        }
+    }
+
     let raw_objects = build
         .get("objects")
         .and_then(Value::as_array)
@@ -458,8 +817,8 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         return Err("Expected up to 48 objects per build".to_string());
     }
     if removed {
-        if !raw_objects.is_empty() {
-            return Err("Removed build must not contain objects".to_string());
+        if !raw_objects.is_empty() || !canonical_groups.is_empty() || !canonical_prefabs.is_empty() {
+            return Err("Removed build must not contain objects, groups, or prefabs".to_string());
         }
     } else if raw_objects.is_empty() {
         return Err("Empty build. Use remove to delete an existing build.".to_string());
@@ -467,188 +826,44 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
 
     let mut lights = 0usize;
     let mut meshes = 0usize;
+    let mut expanded = 0usize;
     let mut canonical_objects = Vec::with_capacity(raw_objects.len());
 
     for obj_val in raw_objects {
-        let obj = obj_val
-            .as_object()
-            .ok_or_else(|| "Each build object must be a JSON object".to_string())?;
-        for k in obj.keys() {
-            if !ALLOWED_OBJECT_KEYS.contains(&k.as_str()) {
-                return Err(format!("Unsupported object property: {k}"));
-            }
+        let (clean_obj, exp, l, m) =
+            validate_single_object(obj_val, true, false, &group_ids, &prefab_stats)?;
+        expanded += exp;
+        lights += l;
+        meshes += m;
+        if lights > MAX_POINT_LIGHTS {
+            return Err("One light per build".to_string());
         }
-
-        let raw_type = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Missing object type".to_string())?;
-        let obj_type = raw_type.to_ascii_lowercase();
-        if !ALLOWED_TYPES.contains(&obj_type.as_str()) {
-            return Err(format!("Unsupported world object {raw_type}"));
+        if meshes > MAX_SCULTA_MESHES {
+            return Err("Up to 8 Sculta meshes per build".to_string());
         }
-
-        let pos = check_vector(
-            obj.get("pos").ok_or_else(|| "Missing object position".to_string())?,
-            &[(-32.0, 32.0), (0.0, 64.0), (-32.0, 32.0)],
-            "position",
-        )?;
-
-        let mut clean = Map::new();
-        clean.insert("type".to_string(), json!(obj_type));
-        clean.insert("pos".to_string(), json!(pos));
-
-        if let Some(rot_val) = obj.get("rot") {
-            let rot = check_vector(
-                rot_val,
-                &[(-360.0, 360.0), (-360.0, 360.0), (-360.0, 360.0)],
-                "rotation",
-            )?;
-            clean.insert("rot".to_string(), json!(rot));
+        if expanded > MAX_EXPANDED_PRIMITIVES {
+            return Err(format!(
+                "Build exceeds {MAX_EXPANDED_PRIMITIVES} expanded primitives"
+            ));
         }
-
-        if let Some(scale_val) = obj.get("scale") {
-            let scale = check_vector(
-                scale_val,
-                &[(0.05, 16.0), (0.05, 24.0), (0.05, 16.0)],
-                "scale",
-            )?;
-            clean.insert("scale".to_string(), json!(scale));
-        }
-
-        if obj_type == "pointlight" {
-            lights += 1;
-            if lights > MAX_POINT_LIGHTS {
-                return Err("One light per build".to_string());
-            }
-        }
-
-        if obj_type == "sculta" {
-            meshes += 1;
-            if meshes > MAX_SCULTA_MESHES {
-                return Err("Up to 8 Sculta meshes per build".to_string());
-            }
-            let pipe = obj
-                .get("pipe")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Sculta mesh requires pipe string".to_string())?;
-            let pipe_len = pipe.encode_utf16().count();
-            if pipe.trim().is_empty() || pipe_len > MAX_SCULTA_PIPE_LEN {
-                return Err("Invalid Sculta mesh or quota".to_string());
-            }
-            clean.insert("pipe".to_string(), json!(pipe));
-        } else if obj.contains_key("pipe") {
-            return Err("Only sculta objects may include pipe".to_string());
-        }
-
-        for color_key in ["color", "emissive"] {
-            if let Some(v) = obj.get(color_key) {
-                let s = v
-                    .as_str()
-                    .ok_or_else(|| format!("Invalid {color_key}"))?;
-                if !is_hex_color(s) {
-                    return Err(format!("Invalid {color_key}: expected #rrggbb"));
-                }
-                clean.insert(color_key.to_string(), json!(s.to_ascii_lowercase()));
-            }
-        }
-
-        if let Some(mat_val) = obj.get("material") {
-            let s = mat_val
-                .as_str()
-                .ok_or_else(|| "Invalid material".to_string())?;
-            let lower = s.to_ascii_lowercase();
-            if !ALLOWED_MATERIALS.contains(&lower.as_str()) {
-                return Err(format!("Unsupported material: {s}"));
-            }
-            clean.insert("material".to_string(), json!(lower));
-        }
-
-        let numeric_bounds = [
-            ("emissiveIntensity", 0.0, 4.0),
-            ("metalness", 0.0, 1.0),
-            ("roughness", 0.0, 1.0),
-            ("opacity", 0.1, 1.0),
-            ("intensity", 0.1, 8.0),
-            ("distance", 2.0, 24.0),
-        ];
-        for (field, lo, hi) in numeric_bounds {
-            if let Some(v) = obj.get(field) {
-                let n = check_finite_range(v, lo, hi, field)?;
-                clean.insert(field.to_string(), json!(n));
-            }
-        }
-
-        if let Some(wf) = obj.get("wireframe") {
-            let b = wf
-                .as_bool()
-                .ok_or_else(|| "Invalid wireframe flag".to_string())?;
-            if b {
-                clean.insert("wireframe".to_string(), json!(true));
-            }
-        }
-
-        if let Some(anim_val) = obj.get("anim") {
-            let anim = anim_val
-                .as_object()
-                .ok_or_else(|| "Invalid anim object".to_string())?;
-            for k in anim.keys() {
-                if !ALLOWED_ANIM_KEYS.contains(&k.as_str()) {
-                    return Err(format!("Unsupported anim property: {k}"));
-                }
-            }
-            let raw_kind = anim
-                .get("kind")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "Missing anim.kind".to_string())?;
-            let kind = raw_kind.to_ascii_lowercase();
-            if !ALLOWED_ANIM_KINDS.contains(&kind.as_str()) {
-                return Err(format!("Unsupported anim.kind: {raw_kind}"));
-            }
-            let mut clean_anim = Map::new();
-            clean_anim.insert("kind".to_string(), json!(kind));
-
-            let axis = match anim.get("axis") {
-                None => "y".to_string(),
-                Some(Value::String(s)) => {
-                    let lower = s.to_ascii_lowercase();
-                    if !matches!(lower.as_str(), "x" | "y" | "z") {
-                        return Err("Invalid anim.axis: expected x, y, or z".to_string());
-                    }
-                    lower
-                }
-                _ => return Err("Invalid anim.axis".to_string()),
-            };
-            clean_anim.insert("axis".to_string(), json!(axis));
-
-            let anim_bounds = [
-                ("speed", -6.0, 6.0),
-                ("amp", 0.0, 4.0),
-                ("radius", 0.5, 12.0),
-                ("bob", 0.0, 3.0),
-            ];
-            for (field, lo, hi) in anim_bounds {
-                if let Some(v) = anim.get(field) {
-                    let n = check_finite_range(v, lo, hi, &format!("anim.{field}"))?;
-                    clean_anim.insert(field.to_string(), json!(n));
-                }
-            }
-            clean.insert("anim".to_string(), Value::Object(clean_anim));
-        }
-
-        canonical_objects.push(Value::Object(clean));
+        canonical_objects.push(clean_obj);
     }
 
-    let canonical_payload = json!({
-        "id": id,
-        "builder": builder,
-        "at": [at_vec[0], at_vec[1]],
-        "revision": revision,
-        "opId": op_id,
-        "title": title,
-        "objects": canonical_objects,
-        "removed": removed,
-    });
+    let mut canonical_map = Map::new();
+    canonical_map.insert("id".to_string(), json!(id));
+    canonical_map.insert("builder".to_string(), json!(builder));
+    canonical_map.insert("at".to_string(), json!([at_vec[0], at_vec[1]]));
+    canonical_map.insert("revision".to_string(), json!(revision));
+    canonical_map.insert("opId".to_string(), json!(op_id));
+    canonical_map.insert("title".to_string(), json!(title));
+    canonical_map.insert("objects".to_string(), Value::Array(canonical_objects));
+    canonical_map.insert("removed".to_string(), json!(removed));
+    if !canonical_groups.is_empty() {
+        canonical_map.insert("groups".to_string(), Value::Array(canonical_groups));
+    }
+    if !canonical_prefabs.is_empty() {
+        canonical_map.insert("prefabs".to_string(), Value::Object(canonical_prefabs));
+    }
 
     Ok(ValidatedBuild {
         id: id.to_string(),
@@ -659,7 +874,7 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         at_z: at_vec[1],
         removed,
         title,
-        content_hash: sha256_canonical_json(&canonical_payload),
+        content_hash: sha256_canonical_json(&Value::Object(canonical_map)),
     })
 }
 

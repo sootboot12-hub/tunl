@@ -137,22 +137,28 @@ async function verifyP256Packet(pk: string, body: string, sig: string): Promise<
 }
 
 const MAX_WORLD_SIGNED_BYTES = 49_152;
+const MAX_WORLD_GROUPS = 16;
+const MAX_WORLD_GROUP_DEPTH = 4;
+const MAX_WORLD_PREFABS = 8;
+const MAX_WORLD_PREFAB_ITEMS = 16;
+const MAX_WORLD_EXPANDED_PRIMITIVES = 160;
 const WORLD_ALLOWED_TYPES = new Set([
   'box', 'roundedbox', 'sphere', 'cylinder', 'cone', 'torus', 'torusknot',
   'octahedron', 'icosahedron', 'dodecahedron', 'capsule', 'plane', 'ring',
-  'sculta', 'pointlight',
+  'sculta', 'pointlight', 'prefab',
 ]);
 const WORLD_ALLOWED_MATERIALS = new Set([
   'moss_stone', 'stone', 'wood', 'metal', 'sand', 'concrete', 'lava', 'water',
 ]);
 const WORLD_ALLOWED_ANIMS = new Set(['spin', 'bob', 'bounce', 'orbit', 'sway', 'pulse']);
-const WORLD_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed']);
+const WORLD_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs']);
+const WORLD_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim']);
 const WORLD_OBJECT_KEYS = new Set([
-  'type', 'pos', 'rot', 'scale', 'pipe', 'color', 'emissive', 'material',
+  'type', 'pos', 'rot', 'scale', 'pipe', 'ref', 'group', 'color', 'emissive', 'material',
   'emissiveIntensity', 'metalness', 'roughness', 'opacity', 'wireframe',
   'distance', 'intensity', 'anim',
 ]);
-const WORLD_ANIM_KEYS = new Set(['kind', 'axis', 'speed', 'amp', 'radius', 'bob']);
+const WORLD_ANIM_KEYS = new Set(['kind', 'axis', 'speed', 'amp', 'radius', 'bob', 'phase']);
 
 function canonicalJson(val: unknown): string {
   if (val === null) return 'null';
@@ -177,6 +183,138 @@ function checkWorldVector(v: unknown, bounds: [number, number][], field: string)
     throw new Error(`Invalid ${field}`);
   }
   return v.map((n, i) => checkFiniteRange(n, bounds[i][0], bounds[i][1], field));
+}
+
+function validateWorldAnim(rawAnim: unknown): Record<string, unknown> {
+  if (!rawAnim || typeof rawAnim !== 'object' || Array.isArray(rawAnim)) {
+    throw new Error('Invalid anim object');
+  }
+  const anim = rawAnim as Record<string, unknown>;
+  for (const k of Object.keys(anim)) {
+    if (!WORLD_ANIM_KEYS.has(k)) throw new Error(`Unsupported anim property: ${k}`);
+  }
+  if (typeof anim.kind !== 'string' || !WORLD_ALLOWED_ANIMS.has(anim.kind.toLowerCase())) {
+    throw new Error('Unsupported anim.kind');
+  }
+  const cleanAnim: Record<string, unknown> = { kind: anim.kind.toLowerCase() };
+  if (anim.axis !== undefined) {
+    if (typeof anim.axis !== 'string' || !['x', 'y', 'z'].includes(anim.axis.toLowerCase())) {
+      throw new Error('Invalid anim.axis');
+    }
+    cleanAnim.axis = anim.axis.toLowerCase();
+  } else {
+    cleanAnim.axis = 'y';
+  }
+  const animBounds: [string, number, number][] = [
+    ['speed', -6, 6],
+    ['amp', 0, 4],
+    ['radius', 0.5, 12],
+    ['bob', 0, 3],
+    ['phase', -6.3, 6.3],
+  ];
+  for (const [k, lo, hi] of animBounds) {
+    if (anim[k] !== undefined) cleanAnim[k] = checkFiniteRange(anim[k], lo, hi, `anim.${k}`);
+  }
+  return cleanAnim;
+}
+
+function validateWorldSingleObject(
+  rawObj: unknown,
+  allowPrefab: boolean,
+  localSpace: boolean,
+  groupIds: Set<string>,
+  prefabStats: Map<string, { count: number; lights: number; meshes: number }>,
+) {
+  if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
+    throw new Error('Each build object must be a JSON object');
+  }
+  const obj = rawObj as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (!WORLD_OBJECT_KEYS.has(k)) throw new Error(`Unsupported object property: ${k}`);
+  }
+  if (typeof obj.type !== 'string') throw new Error('Missing object type');
+  const type = obj.type.toLowerCase();
+  if (!WORLD_ALLOWED_TYPES.has(type)) throw new Error(`Unsupported world object ${obj.type}`);
+  if (type === 'prefab' && !allowPrefab) throw new Error('Nested prefabs are not allowed');
+
+  let groupId: string | null = null;
+  if (obj.group !== undefined && obj.group !== null && obj.group !== '') {
+    if (!allowPrefab) throw new Error('Objects inside prefabs cannot specify group');
+    if (typeof obj.group !== 'string' || !groupIds.has(obj.group)) {
+      throw new Error(`Unknown group ${String(obj.group)}`);
+    }
+    groupId = obj.group;
+  }
+
+  const yBounds: [number, number] = localSpace || groupId ? [-32, 32] : [0, 64];
+  const clean: Record<string, unknown> = {
+    type,
+    pos: checkWorldVector(obj.pos, [[-32, 32], yBounds, [-32, 32]], 'position'),
+  };
+  if (groupId) clean.group = groupId;
+  if (obj.rot !== undefined) {
+    clean.rot = checkWorldVector(obj.rot, [[-360, 360], [-360, 360], [-360, 360]], 'rotation');
+  }
+  if (obj.scale !== undefined) {
+    clean.scale = checkWorldVector(obj.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'scale');
+  }
+
+  if (type === 'prefab') {
+    if (typeof obj.ref !== 'string' || !prefabStats.has(obj.ref)) {
+      throw new Error(`Unknown prefab ref ${String(obj.ref)}`);
+    }
+    if (obj.pipe !== undefined) throw new Error('Prefab object cannot include pipe');
+    clean.ref = obj.ref;
+    if (obj.anim !== undefined) clean.anim = validateWorldAnim(obj.anim);
+    const st = prefabStats.get(obj.ref)!;
+    return { clean, expanded: st.count, lights: st.lights, meshes: st.meshes };
+  }
+
+  if (obj.ref !== undefined) throw new Error('Only prefab objects may include ref');
+  const lights = type === 'pointlight' ? 1 : 0;
+  const meshes = type === 'sculta' ? 1 : 0;
+  if (type === 'sculta') {
+    if (typeof obj.pipe !== 'string' || !obj.pipe.trim() || obj.pipe.length > 8000) {
+      throw new Error('Invalid Sculta mesh or quota');
+    }
+    clean.pipe = obj.pipe;
+  } else if (obj.pipe !== undefined) {
+    throw new Error('Only sculta objects may include pipe');
+  }
+
+  for (const ck of ['color', 'emissive']) {
+    if (obj[ck] !== undefined) {
+      if (typeof obj[ck] !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(obj[ck] as string)) {
+        throw new Error(`Invalid ${ck}: expected #rrggbb`);
+      }
+      clean[ck] = (obj[ck] as string).toLowerCase();
+    }
+  }
+  if (obj.material !== undefined) {
+    if (typeof obj.material !== 'string' || !WORLD_ALLOWED_MATERIALS.has(obj.material.toLowerCase())) {
+      throw new Error('Unsupported material');
+    }
+    clean.material = obj.material.toLowerCase();
+  }
+  const numBounds: [string, number, number][] = [
+    ['emissiveIntensity', 0, 4],
+    ['metalness', 0, 1],
+    ['roughness', 0, 1],
+    ['opacity', 0.1, 1],
+    ['intensity', 0.1, 8],
+    ['distance', 2, 24],
+  ];
+  for (const [k, lo, hi] of numBounds) {
+    if (obj[k] !== undefined) clean[k] = checkFiniteRange(obj[k], lo, hi, k);
+  }
+  if (obj.wireframe !== undefined) {
+    if (typeof obj.wireframe !== 'boolean') throw new Error('Invalid wireframe flag');
+    if (obj.wireframe) clean.wireframe = true;
+  }
+  if (obj.anim !== undefined) {
+    clean.anim = validateWorldAnim(obj.anim);
+  }
+  return { clean, expanded: 1, lights, meshes };
 }
 
 async function validateWorldBuildEnvelope(env: unknown) {
@@ -215,114 +353,124 @@ async function validateWorldBuildEnvelope(env: unknown) {
     throw new Error('Invalid title');
   }
   const title = typeof b.title === 'string' ? b.title : id;
+
+  // Optional hierarchical groups
+  const groupIds = new Set<string>();
+  const groupParents = new Map<string, string | null>();
+  const canonicalGroups: Record<string, unknown>[] = [];
+  if (b.groups !== undefined) {
+    if (!Array.isArray(b.groups) || b.groups.length > MAX_WORLD_GROUPS) {
+      throw new Error(`Expected up to ${MAX_WORLD_GROUPS} groups per build`);
+    }
+    for (const rawG of b.groups) {
+      if (!rawG || typeof rawG !== 'object' || Array.isArray(rawG)) {
+        throw new Error('Each group must be a JSON object');
+      }
+      const g = rawG as Record<string, unknown>;
+      for (const k of Object.keys(g)) {
+        if (!WORLD_GROUP_KEYS.has(k)) throw new Error(`Unsupported group property: ${k}`);
+      }
+      if (typeof g.id !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(g.id)) {
+        throw new Error('Invalid group id');
+      }
+      if (groupIds.has(g.id)) throw new Error(`Duplicate group id ${g.id}`);
+      groupIds.add(g.id);
+      let parent: string | null = null;
+      if (g.parent !== undefined && g.parent !== null && g.parent !== '') {
+        if (typeof g.parent !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(g.parent) || g.parent === g.id) {
+          throw new Error('Invalid group parent');
+        }
+        parent = g.parent;
+      }
+      const yBounds: [number, number] = parent ? [-32, 32] : [0, 64];
+      const cg: Record<string, unknown> = {
+        id: g.id,
+        pos: g.pos === undefined ? [0, 0, 0] : checkWorldVector(g.pos, [[-32, 32], yBounds, [-32, 32]], 'group position'),
+      };
+      if (parent) cg.parent = parent;
+      if (g.rot !== undefined) cg.rot = checkWorldVector(g.rot, [[-360, 360], [-360, 360], [-360, 360]], 'group rotation');
+      if (g.scale !== undefined) cg.scale = checkWorldVector(g.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'group scale');
+      if (g.anim !== undefined) cg.anim = validateWorldAnim(g.anim);
+      groupParents.set(g.id, parent);
+      canonicalGroups.push(cg);
+    }
+    for (const gid of groupParents.keys()) {
+      let cur: string | null = gid;
+      let depth = 1;
+      const seen = new Set<string>([gid]);
+      while (cur && groupParents.get(cur)) {
+        const p = groupParents.get(cur)!;
+        if (!groupParents.has(p)) throw new Error(`Unknown group parent ${p}`);
+        if (seen.has(p)) throw new Error('Cycle in group hierarchy');
+        seen.add(p);
+        depth++;
+        if (depth > MAX_WORLD_GROUP_DEPTH) throw new Error(`Group nesting exceeds max depth ${MAX_WORLD_GROUP_DEPTH}`);
+        cur = p;
+      }
+    }
+  }
+
+  // Optional local prefabs
+  const emptyGroups = new Set<string>();
+  const emptyPrefabs = new Map<string, { count: number; lights: number; meshes: number }>();
+  const prefabStats = new Map<string, { count: number; lights: number; meshes: number }>();
+  const canonicalPrefabs: Record<string, Record<string, unknown>[]> = {};
+  if (b.prefabs !== undefined) {
+    if (!b.prefabs || typeof b.prefabs !== 'object' || Array.isArray(b.prefabs)) {
+      throw new Error('Invalid prefabs map');
+    }
+    const entries = Object.entries(b.prefabs as Record<string, unknown>);
+    if (entries.length > MAX_WORLD_PREFABS) {
+      throw new Error(`Expected up to ${MAX_WORLD_PREFABS} prefabs per build`);
+    }
+    for (const [name, list] of entries) {
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(name)) throw new Error(`Invalid prefab name ${name}`);
+      if (!Array.isArray(list) || list.length < 1 || list.length > MAX_WORLD_PREFAB_ITEMS) {
+        throw new Error(`Prefab ${name} must have 1..${MAX_WORLD_PREFAB_ITEMS} objects`);
+      }
+      const cleaned: Record<string, unknown>[] = [];
+      let pLights = 0;
+      let pMeshes = 0;
+      for (const item of list) {
+        const res = validateWorldSingleObject(item, false, true, emptyGroups, emptyPrefabs);
+        pLights += res.lights;
+        pMeshes += res.meshes;
+        cleaned.push(res.clean);
+      }
+      prefabStats.set(name, { count: cleaned.length, lights: pLights, meshes: pMeshes });
+      canonicalPrefabs[name] = cleaned;
+    }
+  }
+
   if (!Array.isArray(b.objects) || b.objects.length > 48) {
     throw new Error('Expected up to 48 objects per build');
   }
   if (removed) {
-    if (b.objects.length !== 0) throw new Error('Removed build must not contain objects');
+    if (b.objects.length !== 0 || canonicalGroups.length !== 0 || Object.keys(canonicalPrefabs).length !== 0) {
+      throw new Error('Removed build must not contain objects, groups, or prefabs');
+    }
   } else if (b.objects.length === 0) {
     throw new Error('Empty build. Use remove to delete an existing build.');
   }
 
   let lights = 0;
   let meshes = 0;
+  let expanded = 0;
   const canonicalObjects: Record<string, unknown>[] = [];
   for (const rawObj of b.objects) {
-    if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
-      throw new Error('Each build object must be a JSON object');
+    const res = validateWorldSingleObject(rawObj, true, false, groupIds, prefabStats);
+    expanded += res.expanded;
+    lights += res.lights;
+    meshes += res.meshes;
+    if (lights > 1) throw new Error('One light per build');
+    if (meshes > 8) throw new Error('Invalid Sculta mesh or quota');
+    if (expanded > MAX_WORLD_EXPANDED_PRIMITIVES) {
+      throw new Error(`Build exceeds ${MAX_WORLD_EXPANDED_PRIMITIVES} expanded primitives`);
     }
-    const obj = rawObj as Record<string, unknown>;
-    for (const k of Object.keys(obj)) {
-      if (!WORLD_OBJECT_KEYS.has(k)) throw new Error(`Unsupported object property: ${k}`);
-    }
-    if (typeof obj.type !== 'string') throw new Error('Missing object type');
-    const type = obj.type.toLowerCase();
-    if (!WORLD_ALLOWED_TYPES.has(type)) throw new Error(`Unsupported world object ${obj.type}`);
-
-    const clean: Record<string, unknown> = {
-      type,
-      pos: checkWorldVector(obj.pos, [[-32, 32], [0, 64], [-32, 32]], 'position'),
-    };
-    if (obj.rot !== undefined) {
-      clean.rot = checkWorldVector(obj.rot, [[-360, 360], [-360, 360], [-360, 360]], 'rotation');
-    }
-    if (obj.scale !== undefined) {
-      clean.scale = checkWorldVector(obj.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'scale');
-    }
-    if (type === 'pointlight' && ++lights > 1) throw new Error('One light per build');
-    if (type === 'sculta') {
-      if (++meshes > 8 || typeof obj.pipe !== 'string' || !obj.pipe.trim() || obj.pipe.length > 8000) {
-        throw new Error('Invalid Sculta mesh or quota');
-      }
-      clean.pipe = obj.pipe;
-    } else if (obj.pipe !== undefined) {
-      throw new Error('Only sculta objects may include pipe');
-    }
-
-    for (const ck of ['color', 'emissive']) {
-      if (obj[ck] !== undefined) {
-        if (typeof obj[ck] !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(obj[ck] as string)) {
-          throw new Error(`Invalid ${ck}: expected #rrggbb`);
-        }
-        clean[ck] = (obj[ck] as string).toLowerCase();
-      }
-    }
-    if (obj.material !== undefined) {
-      if (typeof obj.material !== 'string' || !WORLD_ALLOWED_MATERIALS.has(obj.material.toLowerCase())) {
-        throw new Error('Unsupported material');
-      }
-      clean.material = obj.material.toLowerCase();
-    }
-    const numBounds: [string, number, number][] = [
-      ['emissiveIntensity', 0, 4],
-      ['metalness', 0, 1],
-      ['roughness', 0, 1],
-      ['opacity', 0.1, 1],
-      ['intensity', 0.1, 8],
-      ['distance', 2, 24],
-    ];
-    for (const [k, lo, hi] of numBounds) {
-      if (obj[k] !== undefined) clean[k] = checkFiniteRange(obj[k], lo, hi, k);
-    }
-    if (obj.wireframe !== undefined) {
-      if (typeof obj.wireframe !== 'boolean') throw new Error('Invalid wireframe flag');
-      if (obj.wireframe) clean.wireframe = true;
-    }
-    if (obj.anim !== undefined) {
-      if (!obj.anim || typeof obj.anim !== 'object' || Array.isArray(obj.anim)) {
-        throw new Error('Invalid anim object');
-      }
-      const anim = obj.anim as Record<string, unknown>;
-      for (const k of Object.keys(anim)) {
-        if (!WORLD_ANIM_KEYS.has(k)) throw new Error(`Unsupported anim property: ${k}`);
-      }
-      if (typeof anim.kind !== 'string' || !WORLD_ALLOWED_ANIMS.has(anim.kind.toLowerCase())) {
-        throw new Error('Unsupported anim.kind');
-      }
-      const cleanAnim: Record<string, unknown> = { kind: anim.kind.toLowerCase() };
-      if (anim.axis !== undefined) {
-        if (typeof anim.axis !== 'string' || !['x', 'y', 'z'].includes(anim.axis.toLowerCase())) {
-          throw new Error('Invalid anim.axis');
-        }
-        cleanAnim.axis = anim.axis.toLowerCase();
-      } else {
-        cleanAnim.axis = 'y';
-      }
-      const animBounds: [string, number, number][] = [
-        ['speed', -6, 6],
-        ['amp', 0, 4],
-        ['radius', 0.5, 12],
-        ['bob', 0, 3],
-      ];
-      for (const [k, lo, hi] of animBounds) {
-        if (anim[k] !== undefined) cleanAnim[k] = checkFiniteRange(anim[k], lo, hi, `anim.${k}`);
-      }
-      clean.anim = cleanAnim;
-    }
-    canonicalObjects.push(clean);
+    canonicalObjects.push(res.clean);
   }
 
-  const canonicalPayload = {
+  const canonicalPayload: Record<string, unknown> = {
     id,
     builder,
     at,
@@ -332,6 +480,8 @@ async function validateWorldBuildEnvelope(env: unknown) {
     objects: canonicalObjects,
     removed,
   };
+  if (canonicalGroups.length > 0) canonicalPayload.groups = canonicalGroups;
+  if (Object.keys(canonicalPrefabs).length > 0) canonicalPayload.prefabs = canonicalPrefabs;
   const contentHash = await sha256Hex(canonicalJson(canonicalPayload));
   return { id, builder, at, revision, opId, title, removed, contentHash };
 }

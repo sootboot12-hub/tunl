@@ -2012,6 +2012,22 @@ body.kb-open #world-view { display: none; }
   border: 1px solid rgba(245, 158, 11, 0.45);
   vertical-align: middle;
 }
+.item-row.is-preview {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.09);
+}
+.preview-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  vertical-align: middle;
+}
 @media (max-width: 768px) {
   #world-view { top: calc(max(10px, env(safe-area-inset-top)) + 48px); }
 }

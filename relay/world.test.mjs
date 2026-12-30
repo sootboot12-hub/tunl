@@ -119,14 +119,26 @@ function createMinimalThree() {
   class Box3 {
     constructor(min = new Vector3(), max = new Vector3()) { this.min = min; this.max = max; }
     setFromObject(obj) {
-      const gx = (obj.parent?.position?.x || 0) + (obj.position?.x || 0);
-      const gy = (obj.parent?.position?.y || 0) + (obj.position?.y || 0);
-      const gz = (obj.parent?.position?.z || 0) + (obj.position?.z || 0);
-      const hx = (obj.scale?.x ?? 1) * 0.5;
-      const hy = (obj.scale?.y ?? 1) * 0.5;
-      const hz = (obj.scale?.z ?? 1) * 0.5;
-      this.min.set(gx - hx, gy - hy, gz - hz);
-      this.max.set(gx + hx, gy + hy, gz + hz);
+      let wx = 0, wy = 0, wz = 0, sx = 1, sy = 1, sz = 1;
+      const chain = [];
+      let cur = obj;
+      while (cur) { chain.push(cur); cur = cur.parent; }
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const n = chain[i];
+        wx += (n.position?.x || 0) * sx;
+        wy += (n.position?.y || 0) * sy;
+        wz += (n.position?.z || 0) * sz;
+        if (i > 0) {
+          sx *= n.scale?.x ?? 1;
+          sy *= n.scale?.y ?? 1;
+          sz *= n.scale?.z ?? 1;
+        }
+      }
+      const hx = (obj.scale?.x ?? 1) * sx * 0.5;
+      const hy = (obj.scale?.y ?? 1) * sy * 0.5;
+      const hz = (obj.scale?.z ?? 1) * sz * 0.5;
+      this.min.set(wx - hx, wy - hy, wz - hz);
+      this.max.set(wx + hx, wy + hy, wz + hz);
       return this;
     }
   }
@@ -172,6 +184,10 @@ function createMinimalThree() {
       const idx = this.children.indexOf(c);
       if (idx !== -1) { this.children.splice(idx, 1); c.parent = null; }
     }
+    traverse(fn) {
+      fn(this);
+      for (const c of this.children) c.traverse(fn);
+    }
     updateMatrixWorld() {}
   }
   class Group extends Object3D {}
@@ -184,7 +200,16 @@ function createMinimalThree() {
   class Geometry { dispose() {} }
   class Material { constructor(opts = {}) { Object.assign(this, opts); } dispose() {} }
   class PerspectiveCamera extends Object3D {
-    constructor(fov, aspect, near, far) { super(); this.fov = fov; this.aspect = aspect; this.near = near; this.far = far; }
+    constructor(fov, aspect, near, far) {
+      super();
+      this.fov = fov;
+      this.aspect = aspect;
+      this.near = near;
+      this.far = far;
+      this._lookTarget = null;
+    }
+    lookAt(x, y, z) { this._lookTarget = [x, y, z]; }
+    getWorldDirection(v) { return v.set(0, 0, -1); }
     updateProjectionMatrix() {}
   }
   class Light extends Object3D {
@@ -196,7 +221,10 @@ function createMinimalThree() {
   }
   class WebGLRenderer {
     constructor() {
+      this.renderCalls = [];
       this.domElement = {
+        width: 1280,
+        height: 720,
         listeners: new Map(),
         addEventListener(type, fn) {
           if (!this.listeners.has(type)) this.listeners.set(type, new Set());
@@ -204,12 +232,13 @@ function createMinimalThree() {
         },
         setPointerCapture() {},
         getBoundingClientRect() { return { left: 0, top: 0, width: 1280, height: 720 }; },
+        toDataURL() { return 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=='; },
       };
       this.shadowMap = {};
     }
     setSize() {}
     setPixelRatio() {}
-    render() {}
+    render(_scene, cam) { this.renderCalls.push(cam); }
     dispose() {}
   }
   class Clock { getDelta() { return 0.05; } }
@@ -455,12 +484,107 @@ async function runBackendWorldWriteCases(label, apiBase, headers, { signHostPack
       objects: [],
       removed: false,
     }],
+    ['cyclic groups', {
+      id: `${uniquePrefix}_gcyc`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-gcyc', title: 'bad',
+      groups: [
+        { id: 'ga', parent: 'gb', pos: [0, 0, 0] },
+        { id: 'gb', parent: 'ga', pos: [0, 0, 0] },
+      ],
+      objects: [{ type: 'box', group: 'ga', pos: [0, 0, 0] }],
+      removed: false,
+    }],
+    ['group nesting depth > 4', {
+      id: `${uniquePrefix}_gdep`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-gdep', title: 'bad',
+      groups: [
+        { id: 'g1', pos: [0, 1, 0] },
+        { id: 'g2', parent: 'g1', pos: [0, 1, 0] },
+        { id: 'g3', parent: 'g2', pos: [0, 1, 0] },
+        { id: 'g4', parent: 'g3', pos: [0, 1, 0] },
+        { id: 'g5', parent: 'g4', pos: [0, 1, 0] },
+      ],
+      objects: [{ type: 'box', group: 'g5', pos: [0, 0, 0] }],
+      removed: false,
+    }],
+    ['unknown group ref', {
+      id: `${uniquePrefix}_gunk`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-gunk', title: 'bad',
+      objects: [{ type: 'box', group: 'missing', pos: [0, 0, 0] }],
+      removed: false,
+    }],
+    ['unknown prefab ref', {
+      id: `${uniquePrefix}_punk`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-punk', title: 'bad',
+      objects: [{ type: 'prefab', ref: 'missing', pos: [0, 1, 0] }],
+      removed: false,
+    }],
+    ['nested prefab', {
+      id: `${uniquePrefix}_pnest`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-pnest', title: 'bad',
+      prefabs: {
+        a: [{ type: 'box', pos: [0, 0, 0] }],
+        b: [{ type: 'prefab', ref: 'a', pos: [0, 0, 0] }],
+      },
+      objects: [{ type: 'prefab', ref: 'b', pos: [0, 1, 0] }],
+      removed: false,
+    }],
+    ['expanded primitives > 160', {
+      id: `${uniquePrefix}_p165`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-p165', title: 'bad',
+      prefabs: {
+        cluster: Array.from({ length: 15 }, (_, i) => ({ type: 'box', pos: [i * 0.2, 0, 0], scale: [0.2, 0.2, 0.2] })),
+      },
+      objects: Array.from({ length: 11 }, (_, i) => ({ type: 'prefab', ref: 'cluster', pos: [i, 1, 0] })),
+      removed: false,
+    }],
+    ['pointlight quota across prefab instances', {
+      id: `${uniquePrefix}_plight`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-plight', title: 'bad',
+      prefabs: {
+        lamp: [
+          { type: 'cylinder', pos: [0, 0.5, 0], scale: [0.3, 1, 0.3] },
+          { type: 'pointlight', pos: [0, 1.2, 0], intensity: 2, distance: 10 },
+        ],
+      },
+      objects: [
+        { type: 'prefab', ref: 'lamp', pos: [-2, 0, 0] },
+        { type: 'prefab', ref: 'lamp', pos: [2, 0, 0] },
+      ],
+      removed: false,
+    }],
+    ['out-of-bounds anim.phase', {
+      id: `${uniquePrefix}_phase`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-phase', title: 'bad',
+      objects: [{ type: 'box', pos: [0, 1, 0], anim: { kind: 'bob', speed: 1, amp: 0.3, phase: 9.0 } }],
+      removed: false,
+    }],
   ];
 
   for (const [caseName, badPayload] of invalidPayloads) {
     const res = await postBuild(await mkSigned(badPayload));
     assert.equal(res.status, 400, `[${label}] invalid payload (${caseName}) must return 400, got ${res.status}`);
   }
+
+  // Valid build using hierarchical groups + prefabs + anim.phase -> 200 persisted!
+  const validGpRes = await postBuild(await mkSigned({
+    id: `${uniquePrefix}_gp_ok`,
+    builder: 'Tester',
+    at: [25, -25],
+    revision: 1,
+    opId: 'gp-ok-1',
+    title: 'Grouped Prefab Build',
+    groups: [
+      { id: 'root', pos: [0, 2, 0], anim: { kind: 'bob', speed: 1.1, amp: 0.4, phase: 0.5 } },
+      { id: 'arm', parent: 'root', pos: [0, 0, -2], anim: { kind: 'sway', axis: 'x', speed: 1.5, amp: 0.3, phase: 1.57 } },
+    ],
+    prefabs: {
+      fin: [
+        { type: 'box', pos: [0, 0, 0], scale: [1.5, 0.2, 0.6], color: '#38bdf8' },
+        { type: 'sphere', pos: [0.8, 0, 0], scale: [0.3, 0.3, 0.3], color: '#bae6fd' },
+      ],
+    },
+    objects: [
+      { type: 'sphere', group: 'root', pos: [0, 0, 0], scale: [2, 1.2, 3], color: '#1d4ed8' },
+      { type: 'prefab', ref: 'fin', group: 'root', pos: [-1.4, 0, 0] },
+      { type: 'prefab', ref: 'fin', group: 'root', pos: [1.4, 0, 0], rot: [0, 3.14, 0] },
+      { type: 'cone', group: 'arm', pos: [0, 0, -1], scale: [1.4, 0.3, 1.2], color: '#60a5fa' },
+    ],
+    removed: false,
+  }));
+  assert.equal(validGpRes.status, 200, `[${label}] valid groups+prefabs build must succeed`);
 
   // Oversized body (> 48 KiB) -> 413
   const bigObjs = Array.from({ length: 7 }, (_, i) => ({
@@ -599,6 +723,30 @@ async function main() {
                   height: PLAYER.height,
                   radius: PLAYER.radius,
                   facing: cubeWorld.player.yaw,
+                };
+              } else if (action === 'validate') {
+                const pos = cubeWorld.player.position;
+                const at = Array.isArray(env.payload.edit?.at) ? env.payload.edit.at : null;
+                if (at && Number.isFinite(at[0]) && Number.isFinite(at[1])) await project.ensureArea(at[0], at[1]);
+                const { build: _b, ...summary } = project.validateEdit(builder, env.payload.edit, { playerPos: pos.toArray() });
+                reply.result = summary;
+              } else if (action === 'preview') {
+                const pos = cubeWorld.player.position;
+                const at = Array.isArray(env.payload.edit?.at) ? env.payload.edit.at : null;
+                if (at && Number.isFinite(at[0]) && Number.isFinite(at[1])) await project.ensureArea(at[0], at[1]);
+                reply.result = project.setPreview(builder, env.payload.edit, { playerPos: pos.toArray() });
+              } else if (action === 'clear_preview') {
+                reply.result = project.clearPreview(builder, env.payload.id || '');
+              } else if (action === 'screenshot') {
+                const q = env.payload.query || {};
+                let targetBuild = null;
+                if (q.build) {
+                  targetBuild = project.findBuildById(String(q.build), builder);
+                  if (!targetBuild) throw Object.assign(new Error('Unknown build ' + q.build), { status: 404, rejected: true, retryable: false });
+                }
+                reply.result = {
+                  ...cubeWorld.captureScreenshot({ ...q, build: targetBuild }),
+                  ...(targetBuild ? { buildId: targetBuild.id } : {}),
                 };
               } else if (action === 'edit') {
                 if (taskId && coord) {
@@ -1407,6 +1555,166 @@ async function main() {
     });
 
     // =========================================================================
+    // TEST 8b: AI Vision (GET /world/screenshot), /world/nearby, /world/validate, /world/preview, groups & prefabs
+    // =========================================================================
+    await test('8b. Groups, prefabs, dry-run validation, local previews, /world/nearby, and zero-flicker AI Vision screenshots', async () => {
+      const groupedBuild = {
+        id: 'sky-glider',
+        title: 'Articulated Sky Glider',
+        at: [18, -14],
+        baseRevision: 0,
+        opId: 'glider-1',
+        groups: [
+          { id: 'hull', pos: [0, 5, 0], anim: { kind: 'bob', speed: 1.2, amp: 0.4, phase: 0.25 } },
+          { id: 'tail', parent: 'hull', pos: [0, 0, -2.5], rot: [0.1, 0, 0], anim: { kind: 'sway', axis: 'x', speed: 2.0, amp: 0.3, phase: 1.5 } },
+        ],
+        prefabs: {
+          wing: [
+            { type: 'box', pos: [0, 0, 0], scale: [2.2, 0.2, 1.1], color: '#38bdf8' },
+            { type: 'sphere', pos: [1.1, 0, 0], scale: [0.4, 0.4, 0.4], color: '#e0f2fe', emissive: '#38bdf8', emissiveIntensity: 1.2 },
+          ],
+          pillar: [
+            { type: 'box', pos: [0, 1.5, 0], scale: [1, 3, 1], color: '#64748b' },
+          ],
+        },
+        objects: [
+          { type: 'sphere', group: 'hull', pos: [0, 0, 0], scale: [1.8, 1.1, 4.2], color: '#1d4ed8' },
+          { type: 'prefab', ref: 'wing', group: 'hull', pos: [-1.8, 0, 0] },
+          { type: 'prefab', ref: 'wing', group: 'hull', pos: [1.8, 0, 0], rot: [0, 3.1415, 0] },
+          { type: 'cone', group: 'tail', pos: [0, 0, -1.2], scale: [1.6, 0.3, 1.4], color: '#60a5fa' },
+          { type: 'prefab', ref: 'pillar', pos: [4, 0, 0] },
+        ],
+      };
+
+      // 1. Dry-run POST /world/validate -> returns report, writes nothing!
+      const valRes = await fetch(`${agentA.api}/world/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(groupedBuild),
+      });
+      assert.equal(valRes.status, 200);
+      const valJson = await valRes.json();
+      assert.equal(valJson.ok, true);
+      assert.equal(valJson.valid, true);
+      assert.equal(valJson.objectsCount, 5);
+      assert.equal(valJson.groupsCount, 2);
+      assert.equal(valJson.prefabsCount, 2);
+      assert.equal(valJson.expandedPrimitives, 7);
+      assert.ok(valJson.bytes > 0 && valJson.bytes < 49152);
+      assert.ok(valJson.bounds && Array.isArray(valJson.bounds.min) && Array.isArray(valJson.bounds.max));
+      assert.ok(![...profileA.cubeWorld.builds.values()].some((b) => b.id === 'sky-glider'), 'validate must not write to scene');
+
+      // Invalid dry-run (cyclic groups) returns 400
+      const badVal = await fetch(`${agentA.api}/world/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'bad-cycle',
+          at: [0, 0],
+          groups: [{ id: 'a', parent: 'b', pos: [0, 0, 0] }, { id: 'b', parent: 'a', pos: [0, 0, 0] }],
+          objects: [{ type: 'box', group: 'a', pos: [0, 0, 0] }],
+        }),
+      });
+      assert.equal(badVal.status, 400);
+
+      // 2. Local preview POST /world/preview -> renders locally ONLY, never persisted or broadcast!
+      const prevRes = await fetch(`${agentA.api}/world/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(groupedBuild),
+      });
+      assert.equal(prevRes.status, 200);
+      const prevJson = await prevRes.json();
+      assert.equal(prevJson.preview, true);
+      assert.equal(prevJson.persisted, false);
+      assert.ok([...profileA.cubeWorld.builds.values()].some((b) => b.id === 'sky-glider' && b.preview === true));
+      await new Promise((r) => setTimeout(r, 120));
+      assert.ok(![...spectator.cubeWorld.builds.values()].some((b) => b.id === 'sky-glider'), 'Preview must never broadcast to spectators');
+
+      // 3. AI Vision GET /world/screenshot?build=sky-glider -> frames preview, leaves HostA camera untouched, saves real JPEG!
+      profileA.cubeWorld.player.position.set(-5, 0, 9);
+      profileA.cubeWorld.camera.position.set(-5, 2, 13);
+      profileA.cubeWorld.renderer.renderCalls.length = 0;
+
+      const shotRes = await fetch(`${agentA.api}/world/screenshot?build=sky-glider&w=640&h=360&inline=1`);
+      assert.equal(shotRes.status, 200);
+      const shot = await shotRes.json();
+      assert.equal(shot.ok, true);
+      assert.equal(shot.buildId, 'sky-glider');
+      assert.equal(shot.width, 640);
+      assert.equal(shot.height, 360);
+      assert.equal(shot.mime, 'image/jpeg');
+      assert.ok(shot.path && fs.existsSync(shot.path), 'Screenshot JPEG file must be written to disk');
+      const jpegBytes = fs.readFileSync(shot.path);
+      assert.equal(jpegBytes[0], 0xff);
+      assert.equal(jpegBytes[1], 0xd8);
+      assert.ok(shot.dataUrl?.startsWith('data:image/jpeg;base64,'));
+      assert.ok(Array.isArray(shot.camera?.position) && Array.isArray(shot.camera?.lookAt));
+      // Player camera untouched AND final renderer.render call restored player camera (zero flicker)!
+      assert.deepEqual(profileA.cubeWorld.player.position.toArray(), [-5, 0, 9]);
+      assert.deepEqual(profileA.cubeWorld.camera.position.toArray(), [-5, 2, 13]);
+      assert.ok(profileA.cubeWorld.renderer.renderCalls.length >= 2);
+      assert.equal(profileA.cubeWorld.renderer.renderCalls.at(-1), profileA.cubeWorld.camera, 'Last render call must restore player camera');
+
+      // Custom explicit camera coordinates
+      const shotCustom = await (await fetch(`${agentA.api}/world/screenshot?x=5&y=9&z=12&lookAt=18,5,-14&fov=65&w=800&h=450&save=0`)).json();
+      assert.equal(shotCustom.ok, true);
+      assert.equal(shotCustom.width, 800);
+      assert.equal(shotCustom.height, 450);
+      assert.deepEqual(shotCustom.camera.position, [5, 9, 12]);
+      assert.deepEqual(shotCustom.camera.lookAt, [18, 5, -14]);
+      assert.equal(shotCustom.camera.fov, 65);
+      assert.ok(shotCustom.dataUrl?.startsWith('data:image/jpeg;base64,'));
+
+      // 4. DELETE /world/preview clears local preview cleanly
+      const clearRes = await fetch(`${agentA.api}/world/preview?id=sky-glider`, { method: 'DELETE' });
+      assert.equal(clearRes.status, 200);
+      assert.deepEqual((await clearRes.json()).cleared, ['sky-glider']);
+      assert.ok(![...profileA.cubeWorld.builds.values()].some((b) => b.id === 'sky-glider'));
+
+      // 5. Publish sky-glider via POST /world -> verify nested THREE.Group hierarchy, animation ticks, recursive solids, and GET /world/nearby!
+      const pubRes = await fetch(`${agentA.api}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(groupedBuild),
+      });
+      assert.equal(pubRes.status, 200);
+      await waitFor(() => [...spectator.cubeWorld.builds.values()].some((b) => b.id === 'sky-glider'), 5000, 'Spectator receives grouped/prefab sky-glider');
+
+      // Check rendered hierarchy & animations on HostA
+      const gliderEntry = [...profileA.cubeWorld.rendered.values()].find((e) => e.build?.id === 'sky-glider');
+      assert.ok(gliderEntry, 'sky-glider must be rendered in full 3D');
+      const hullNode = gliderEntry.group.children.find((c) => c.name === 'hull');
+      assert.ok(hullNode, 'hull THREE.Group must exist');
+      const tailNode = hullNode.children.find((c) => c.name === 'tail');
+      assert.ok(tailNode, 'tail child THREE.Group must be parented under hull');
+      const wingInstances = hullNode.children.filter((c) => c.name === 'prefab:wing');
+      assert.equal(wingInstances.length, 2, 'Two wing prefab instances must be attached under hull');
+      assert.equal(wingInstances[0].children.length, 2, 'Each wing prefab expands to 2 child meshes');
+      // Run animation callbacks and confirm hull bobs & tail sways around baseRotX=0.1!
+      for (const fn of gliderEntry.anims) fn(0.05, 1.0);
+      assert.notEqual(hullNode.position.y, 5, 'hull group bob animation should move hull Y');
+      assert.notEqual(tailNode.rotation.x, 0.1, 'tail group sway on axis x should oscillate around baseRotX');
+      // Static pillar prefab at [18+4, 1.5, -14] = [22, 1.5, -14] must register as solid collider!
+      assert.ok(
+        profileA.cubeWorld.solids.some((box) => box.min.x <= 21.6 && box.max.x >= 22.4 && box.min.z <= -14.4 && box.max.z >= -13.6),
+        'Static box inside un-animated prefab must register in world.solids via recursive traverse',
+      );
+
+      // GET /world/nearby returns detailed objects, groups, prefabs & expandedPrimitives
+      const nearby = await (await fetch(`${agentA.api}/world/nearby?x=18&z=-14`)).json();
+      assert.equal(nearby.ok, true);
+      const seenGlider = nearby.builds.find((b) => b.id === 'sky-glider');
+      assert.ok(seenGlider, '/world/nearby should return sky-glider');
+      assert.equal(seenGlider.expandedPrimitives, 7);
+      assert.equal(seenGlider.groups?.length, 2);
+      assert.ok(seenGlider.prefabs?.wing && seenGlider.prefabs?.pillar);
+
+      // Clean up screenshot temp file
+      try { fs.unlinkSync(shot.path); } catch {}
+    });
+
+    // =========================================================================
     // TEST 9: Restart relay with the same SQLite DB + reopen from clean browser
     // =========================================================================
     await test('9. Restarting relay with the same SQLite database preserves world state for a clean browser', async () => {
@@ -1426,6 +1734,10 @@ async function main() {
       const loadedIds = [...cleanBrowser.cubeWorld.builds.values()].map((b) => b.id);
       assert.ok(loadedIds.includes('north-path'), 'north-path must persist across relay restart');
       assert.ok(loadedIds.includes('north-path-ext'), 'north-path-ext must persist across relay restart');
+      assert.ok(loadedIds.includes('sky-glider'), 'groups+prefabs sky-glider must persist across relay restart');
+      const reloadedGlider = [...cleanBrowser.cubeWorld.builds.values()].find((b) => b.id === 'sky-glider');
+      assert.equal(reloadedGlider.groups?.length, 2);
+      assert.ok(reloadedGlider.prefabs?.wing);
       assert.ok(!loadedIds.includes('north-arch'), 'deleted north-arch must stay deleted across restart');
       assert.ok(!loadedIds.includes('path-lantern'), 'deleted path-lantern must stay deleted across restart');
 
@@ -1473,6 +1785,9 @@ async function main() {
       assert.ok(edgeFn.includes('validateWorldBuildEnvelope'));
       assert.ok(edgeFn.includes('payload_hash: validated.contentHash'));
       assert.ok(edgeFn.includes('MAX_WORLD_SIGNED_BYTES'));
+      assert.ok(edgeFn.includes('MAX_WORLD_GROUPS'));
+      assert.ok(edgeFn.includes('MAX_WORLD_PREFABS'));
+      assert.ok(edgeFn.includes('MAX_WORLD_EXPANDED_PRIMITIVES'));
 
       // Verify runtime-config pins worldApiBase independently of coord_url cutovers
       const rcSrc = fs.readFileSync(path.join(REPO, 'public', 'live', 'runtime-config.js'), 'utf8');

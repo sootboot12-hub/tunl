@@ -7,23 +7,32 @@ import { COORD_ANON_KEY, isValidP256PublicKey } from './playable-directory.js';
 export const WORLD = 'TUNL-WORLD-1';
 const CACHE = 'tunl_world_builds_v1';
 const MAX_SIGNED_BODY_BYTES = 49_152;
+const MAX_OBJECTS = 48;
+const MAX_GROUPS = 16;
+const MAX_GROUP_DEPTH = 4;
+const MAX_PREFABS = 8;
+const MAX_PREFAB_ITEMS = 16;
+const MAX_EXPANDED_PRIMITIVES = 160;
+const MAX_SCULTA_MESHES = 8;
+const MAX_POINT_LIGHTS = 1;
 const DEFAULT_RADIUS = 300;
 const AREA_CELL = 150;
 
 const ALLOWED_TYPES = new Set(
-  'box roundedbox sphere cylinder cone torus torusknot octahedron icosahedron dodecahedron capsule plane ring sculta pointlight'.split(' '),
+  'box roundedbox sphere cylinder cone torus torusknot octahedron icosahedron dodecahedron capsule plane ring sculta pointlight prefab'.split(' '),
 );
 const ALLOWED_MATERIALS = new Set(
   'moss_stone stone wood metal sand concrete lava water'.split(' '),
 );
 const ALLOWED_ANIM_KINDS = new Set('spin bob bounce orbit sway pulse'.split(' '));
-const ALLOWED_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed']);
+const ALLOWED_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs']);
+const ALLOWED_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim']);
 const ALLOWED_OBJECT_KEYS = new Set([
-  'type', 'pos', 'rot', 'scale', 'pipe', 'color', 'emissive', 'material',
+  'type', 'pos', 'rot', 'scale', 'pipe', 'ref', 'group', 'color', 'emissive', 'material',
   'emissiveIntensity', 'metalness', 'roughness', 'opacity', 'wireframe',
   'distance', 'intensity', 'anim',
 ]);
-const ALLOWED_ANIM_KEYS = new Set(['kind', 'axis', 'speed', 'amp', 'radius', 'bob']);
+const ALLOWED_ANIM_KEYS = new Set(['kind', 'axis', 'speed', 'amp', 'radius', 'bob', 'phase']);
 
 const bytes = (str) => new TextEncoder().encode(str).length;
 export const keyOf = (pk, b) => JSON.stringify([pk, b.builder, b.id]);
@@ -73,111 +82,242 @@ export async function sha256Hex(str) {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function cleanObjects(input, { strict = false } = {}) {
-  check(Array.isArray(input) && input.length <= 48, 'Expected up to 48 objects per build');
-  let lights = 0;
-  let meshes = 0;
-  return input.map((obj) => {
-    check(obj && typeof obj === 'object' && !Array.isArray(obj), 'Each build object must be an object');
+function cleanAnim(rawAnim, { strict = false } = {}) {
+  check(rawAnim && typeof rawAnim === 'object' && !Array.isArray(rawAnim), 'Invalid anim object');
+  if (strict) {
+    for (const k of Object.keys(rawAnim)) {
+      check(ALLOWED_ANIM_KEYS.has(k), 'Unsupported anim property ' + k);
+    }
+  }
+  check(
+    typeof rawAnim.kind === 'string' && ALLOWED_ANIM_KINDS.has(rawAnim.kind.toLowerCase()),
+    'Unsupported anim.kind',
+  );
+  const anim = { kind: rawAnim.kind.toLowerCase() };
+  if (rawAnim.axis !== undefined) {
+    check(
+      typeof rawAnim.axis === 'string' && ['x', 'y', 'z'].includes(rawAnim.axis.toLowerCase()),
+      'Invalid anim.axis',
+    );
+    anim.axis = rawAnim.axis.toLowerCase();
+  } else {
+    anim.axis = 'y';
+  }
+  const animBounds = [
+    ['speed', -6, 6],
+    ['amp', 0, 4],
+    ['radius', 0.5, 12],
+    ['bob', 0, 3],
+    ['phase', -6.3, 6.3],
+  ];
+  for (const [k, lo, hi] of animBounds) {
+    if (rawAnim[k] !== undefined) {
+      anim[k] = checkFiniteRange(rawAnim[k], lo, hi, 'anim.' + k);
+    }
+  }
+  return anim;
+}
+
+function cleanGroups(input, { strict = false } = {}) {
+  if (input === undefined) return [];
+  check(Array.isArray(input) && input.length <= MAX_GROUPS, `Expected up to ${MAX_GROUPS} groups per build`);
+  const ids = new Set();
+  const byId = new Map();
+  const cleaned = input.map((g) => {
+    check(g && typeof g === 'object' && !Array.isArray(g), 'Each group must be an object');
     if (strict) {
-      for (const k of Object.keys(obj)) {
-        check(ALLOWED_OBJECT_KEYS.has(k), 'Unsupported object property ' + k);
+      for (const k of Object.keys(g)) {
+        check(ALLOWED_GROUP_KEYS.has(k), 'Unsupported group property ' + k);
       }
     }
-    check(typeof obj.type === 'string', 'Missing world object type');
-    const type = obj.type.toLowerCase();
-    check(ALLOWED_TYPES.has(type), 'Unsupported world object ' + obj.type);
+    check(typeof g.id === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(g.id), 'Invalid group id');
+    check(!ids.has(g.id), 'Duplicate group id ' + g.id);
+    ids.add(g.id);
 
-    const posInput = obj.pos === undefined ? [0, 1, 0] : obj.pos;
-    const item = { type, pos: vector(posInput, [[-32, 32], [0, 64], [-32, 32]], 'position') };
-
-    if (obj.rot !== undefined) {
-      item.rot = vector(obj.rot, [[-360, 360], [-360, 360], [-360, 360]], 'rotation');
+    const hasParent = g.parent !== undefined && g.parent !== null && g.parent !== '';
+    if (hasParent) {
+      check(typeof g.parent === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(g.parent), 'Invalid group parent');
+      check(g.parent !== g.id, 'Group cannot parent itself');
     }
-    if (obj.scale !== undefined) {
-      item.scale = vector(obj.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'scale');
-    }
-    if (type === 'pointlight') check(++lights <= 1, 'One light per build');
-    if (type === 'sculta') {
-      check(
-        ++meshes <= 8 && typeof obj.pipe === 'string' && obj.pipe.trim().length > 0 && obj.pipe.length <= 8000,
-        'Invalid Sculta mesh or quota',
-      );
-      item.pipe = obj.pipe;
-    } else if (obj.pipe !== undefined) {
-      check(false, 'Only sculta objects may include pipe');
-    }
-
-    for (const k of ['color', 'emissive']) {
-      if (obj[k] !== undefined) {
-        check(typeof obj[k] === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj[k]), 'Invalid ' + k + ': expected #rrggbb');
-        item[k] = obj[k].toLowerCase();
-      }
-    }
-    if (obj.material !== undefined) {
-      check(
-        typeof obj.material === 'string' && ALLOWED_MATERIALS.has(obj.material.toLowerCase()),
-        'Unsupported material ' + obj.material,
-      );
-      item.material = obj.material.toLowerCase();
-    }
-
-    const numBounds = [
-      ['emissiveIntensity', 0, 4],
-      ['metalness', 0, 1],
-      ['roughness', 0, 1],
-      ['opacity', 0.1, 1],
-      ['intensity', 0.1, 8],
-      ['distance', 2, 24],
-    ];
-    for (const [k, lo, hi] of numBounds) {
-      if (obj[k] !== undefined) {
-        item[k] = checkFiniteRange(obj[k], lo, hi, k);
-      }
-    }
-
-    if (obj.wireframe !== undefined) {
-      check(typeof obj.wireframe === 'boolean', 'Invalid wireframe flag');
-      if (obj.wireframe) item.wireframe = true;
-    }
-
-    if (obj.anim !== undefined) {
-      check(obj.anim && typeof obj.anim === 'object' && !Array.isArray(obj.anim), 'Invalid anim object');
-      if (strict) {
-        for (const k of Object.keys(obj.anim)) {
-          check(ALLOWED_ANIM_KEYS.has(k), 'Unsupported anim property ' + k);
-        }
-      }
-      check(
-        typeof obj.anim.kind === 'string' && ALLOWED_ANIM_KINDS.has(obj.anim.kind.toLowerCase()),
-        'Unsupported anim.kind',
-      );
-      const anim = { kind: obj.anim.kind.toLowerCase() };
-      if (obj.anim.axis !== undefined) {
-        check(
-          typeof obj.anim.axis === 'string' && ['x', 'y', 'z'].includes(obj.anim.axis.toLowerCase()),
-          'Invalid anim.axis',
-        );
-        anim.axis = obj.anim.axis.toLowerCase();
-      } else {
-        anim.axis = 'y';
-      }
-      const animBounds = [
-        ['speed', -6, 6],
-        ['amp', 0, 4],
-        ['radius', 0.5, 12],
-        ['bob', 0, 3],
-      ];
-      for (const [k, lo, hi] of animBounds) {
-        if (obj.anim[k] !== undefined) {
-          anim[k] = checkFiniteRange(obj.anim[k], lo, hi, 'anim.' + k);
-        }
-      }
-      item.anim = anim;
-    }
-
+    const yBounds = hasParent ? [-32, 32] : [0, 64];
+    const item = {
+      id: g.id,
+      pos: vector(g.pos === undefined ? [0, 0, 0] : g.pos, [[-32, 32], yBounds, [-32, 32]], 'group position'),
+    };
+    if (hasParent) item.parent = g.parent;
+    if (g.rot !== undefined) item.rot = vector(g.rot, [[-360, 360], [-360, 360], [-360, 360]], 'group rotation');
+    if (g.scale !== undefined) item.scale = vector(g.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'group scale');
+    if (g.anim !== undefined) item.anim = cleanAnim(g.anim, { strict });
+    byId.set(item.id, item);
     return item;
   });
+
+  // Verify parent references exist, contain no cycles, and respect max depth.
+  for (const g of cleaned) {
+    let cur = g;
+    let depth = 1;
+    const seen = new Set([g.id]);
+    while (cur.parent) {
+      const p = byId.get(cur.parent);
+      check(Boolean(p), 'Unknown group parent ' + cur.parent);
+      check(!seen.has(p.id), 'Cycle in group hierarchy');
+      seen.add(p.id);
+      depth++;
+      check(depth <= MAX_GROUP_DEPTH, `Group nesting exceeds max depth ${MAX_GROUP_DEPTH}`);
+      cur = p;
+    }
+  }
+  return cleaned;
+}
+
+function cleanSingleObject(obj, { strict = false, allowPrefab = true, localSpace = false, groupIds = null, prefabMap = null } = {}) {
+  check(obj && typeof obj === 'object' && !Array.isArray(obj), 'Each build object must be an object');
+  if (strict) {
+    for (const k of Object.keys(obj)) {
+      check(ALLOWED_OBJECT_KEYS.has(k), 'Unsupported object property ' + k);
+    }
+  }
+  check(typeof obj.type === 'string', 'Missing world object type');
+  const type = obj.type.toLowerCase();
+  check(ALLOWED_TYPES.has(type), 'Unsupported world object ' + obj.type);
+  if (type === 'prefab') {
+    check(allowPrefab, 'Nested prefabs are not allowed');
+  }
+
+  let groupId = null;
+  if (obj.group !== undefined && obj.group !== null && obj.group !== '') {
+    check(allowPrefab, 'Objects inside prefabs cannot specify group');
+    check(typeof obj.group === 'string' && groupIds?.has(obj.group), 'Unknown group ' + obj.group);
+    groupId = obj.group;
+  }
+
+  const yBounds = localSpace || groupId ? [-32, 32] : [0, 64];
+  const posInput = obj.pos === undefined ? (localSpace || groupId ? [0, 0, 0] : [0, 1, 0]) : obj.pos;
+  const item = { type, pos: vector(posInput, [[-32, 32], yBounds, [-32, 32]], 'position') };
+  if (groupId) item.group = groupId;
+
+  if (obj.rot !== undefined) {
+    item.rot = vector(obj.rot, [[-360, 360], [-360, 360], [-360, 360]], 'rotation');
+  }
+  if (obj.scale !== undefined) {
+    item.scale = vector(obj.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'scale');
+  }
+
+  if (type === 'prefab') {
+    check(typeof obj.ref === 'string' && prefabMap?.has(obj.ref), 'Unknown prefab ref ' + obj.ref);
+    item.ref = obj.ref;
+    check(obj.pipe === undefined, 'Prefab object cannot include pipe');
+    if (obj.anim !== undefined) item.anim = cleanAnim(obj.anim, { strict });
+    return item;
+  }
+
+  check(obj.ref === undefined, 'Only prefab objects may include ref');
+  if (type === 'sculta') {
+    check(
+      typeof obj.pipe === 'string' && obj.pipe.trim().length > 0 && obj.pipe.length <= 8000,
+      'Invalid Sculta mesh or quota',
+    );
+    item.pipe = obj.pipe;
+  } else if (obj.pipe !== undefined) {
+    check(false, 'Only sculta objects may include pipe');
+  }
+
+  for (const k of ['color', 'emissive']) {
+    if (obj[k] !== undefined) {
+      check(typeof obj[k] === 'string' && /^#[0-9a-fA-F]{6}$/.test(obj[k]), 'Invalid ' + k + ': expected #rrggbb');
+      item[k] = obj[k].toLowerCase();
+    }
+  }
+  if (obj.material !== undefined) {
+    check(
+      typeof obj.material === 'string' && ALLOWED_MATERIALS.has(obj.material.toLowerCase()),
+      'Unsupported material ' + obj.material,
+    );
+    item.material = obj.material.toLowerCase();
+  }
+
+  const numBounds = [
+    ['emissiveIntensity', 0, 4],
+    ['metalness', 0, 1],
+    ['roughness', 0, 1],
+    ['opacity', 0.1, 1],
+    ['intensity', 0.1, 8],
+    ['distance', 2, 24],
+  ];
+  for (const [k, lo, hi] of numBounds) {
+    if (obj[k] !== undefined) {
+      item[k] = checkFiniteRange(obj[k], lo, hi, k);
+    }
+  }
+
+  if (obj.wireframe !== undefined) {
+    check(typeof obj.wireframe === 'boolean', 'Invalid wireframe flag');
+    if (obj.wireframe) item.wireframe = true;
+  }
+
+  if (obj.anim !== undefined) {
+    item.anim = cleanAnim(obj.anim, { strict });
+  }
+  return item;
+}
+
+function cleanPrefabs(input, { strict = false } = {}) {
+  if (input === undefined) return { prefabs: null, prefabMap: new Map() };
+  check(input && typeof input === 'object' && !Array.isArray(input), 'Invalid prefabs map');
+  const entries = Object.entries(input);
+  check(entries.length <= MAX_PREFABS, `Expected up to ${MAX_PREFABS} prefabs per build`);
+  if (entries.length === 0) return { prefabs: null, prefabMap: new Map() };
+
+  const prefabs = {};
+  const prefabMap = new Map();
+  for (const [name, list] of entries) {
+    check(/^[a-zA-Z0-9_-]{1,32}$/.test(name), 'Invalid prefab name ' + name);
+    check(Array.isArray(list) && list.length >= 1 && list.length <= MAX_PREFAB_ITEMS, `Prefab ${name} must have 1..${MAX_PREFAB_ITEMS} objects`);
+    const cleaned = list.map((o) => cleanSingleObject(o, { strict, allowPrefab: false, localSpace: true }));
+    prefabs[name] = cleaned;
+    prefabMap.set(name, cleaned);
+  }
+  return { prefabs, prefabMap };
+}
+
+export function cleanObjects(input, { strict = false, groupIds = new Set(), prefabMap = new Map() } = {}) {
+  check(Array.isArray(input) && input.length <= MAX_OBJECTS, `Expected up to ${MAX_OBJECTS} objects per build`);
+  let lights = 0;
+  let meshes = 0;
+  let expanded = 0;
+  const out = input.map((obj) => {
+    const item = cleanSingleObject(obj, { strict, allowPrefab: true, localSpace: false, groupIds, prefabMap });
+    if (item.type === 'prefab') {
+      const tpl = prefabMap.get(item.ref);
+      for (const child of tpl) {
+        expanded++;
+        if (child.type === 'pointlight') lights++;
+        if (child.type === 'sculta') meshes++;
+      }
+    } else {
+      expanded++;
+      if (item.type === 'pointlight') lights++;
+      if (item.type === 'sculta') meshes++;
+    }
+    check(lights <= MAX_POINT_LIGHTS, 'One light per build');
+    check(meshes <= MAX_SCULTA_MESHES, 'Invalid Sculta mesh or quota');
+    check(expanded <= MAX_EXPANDED_PRIMITIVES, `Build exceeds ${MAX_EXPANDED_PRIMITIVES} expanded primitives`);
+    return item;
+  });
+  return out;
+}
+
+export function countExpandedPrimitives(build) {
+  if (!build || !Array.isArray(build.objects)) return 0;
+  let total = 0;
+  for (const obj of build.objects) {
+    if (obj.type === 'prefab' && build.prefabs?.[obj.ref]) {
+      total += build.prefabs[obj.ref].length;
+    } else {
+      total += 1;
+    }
+  }
+  return total;
 }
 
 export function cleanBuild(b, { strict = false } = {}) {
@@ -197,13 +337,18 @@ export function cleanBuild(b, { strict = false } = {}) {
     check(typeof b.title === 'string' && b.title.length <= 64, 'Invalid title');
   }
   const at = vector(b.at, [[-19000, 19000], [-19000, 19000]], 'map anchor [x,z]');
-  const objects = cleanObjects(b.objects, { strict });
+  const groups = cleanGroups(b.groups, { strict });
+  const { prefabs, prefabMap } = cleanPrefabs(b.prefabs, { strict });
+  const groupIds = new Set(groups.map((g) => g.id));
+  const objects = cleanObjects(b.objects, { strict, groupIds, prefabMap });
+
   if (removed) {
     check(objects.length === 0, 'Removed build must not contain objects');
+    check(groups.length === 0 && !prefabs, 'Removed build must not contain groups or prefabs');
   } else {
     check(objects.length > 0, 'Empty build. Use remove to delete an existing build.');
   }
-  return {
+  const result = {
     id: b.id,
     builder: b.builder,
     at,
@@ -213,33 +358,91 @@ export function cleanBuild(b, { strict = false } = {}) {
     objects,
     removed,
   };
+  if (groups.length > 0) result.groups = groups;
+  if (prefabs) result.prefabs = prefabs;
+  return result;
 }
 
 export function computeBuildBounds(build) {
   if (!build || build.removed || !Array.isArray(build.objects) || !build.objects.length) return null;
   const [ax, az] = build.at;
+  const groupMap = new Map((build.groups || []).map((g) => [g.id, g]));
+  const groupOffset = (gid) => {
+    let ox = 0, oy = 0, oz = 0, sx = 1, sy = 1, sz = 1;
+    const chain = [];
+    let cur = gid ? groupMap.get(gid) : null;
+    while (cur) {
+      chain.push(cur);
+      cur = cur.parent ? groupMap.get(cur.parent) : null;
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const g = chain[i];
+      const gp = g.pos || [0, 0, 0];
+      const gs = g.scale || [1, 1, 1];
+      ox += gp[0] * sx;
+      oy += gp[1] * sy;
+      oz += gp[2] * sz;
+      sx *= gs[0];
+      sy *= gs[1];
+      sz *= gs[2];
+    }
+    return { ox, oy, oz, sx, sy, sz };
+  };
+
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const obj of build.objects) {
-    const [dx, py, dz] = obj.pos || [0, 0, 0];
-    const [sx, sy, sz] = obj.scale || [1, 1, 1];
-    const hx = obj.type === 'pointlight' ? 0.25 : sx * 0.5;
-    const hy = obj.type === 'pointlight' ? 0.25 : sy * 0.5;
-    const hz = obj.type === 'pointlight' ? 0.25 : sz * 0.5;
-    const wx = ax + dx;
-    const wz = az + dz;
+  const include = (wx, wy, wz, hx, hy, hz) => {
     minX = Math.min(minX, wx - hx);
     maxX = Math.max(maxX, wx + hx);
-    minY = Math.min(minY, Math.max(0, py - hy));
-    maxY = Math.max(maxY, py + hy);
+    minY = Math.min(minY, Math.max(0, wy - hy));
+    maxY = Math.max(maxY, wy + hy);
     minZ = Math.min(minZ, wz - hz);
     maxZ = Math.max(maxZ, wz + hz);
+  };
+
+  for (const obj of build.objects) {
+    const go = groupOffset(obj.group);
+    const [dx, py, dz] = obj.pos || [0, 0, 0];
+    const [osx, osy, osz] = obj.scale || [1, 1, 1];
+    const baseWx = ax + go.ox + dx * go.sx;
+    const baseWy = go.oy + py * go.sy;
+    const baseWz = az + go.oz + dz * go.sz;
+
+    if (obj.type === 'prefab' && Array.isArray(build.prefabs?.[obj.ref])) {
+      for (const child of build.prefabs[obj.ref]) {
+        const [cdx, cpy, cdz] = child.pos || [0, 0, 0];
+        const [csx, csy, csz] = child.scale || [1, 1, 1];
+        const cx = baseWx + cdx * osx * go.sx;
+        const cy = baseWy + cpy * osy * go.sy;
+        const cz = baseWz + cdz * osz * go.sz;
+        const hx = child.type === 'pointlight' ? 0.25 : csx * osx * go.sx * 0.5;
+        const hy = child.type === 'pointlight' ? 0.25 : csy * osy * go.sy * 0.5;
+        const hz = child.type === 'pointlight' ? 0.25 : csz * osz * go.sz * 0.5;
+        include(cx, cy, cz, hx, hy, hz);
+      }
+      continue;
+    }
+
+    const hx = obj.type === 'pointlight' ? 0.25 : osx * go.sx * 0.5;
+    const hy = obj.type === 'pointlight' ? 0.25 : osy * go.sy * 0.5;
+    const hz = obj.type === 'pointlight' ? 0.25 : osz * go.sz * 0.5;
+    include(baseWx, baseWy, baseWz, hx, hy, hz);
   }
+  if (!Number.isFinite(minX)) return null;
   const round = (n) => Math.round(n * 1000) / 1000;
   return {
     min: [round(minX), round(minY), round(minZ)],
     max: [round(maxX), round(maxY), round(maxZ)],
   };
+}
+
+function boxesOverlap(a, b) {
+  if (!a || !b) return false;
+  return (
+    a.min[0] < b.max[0] && a.max[0] > b.min[0] &&
+    a.min[1] < b.max[1] && a.max[1] > b.min[1] &&
+    a.min[2] < b.max[2] && a.max[2] > b.min[2]
+  );
 }
 
 export async function worldStore(packet, after = 0, opts = {}) {
@@ -336,6 +539,7 @@ export class WorldProject {
     this.store = store;
     this.records = new Map();
     this.drafts = new Map();
+    this.previews = new Map();
     this.summaries = new Map();
     this.keys = new Map();
     this.pending = Promise.resolve();
@@ -586,8 +790,6 @@ export class WorldProject {
 
   async receive(msg) {
     if (this.closed) return;
-    // Public updates are wakeup hints verified and reconciled against authoritative storage
-    // so unconfirmed packets can never override saved revisions and owners never flood the channel.
     if (msg?.kind !== 'world_build') return;
     let verified;
     try {
@@ -607,10 +809,7 @@ export class WorldProject {
       Math.abs(verified.build.at[0] - this.focus.x) <= this.radius &&
       Math.abs(verified.build.at[1] - this.focus.z) <= this.radius;
 
-    if (!inRadius && !old) {
-      // Distant build: avoid downloading its objects until the player navigates nearby.
-      return;
-    }
+    if (!inRadius && !old) return;
 
     clearTimeout(this.reconcileTimer);
     this.reconcileTimer = setTimeout(() => {
@@ -673,11 +872,156 @@ export class WorldProject {
 
       clearTimeout(this.saveTimer);
       this.saveTimer = setTimeout(() => this.save(), 200);
-      this.onChange(id, build);
+      if (!this.previews.has(id)) {
+        this.onChange(id, build);
+      }
       return true;
     } catch {
       return false;
     }
+  }
+
+  findBuildById(buildId, builder = '') {
+    if (!buildId) return null;
+    const pk = this.identity?.publicKeyB64;
+    if (pk && builder) {
+      const k = keyOf(pk, { builder, id: buildId });
+      if (this.previews.has(k)) return this.previews.get(k).build;
+      if (this.drafts.has(k)) return this.drafts.get(k).build;
+      if (this.records.has(k) && !this.records.get(k).build.removed) return this.records.get(k).build;
+    }
+    for (const p of this.previews.values()) {
+      if (p.build.id === buildId) return p.build;
+    }
+    for (const rec of this.records.values()) {
+      if (!rec.build.removed && rec.build.id === buildId) return rec.build;
+    }
+    return null;
+  }
+
+  validateEdit(builder, edit, { playerPos = null } = {}) {
+    check(edit && typeof edit === 'object', 'Invalid world edit', 400);
+    const pk = this.identity.publicKeyB64;
+    const id = edit.id || edit.opId || 'preview';
+    const key = keyOf(pk, { builder, id });
+    const prev = this.records.get(key);
+    const confirmedPrev = prev?.persisted ? prev : null;
+    const curRev = confirmedPrev?.build.revision || 0;
+    const opId = typeof edit.opId === 'string' && edit.opId.trim() ? edit.opId.trim() : 'validate-check';
+
+    if (edit.baseRevision !== undefined) {
+      check(
+        typeof edit.baseRevision === 'number' && Number.isSafeInteger(edit.baseRevision) && edit.baseRevision >= 0,
+        'Invalid baseRevision',
+        400,
+      );
+    }
+
+    const b = cleanBuild({
+      builder,
+      id,
+      revision: curRev + 1,
+      opId,
+      title: edit.title || confirmedPrev?.build.title,
+      at: edit.at ?? confirmedPrev?.build.at ?? [0, 0],
+      objects: edit.remove ? [] : edit.objects,
+      groups: edit.remove ? undefined : edit.groups,
+      prefabs: edit.remove ? undefined : edit.prefabs,
+      removed: edit.remove === true,
+    });
+
+    const envelopeBytes = bytes(JSON.stringify({ type: 'world_build_v1', payload: b, ts: Date.now() }));
+    check(envelopeBytes <= MAX_SIGNED_BODY_BYTES, `Build exceeds 48 KiB (${envelopeBytes} bytes)`, 413);
+
+    const bounds = computeBuildBounds(b);
+    const expandedPrimitives = countExpandedPrimitives(b);
+    const warnings = [];
+    const overlaps = [];
+
+    if ((edit.baseRevision ?? 0) !== curRev) {
+      warnings.push(`baseRevision ${edit.baseRevision ?? 0} does not match current confirmed revision ${curRev}`);
+    }
+    if (bounds) {
+      for (const [otherKey, rec] of this.records.entries()) {
+        if (otherKey === key || rec.build.removed) continue;
+        const ob = computeBuildBounds(rec.build);
+        if (boxesOverlap(bounds, ob)) {
+          overlaps.push({ id: rec.build.id, builder: rec.build.builder, at: rec.build.at, bounds: ob });
+        }
+      }
+      if (overlaps.length > 0) {
+        warnings.push(`Bounds overlap ${overlaps.length} existing build(s): ${overlaps.map((o) => o.id).slice(0, 5).join(', ')}`);
+      }
+      const spawnBox = { min: [-1.5, 0, -1.5], max: [1.5, 2.0, 1.5] };
+      if (boxesOverlap(bounds, spawnBox)) {
+        warnings.push('Bounds overlap world spawn [0, 0]; ensure spawn clearance.');
+      }
+      if (Array.isArray(playerPos) && playerPos.length >= 3) {
+        const pBox = {
+          min: [playerPos[0] - 0.6, 0, playerPos[2] - 0.6],
+          max: [playerPos[0] + 0.6, 1.9, playerPos[2] + 0.6],
+        };
+        if (boxesOverlap(bounds, pBox)) {
+          warnings.push('Bounds intersect the player\'s current position.');
+        }
+      }
+    }
+
+    return {
+      valid: true,
+      id: b.id,
+      title: b.title,
+      at: b.at,
+      currentRevision: curRev,
+      nextRevision: b.revision,
+      bytes: envelopeBytes,
+      maxBytes: MAX_SIGNED_BODY_BYTES,
+      objectsCount: b.objects.length,
+      maxObjects: MAX_OBJECTS,
+      groupsCount: b.groups?.length || 0,
+      maxGroups: MAX_GROUPS,
+      prefabsCount: b.prefabs ? Object.keys(b.prefabs).length : 0,
+      maxPrefabs: MAX_PREFABS,
+      expandedPrimitives,
+      maxPrimitives: MAX_EXPANDED_PRIMITIVES,
+      bounds,
+      overlaps,
+      warnings,
+      build: b,
+    };
+  }
+
+  setPreview(builder, edit, { playerPos = null } = {}) {
+    const report = this.validateEdit(builder, edit, { playerPos });
+    const pk = this.identity.publicKeyB64;
+    const key = keyOf(pk, { builder, id: report.id });
+    const previewBuild = { ...report.build, preview: true };
+    this.previews.set(key, { build: previewBuild, updatedAt: Date.now() });
+    this.onChange(key, previewBuild);
+    const { build: _b, ...summary } = report;
+    return { ...summary, preview: true, persisted: false };
+  }
+
+  clearPreview(builder, id) {
+    const pk = this.identity.publicKeyB64;
+    const cleared = [];
+    if (id) {
+      const key = keyOf(pk, { builder, id });
+      if (this.previews.delete(key)) {
+        cleared.push(id);
+        const fallback = this.drafts.get(key)?.build || this.records.get(key)?.build || { id, builder, at: [0, 0], revision: 0, objects: [], removed: true };
+        this.onChange(key, fallback);
+      }
+    } else {
+      for (const [key, entry] of [...this.previews.entries()]) {
+        if (entry.build.builder !== builder) continue;
+        this.previews.delete(key);
+        cleared.push(entry.build.id);
+        const fallback = this.drafts.get(key)?.build || this.records.get(key)?.build || { id: entry.build.id, builder, at: [0, 0], revision: 0, objects: [], removed: true };
+        this.onChange(key, fallback);
+      }
+    }
+    return { cleared };
   }
 
   snapshot(builder, { x = 0, z = 0, detail = false, offset = 0 } = {}) {
@@ -686,14 +1030,15 @@ export class WorldProject {
       const { build, packet } = rec;
       const mine = packet.pk === this.identity.publicKeyB64 && builder === build.builder;
       if (build.removed && !mine) continue;
-      const { objects, opId, ...meta } = build;
+      const { objects, groups, prefabs, opId, ...meta } = build;
       all.push({
         ...meta,
         owner: packet.pk,
         mine,
         count: objects.length,
+        expandedPrimitives: countExpandedPrimitives(build),
         bounds: computeBuildBounds(build),
-        ...(detail ? { objects } : {}),
+        ...(detail ? { objects, ...(groups ? { groups } : {}), ...(prefabs ? { prefabs } : {}) } : {}),
       });
     }
     const dist = (b) => Math.hypot(b.at[0] - x, b.at[1] - z);
@@ -715,6 +1060,19 @@ export class WorldProject {
       }
     }
 
+    const activePreviews = [];
+    for (const entry of this.previews.values()) {
+      if (entry.build.builder === builder) {
+        activePreviews.push({
+          id: entry.build.id,
+          title: entry.build.title,
+          at: entry.build.at,
+          bounds: computeBuildBounds(entry.build),
+          preview: true,
+        });
+      }
+    }
+
     return {
       world: WORLD,
       online: this.online,
@@ -722,6 +1080,7 @@ export class WorldProject {
       total: all.length,
       next: start + builds.length < all.length ? start + builds.length : null,
       ...(unsavedDrafts.length ? { unsavedDrafts } : {}),
+      ...(activePreviews.length ? { previews: activePreviews } : {}),
     };
   }
 
@@ -774,6 +1133,8 @@ export class WorldProject {
         title: edit.title || confirmedPrev.build.title,
         at: edit.at ?? confirmedPrev.build.at ?? [0, 0],
         objects: edit.remove ? [] : edit.objects,
+        groups: edit.remove ? undefined : edit.groups,
+        prefabs: edit.remove ? undefined : edit.prefabs,
         removed: edit.remove === true,
       });
       const candidateHash = await sha256Hex(canonicalJson(candidate));
@@ -816,6 +1177,8 @@ export class WorldProject {
       title: edit.title || confirmedPrev?.build.title,
       at: edit.at ?? confirmedPrev?.build.at ?? [0, 0],
       objects: edit.remove ? [] : edit.objects,
+      groups: edit.remove ? undefined : edit.groups,
+      prefabs: edit.remove ? undefined : edit.prefabs,
       removed: edit.remove === true,
     });
     const contentHash = await sha256Hex(canonicalJson(b));
@@ -836,6 +1199,7 @@ export class WorldProject {
     // 1. Confirmed persisted in authoritative storage.
     if (saved?.ok === true && saved?.persisted === true) {
       this.drafts.delete(key);
+      this.previews.delete(key);
       const seq = Number.isSafeInteger(saved.seq) ? saved.seq : 0;
       await this.accept(packet, { authoritative: true, seq });
       if (seq > 0 && seq === this.cursor + 1) this.cursor = seq;
@@ -894,6 +1258,7 @@ export class WorldProject {
       recovered.contentHash === contentHash
     ) {
       this.drafts.delete(key);
+      this.previews.delete(key);
       this.transport?.send({
         kind: 'world_build',
         ...recovered.packet,
@@ -921,6 +1286,7 @@ export class WorldProject {
       opId: b.opId,
       error: saved?.error || 'World storage unavailable',
     });
+    this.previews.delete(key);
     this.onChange(key, previewBuild);
     throw Object.assign(
       new Error(
