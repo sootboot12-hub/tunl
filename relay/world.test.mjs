@@ -1474,10 +1474,10 @@ async function main() {
       assert.ok(edgeFn.includes('payload_hash: validated.contentHash'));
       assert.ok(edgeFn.includes('MAX_WORLD_SIGNED_BYTES'));
 
-      // Verify runtime-config pins worldApiBase to /a2a on tunl.ac
+      // Verify runtime-config pins worldApiBase independently of coord_url cutovers
       const rcSrc = fs.readFileSync(path.join(REPO, 'public', 'live', 'runtime-config.js'), 'utf8');
       assert.ok(rcSrc.includes('worldApiBase'));
-      assert.ok(rcSrc.includes('isTunlProductionOrigin'));
+      assert.ok(rcSrc.includes('defaultWorldApiBase'));
       assert.ok(rcSrc.includes('data.world_url'));
 
       // Run identical write cases against local Supabase if available!

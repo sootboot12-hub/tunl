@@ -1,8 +1,9 @@
 // Runtime Relay & Coordination Endpoint Discovery for tunl.ac
 // - Hydrates synchronously from sessionStorage cache so startup has 0ms blocking delay
 // - Defaults to wss://tunl.ac/ws + Supabase a2a-relay (works today with $0 infra)
-// - Routes shared world storage through one authoritative store (/a2a on tunl.ac) so
-//   ephemeral relay/coord cutovers never split-brain persistent world builds.
+// - Pins shared world storage (worldApiBase) to one authoritative store (DEFAULT_COORD_API_BASE
+//   unless explicitly overridden by ?api= or data.world_url in /mp/health) so ephemeral WS/coord
+//   cutovers never split-brain persistent world builds.
 
 export const DEFAULT_WS_URL = 'wss://tunl.ac/ws';
 export const DEFAULT_COORD_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
@@ -21,19 +22,10 @@ function readUrlOverrides() {
   };
 }
 
-function isTunlProductionOrigin() {
-  return (
-    typeof location !== 'undefined' &&
-    /^https:\/\/(?:www\.)?tunl\.ac$/i.test(location.origin)
-  );
-}
-
 const overrides = readUrlOverrides();
 
 function defaultWorldApiBase() {
-  if (overrides.api) return overrides.api;
-  if (isTunlProductionOrigin()) return `${location.origin}/a2a`;
-  return DEFAULT_COORD_API_BASE;
+  return overrides.api || DEFAULT_COORD_API_BASE;
 }
 
 const runtime = {
@@ -64,7 +56,7 @@ function applyDiscovery(data) {
     runtime.coordApiBase = data.coord_url.trim().replace(/\/+$/, '');
   }
   // Only switch worldApiBase when explicitly advertised by world_url; otherwise keep the
-  // single edge-routed /a2a endpoint on tunl.ac so coord/WS cutovers never split world state.
+  // single authoritative store pinned so coord/WS cutovers never split-brain world state.
   if (!overrides.api && typeof data.world_url === 'string' && /^https?:\/\//i.test(data.world_url)) {
     runtime.worldApiBase = data.world_url.trim().replace(/\/+$/, '');
   }
