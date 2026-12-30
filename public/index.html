@@ -45,6 +45,7 @@
   <div id="app" class="app-shell">
     <!-- Fullscreen Edge-to-Edge 3D Game Stage -->
     <main class="game-stage">
+      <div id="world-stage" class="world-stage hidden" aria-label="Shared 3D Cube Map World"></div>
       <iframe
         id="frame-a"
         class="game-frame active"
@@ -89,7 +90,29 @@
           <span class="brand-name">tunl</span>
         </a>
         <span id="relay-dot" class="dot connecting" title="Connecting..."></span>
+        <span id="world-coord-pill" class="meta-pill mono hidden" title="Your Cube Plot"></span>
       </header>
+
+      <!-- Shared Cube Map Top-Center Nav (visible after AI connects or exploring) -->
+      <div id="world-hud-bar" class="hud-pill world-hud-bar hidden" aria-label="Cube Map navigation">
+        <button id="btn-world-home" class="btn ghost xs" type="button" title="Jump to your Cube Plot">My Cube</button>
+        <button id="btn-world-hub" class="btn ghost xs" type="button" title="Jump to Central Plaza (0,0)">Hub</button>
+        <span id="world-stats-label" class="meta-pill mono">World</span>
+      </div>
+
+      <!-- Selected Neighbor Plot Inspector Pill -->
+      <div id="world-plot-card" class="world-plot-card hidden" role="region" aria-label="Selected plot">
+        <div class="world-plot-head">
+          <strong id="wpc-title">Plot</strong>
+          <span id="wpc-coord" class="meta-pill mono">(0, 0)</span>
+          <button id="btn-wpc-close" class="icon-btn sm" type="button" aria-label="Close">×</button>
+        </div>
+        <div id="wpc-sub" class="world-plot-sub"></div>
+        <div class="row wrap">
+          <button id="btn-wpc-copy" class="btn secondary xs" type="button">Copy Plot Link</button>
+          <a id="btn-wpc-portal" class="btn primary xs hidden" href="#">Enter Portal →</a>
+        </div>
+      </div>
 
       <!-- Top-Right Minimal Controls -->
       <div class="hud-pill hud-top-right">

@@ -136,6 +136,108 @@ async function verifyP256Packet(pk: string, body: string, sig: string): Promise<
   }
 }
 
+const MAX_WORLD_COORD = 500;
+const WORLD_PLOT_HALF = 15.5;
+const WORLD_PLOT_MAX_Y = 31.0;
+
+function spiralPlotCoord(index: number): [number, number] {
+  const n = index + 2;
+  const k = Math.ceil((Math.sqrt(n) - 1) / 2);
+  let t = 2 * k + 1;
+  let m = t * t;
+  t -= 1;
+  if (n >= m - t) return [k - (m - n), -k];
+  m -= t;
+  if (n >= m - t) return [-k, -k + (m - n)];
+  m -= t;
+  if (n >= m - t) return [-k + (m - n), k];
+  return [k, k - (m - n - t)];
+}
+
+function clampNum(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function cleanHex(raw: unknown, fallback: string): string {
+  const s = String(raw ?? '').trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(s) ? s : fallback;
+}
+
+function sanitizeWorldScene(raw: unknown): Record<string, unknown> {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const inObjs = Array.isArray(obj.objects) ? obj.objects.slice(0, 48) : [];
+  const outObjs: Record<string, unknown>[] = [];
+  let lights = 0;
+  let scultas = 0;
+  let maxH = 3.0;
+
+  for (const item of inObjs) {
+    if (!item || typeof item !== 'object') continue;
+    const o = { ...(item as Record<string, unknown>) };
+    const kind = String(o.type ?? 'box').trim().toLowerCase();
+    if (kind === 'pointlight' || kind === 'light') {
+      if (lights >= 1) continue;
+      lights++;
+      o.intensity = clampNum(o.intensity, 0.1, 8.0, 2.0);
+      o.distance = clampNum(o.distance, 2.0, 24.0, 16.0);
+    }
+    if (kind === 'sculta') {
+      if (scultas >= 8) continue;
+      scultas++;
+      if (typeof o.pipe === 'string' && o.pipe.length > 8000) o.pipe = o.pipe.slice(0, 8000);
+    }
+    const pos = Array.isArray(o.pos) ? o.pos : [0, 1, 0];
+    const px = clampNum(pos[0], -WORLD_PLOT_HALF, WORLD_PLOT_HALF, 0);
+    const py = clampNum(pos[1], 0, WORLD_PLOT_MAX_Y, 1);
+    const pz = clampNum(pos[2], -WORLD_PLOT_HALF, WORLD_PLOT_HALF, 0);
+    o.pos = [px, py, pz];
+    if (Array.isArray(o.scale)) {
+      const sx = clampNum(o.scale[0], 0.05, 16, 1);
+      const sy = clampNum(o.scale[1], 0.05, 24, 1);
+      const sz = clampNum(o.scale[2], 0.05, 16, 1);
+      o.scale = [sx, sy, sz];
+      maxH = Math.max(maxH, Math.min(WORLD_PLOT_MAX_Y, py + sy * 0.5));
+    } else {
+      maxH = Math.max(maxH, Math.min(WORLD_PLOT_MAX_Y, py + 1.5));
+    }
+    outObjs.push(o);
+  }
+
+  const rawPortal = String(obj.portalUrl ?? '').trim();
+  const portalUrl = /^(?:https:\/\/tunl\.ac\/|\.?\/)\?room=/.test(rawPortal) ? rawPortal.slice(0, 320) : '';
+  return {
+    groundColor: cleanHex(obj.groundColor, '#11131b'),
+    accentColor: cleanHex(obj.accentColor, '#38bdf8'),
+    portalUrl,
+    approxHeight: clampNum(maxH, 2.0, WORLD_PLOT_MAX_Y, 3.0),
+    objects: outObjs,
+  };
+}
+
+function formatWorldPlot(row: Record<string, unknown>, lod = false) {
+  const base = {
+    gx: Number(row.gx),
+    gz: Number(row.gz),
+    pk: String(row.pk ?? ''),
+    title: String(row.title ?? `Plot (${row.gx}, ${row.gz})`),
+    creator: String(row.creator ?? 'Builder'),
+    accent_color: String(row.accent_color ?? '#38bdf8'),
+    approx_height: Number(row.approx_height ?? 3.0),
+    portal_url: String(row.portal_url ?? ''),
+    version: Number(row.version ?? 0),
+    updated_at_ms: Date.parse(String(row.updated_at ?? '')) || Date.now(),
+  };
+  if (lod) return { ...base, lod: true };
+  return {
+    ...base,
+    description: String(row.description ?? ''),
+    scene: row.scene ?? { groundColor: '#11131b', accentColor: '#38bdf8', objects: [] },
+    created_at_ms: Date.parse(String(row.created_at ?? '')) || Date.now(),
+  };
+}
+
 function formatPlayableRow(row: Record<string, unknown>, publicWeb: string) {
   const room = String(row.room_code ?? '');
   const pk = String(row.pk ?? '');
@@ -2433,6 +2535,198 @@ Deno.serve(async (req: Request) => {
       if (error) return errResp(error.message, 500);
       if (plays === null || plays === undefined) return errResp('Playable link not found.', 404);
       return jsonResp({ ok: true, plays: Number(plays) });
+    }
+
+    // =========================================================================
+    // SHARED INFINITE 3D CUBE MAP WORLD (/v1/world/*)
+    // =========================================================================
+
+    // GET /v1/world/chunks?cx=0&cz=0&radius=2&lod_radius=6
+    if (req.method === 'GET' && segs.length === 3 && segs[1] === 'world' && segs[2] === 'chunks') {
+      const cx = Math.trunc(clampNum(url.searchParams.get('cx') ?? 0, -MAX_WORLD_COORD, MAX_WORLD_COORD, 0));
+      const cz = Math.trunc(clampNum(url.searchParams.get('cz') ?? 0, -MAX_WORLD_COORD, MAX_WORLD_COORD, 0));
+      const fullR = Math.trunc(clampNum(url.searchParams.get('radius') ?? 2, 1, 4, 2));
+      const lodR = Math.trunc(clampNum(url.searchParams.get('lod_radius') ?? 6, fullR, 12, 6));
+
+      const { data, error } = await sb
+        .schema('tunl')
+        .from('world_plots')
+        .select('*')
+        .gte('gx', cx - lodR)
+        .lte('gx', cx + lodR)
+        .gte('gz', cz - lodR)
+        .lte('gz', cz + lodR)
+        .limit(400);
+      if (error) return errResp(error.message, 500);
+
+      const plots: unknown[] = [];
+      const lodPlots: unknown[] = [];
+      for (const row of (data ?? []) as Record<string, unknown>[]) {
+        const dist = Math.max(Math.abs(Number(row.gx) - cx), Math.abs(Number(row.gz) - cz));
+        if (dist <= fullR) plots.push(formatWorldPlot(row, false));
+        else lodPlots.push(formatWorldPlot(row, true));
+      }
+
+      const { count } = await sb.schema('tunl').from('world_plots').select('*', { count: 'exact', head: true });
+      return jsonResp({
+        ok: true,
+        source: 'supabase',
+        center: { gx: cx, gz: cz },
+        total_plots: Number(count ?? plots.length + lodPlots.length),
+        plots,
+        lod_plots: lodPlots,
+      });
+    }
+
+    // GET /v1/world/stats
+    if (req.method === 'GET' && segs.length === 3 && segs[1] === 'world' && segs[2] === 'stats') {
+      const { count, error } = await sb.schema('tunl').from('world_plots').select('*', { count: 'exact', head: true });
+      if (error) return errResp(error.message, 500);
+      return jsonResp({ ok: true, total_plots: Number(count ?? 0), active_players: 0, active_chunks: 0 });
+    }
+
+    // GET /v1/world/plot/:gx/:gz
+    if (req.method === 'GET' && segs.length === 5 && segs[1] === 'world' && segs[2] === 'plot') {
+      const gx = Number(segs[3]);
+      const gz = Number(segs[4]);
+      if (!Number.isInteger(gx) || !Number.isInteger(gz)) return errResp('Invalid plot coordinates', 400);
+      const { data, error } = await sb
+        .schema('tunl')
+        .from('world_plots')
+        .select('*')
+        .eq('gx', gx)
+        .eq('gz', gz)
+        .maybeSingle();
+      if (error) return errResp(error.message, 500);
+      if (!data) return errResp('Plot not claimed yet.', 404);
+      return jsonResp({ ok: true, plot: formatWorldPlot(data as Record<string, unknown>, false) });
+    }
+
+    // POST /v1/world/claim — P-256 signed spiral plot claim
+    if (req.method === 'POST' && segs.length === 3 && segs[1] === 'world' && segs[2] === 'claim') {
+      const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+      const pk = String(body.pk ?? '').trim();
+      const signed = (body.signed && typeof body.signed === 'object' ? body.signed : {}) as Record<string, unknown>;
+      if (!isValidP256Pk(pk) || !(await verifyP256Packet(pk, String(signed.body ?? ''), String(signed.sig ?? '')))) {
+        return errResp('Valid P-256 signed claim required.', 401);
+      }
+      let env: Record<string, unknown>;
+      try { env = JSON.parse(String(signed.body ?? '')); } catch { return errResp('Malformed JSON', 400); }
+      if (env.type !== 'world_claim') return errResp('Expected world_claim', 400);
+      const p = (env.payload && typeof env.payload === 'object' ? env.payload : {}) as Record<string, unknown>;
+
+      // Return existing plot if this pk already owns one
+      const { data: owned } = await sb
+        .schema('tunl')
+        .from('world_plots')
+        .select('*')
+        .eq('pk', pk)
+        .limit(1)
+        .maybeSingle();
+      if (owned) return jsonResp({ ok: true, plot: formatWorldPlot(owned as Record<string, unknown>, false) });
+
+      let target: [number, number] | null = null;
+      if (Number.isInteger(Number(p.gx)) && Number.isInteger(Number(p.gz)) && p.gx !== undefined && p.gz !== undefined) {
+        const rx = Number(p.gx);
+        const rz = Number(p.gz);
+        if ((rx === 0 && rz === 0) || Math.abs(rx) > MAX_WORLD_COORD || Math.abs(rz) > MAX_WORLD_COORD) {
+          return errResp('Plot (0,0) is reserved for Central Hub Plaza.', 409);
+        }
+        target = [rx, rz];
+      } else {
+        const { data: taken } = await sb.schema('tunl').from('world_plots').select('gx, gz').limit(10000);
+        const takenSet = new Set((taken ?? []).map((r: Record<string, unknown>) => `${r.gx},${r.gz}`));
+        for (let i = 0; i < 20000; i++) {
+          const c = spiralPlotCoord(i);
+          if ((c[0] === 0 && c[1] === 0) || takenSet.has(`${c[0]},${c[1]}`)) continue;
+          target = c;
+          break;
+        }
+      }
+      if (!target) return errResp('World plot capacity reached.', 409);
+
+      const creator = cleanPlayableText(p.creator, 32) || 'Builder';
+      const scene = sanitizeWorldScene({});
+      const { data: inserted, error } = await sb
+        .schema('tunl')
+        .from('world_plots')
+        .insert({
+          gx: target[0],
+          gz: target[1],
+          pk,
+          title: `Plot (${target[0]}, ${target[1]})`,
+          creator,
+          accent_color: '#38bdf8',
+          approx_height: 3.0,
+          version: 0,
+          scene,
+        })
+        .select('*')
+        .single();
+      if (error) return errResp(error.message, 409);
+      return jsonResp({ ok: true, plot: formatWorldPlot(inserted as Record<string, unknown>, false) });
+    }
+
+    // POST /v1/world/plot — P-256 signed plot scene update (strictly bounded)
+    if (req.method === 'POST' && segs.length === 3 && segs[1] === 'world' && segs[2] === 'plot') {
+      const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+      const pk = String(body.pk ?? '').trim();
+      const signed = (body.signed && typeof body.signed === 'object' ? body.signed : {}) as Record<string, unknown>;
+      if (!isValidP256Pk(pk) || !(await verifyP256Packet(pk, String(signed.body ?? ''), String(signed.sig ?? '')))) {
+        return errResp('Valid P-256 signed plot update required.', 401);
+      }
+      let env: Record<string, unknown>;
+      try { env = JSON.parse(String(signed.body ?? '')); } catch { return errResp('Malformed JSON', 400); }
+      if (env.type !== 'world_plot_update') return errResp('Expected world_plot_update', 400);
+      const p = (env.payload && typeof env.payload === 'object' ? env.payload : {}) as Record<string, unknown>;
+
+      const gx = Number(p.gx);
+      const gz = Number(p.gz);
+      if (!Number.isInteger(gx) || !Number.isInteger(gz) || (gx === 0 && gz === 0) || Math.abs(gx) > MAX_WORLD_COORD || Math.abs(gz) > MAX_WORLD_COORD) {
+        return errResp('Invalid or reserved plot coordinates.', 400);
+      }
+
+      const { data: existing } = await sb
+        .schema('tunl')
+        .from('world_plots')
+        .select('*')
+        .eq('gx', gx)
+        .eq('gz', gz)
+        .maybeSingle();
+      if (existing && existing.pk !== pk) {
+        return errResp('Plot is owned by another cryptographic key.', 403);
+      }
+
+      const scene = sanitizeWorldScene(p.scene);
+      if (new TextEncoder().encode(JSON.stringify(scene)).length > 65536) {
+        return errResp('Plot scene exceeds 64 KB quota.', 413);
+      }
+
+      const nextVer = Math.max(Number(p.version ?? 1) || 1, Number(existing?.version ?? 0) + 1);
+      const { data: saved, error } = await sb
+        .schema('tunl')
+        .from('world_plots')
+        .upsert(
+          {
+            gx,
+            gz,
+            pk,
+            title: cleanPlayableText(p.title, 64) || existing?.title || `Plot (${gx}, ${gz})`,
+            description: cleanPlayableText(p.description, 220),
+            creator: cleanPlayableText(p.creator, 32) || existing?.creator || 'AI',
+            accent_color: String(scene.accentColor ?? '#38bdf8'),
+            approx_height: Number(scene.approxHeight ?? 3.0),
+            portal_url: String(scene.portalUrl ?? ''),
+            version: nextVer,
+            scene,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'gx,gz' },
+        )
+        .select('*')
+        .single();
+      if (error) return errResp(error.message, 500);
+      return jsonResp({ ok: true, plot: formatWorldPlot(saved as Record<string, unknown>, false) });
     }
 
     return errResp('endpoint not found', 404);

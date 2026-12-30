@@ -20,6 +20,8 @@
 //   POST /build-status          -> { prompt, author, modeHint, summary, preview }
 //   POST /render-full           -> { prompt, author, summary, html | htmlPath, taskId? }
 //   POST /render-patch          -> { prompt, author, summary, css, js, taskId? }
+//   POST /plot                  -> build inside your 32x32x32 Cube Map Plot { title, description, scene: { accentColor, groundColor, portalUrl, objects[] } }
+//   GET  /world                 -> inspect nearby Cube Plots around your plot (?radius=2)
 //   POST /chat-reply            -> { message, author }
 //   POST /rollback              -> { version? }
 //
@@ -161,13 +163,17 @@ function parseSessionInput(rawInput) {
       const roomCode = cleanRoom(u.searchParams.get('r') || u.searchParams.get('room') || args.room || '');
       const coordCode = cleanRoom(hashParams.get('c') || u.searchParams.get('c') || args.coord || '');
       const coordJoinKey = (hashParams.get('j') || u.searchParams.get('j') || args['join-key'] || '').trim();
+      const rawGx = u.searchParams.get('gx') ?? args.gx;
+      const rawGz = u.searchParams.get('gz') ?? args.gz;
+      const gx = rawGx !== null && rawGx !== undefined && rawGx !== '' && Number.isInteger(Number(rawGx)) ? Number(rawGx) : null;
+      const gz = rawGz !== null && rawGz !== undefined && rawGz !== '' && Number.isInteger(Number(rawGz)) ? Number(rawGz) : null;
       const scalarD = (hashParams.get('k') || u.searchParams.get('k') || '').trim();
       if (scalarD) {
-        return { kind: 'scalar', roomCode, scalarD, coordCode, coordJoinKey };
+        return { kind: 'scalar', roomCode, scalarD, coordCode, coordJoinKey, gx, gz };
       }
       const legacyToken = (hashParams.get('key') || u.searchParams.get('key') || u.searchParams.get('token') || '').trim();
       if (legacyToken) {
-        return { kind: 'legacy', roomCode, token: legacyToken, coordCode, coordJoinKey };
+        return { kind: 'legacy', roomCode, token: legacyToken, coordCode, coordJoinKey, gx, gz };
       }
     } catch {
       const mShort = s.match(/[#&?]k=([A-Za-z0-9_-]+)/);
@@ -202,6 +208,9 @@ const rawInput =
 const parsedSession = parseSessionInput(rawInput);
 
 let roomCode = '';
+let worldGx = parsedSession?.gx ?? null;
+let worldGz = parsedSession?.gz ?? null;
+let worldPlotVersion = 0;
 let coordCode = cleanRoom(parsedSession?.coordCode || args.coord || process.env.TUNL_COORD_ROOM || '');
 let coordJoinKey = String(parsedSession?.coordJoinKey || args['join-key'] || process.env.TUNL_JOIN_KEY || '').trim();
 let privateKey = null;
@@ -1851,6 +1860,75 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   try {
+    if (req.method === 'GET' && pathname === '/world') {
+      const cx = Number(parsedUrl.searchParams.get('cx') ?? worldGx ?? 0) || 0;
+      const cz = Number(parsedUrl.searchParams.get('cz') ?? worldGz ?? 0) || 0;
+      const radius = Math.max(1, Math.min(4, Number(parsedUrl.searchParams.get('radius') || 2)));
+      try {
+        const headers = { Accept: 'application/json' };
+        if (COORD_API_BASE.includes('.supabase.co')) {
+          headers.apikey = COORD_ANON_KEY;
+          headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
+        }
+        const r = await fetch(`${COORD_API_BASE}/v1/world/chunks?cx=${cx}&cz=${cz}&radius=${radius}&lod_radius=6`, { headers });
+        const data = await r.json().catch(() => ({ ok: false }));
+        return send(r.ok ? 200 : 502, { ...data, myPlot: worldGx !== null && worldGz !== null ? { gx: worldGx, gz: worldGz } : null });
+      } catch (err) {
+        return send(502, { ok: false, error: String(err?.message || err) });
+      }
+    }
+    if (req.method === 'POST' && pathname === '/plot') {
+      const b = await readJson(req);
+      const gx = Number.isInteger(Number(b.gx)) && b.gx !== undefined ? Number(b.gx) : worldGx;
+      const gz = Number.isInteger(Number(b.gz)) && b.gz !== undefined ? Number(b.gz) : worldGz;
+      if (!Number.isInteger(gx) || !Number.isInteger(gz) || (gx === 0 && gz === 0)) {
+        return send(400, { ok: false, error: 'Missing valid plot coordinates (gx, gz). Pass gx & gz or connect using a Cube Map URL.' });
+      }
+      worldGx = gx;
+      worldGz = gz;
+      worldPlotVersion = Math.max(worldPlotVersion + 1, Number(b.version || 0));
+      const scene = b.scene && typeof b.scene === 'object' ? b.scene : {
+        groundColor: b.groundColor || '#11131b',
+        accentColor: b.accentColor || '#38bdf8',
+        portalUrl: b.portalUrl || '',
+        objects: Array.isArray(b.objects) ? b.objects : [],
+      };
+      const payload = {
+        gx,
+        gz,
+        title: String(b.title || `Plot (${gx}, ${gz})`).slice(0, 64),
+        description: String(b.description || b.summary || '').slice(0, 220),
+        creator: String(b.creator || agentName || 'AI').slice(0, 32),
+        version: worldPlotVersion,
+        scene,
+      };
+      // 1. Broadcast directly to the host's Cube Map tab over live WS (<50ms instant render)
+      await sendSigned('world_plot_update', payload);
+      // 2. Persist & broadcast to chunk subscribers via backend /v1/world/plot (best-effort)
+      let persisted = false;
+      try {
+        const signed = await signPacket('world_plot_update', payload);
+        const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+        if (COORD_API_BASE.includes('.supabase.co')) {
+          headers.apikey = COORD_ANON_KEY;
+          headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
+        }
+        const r = await fetch(`${COORD_API_BASE}/v1/world/plot`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ pk: publicKeyB64, signed }),
+        });
+        persisted = r.ok;
+      } catch {}
+      return send(200, {
+        ok: true,
+        gx,
+        gz,
+        version: worldPlotVersion,
+        persisted,
+        plotUrl: `https://tunl.ac/?plot=${gx},${gz}`,
+      });
+    }
     if (req.method === 'GET' && pathname === '/info') {
       const swarm = getMergedSwarmSnapshot();
       return send(200, {
@@ -1860,6 +1938,8 @@ const server = http.createServer(async (req, res) => {
         agentName,
         role: agentRole,
         stageUrl,
+        plotCoord: worldGx !== null && worldGz !== null ? { gx: worldGx, gz: worldGz } : null,
+        plotUrl: worldGx !== null && worldGz !== null ? `https://tunl.ac/?plot=${worldGx},${worldGz}` : null,
         warRoomUrl: warRoomUrl || null,
         coordCode: coordCode || null,
         coordOnline,

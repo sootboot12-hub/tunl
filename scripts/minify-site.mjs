@@ -19,6 +19,7 @@ const targets = [
   'live/mp-bridge.js',
   'live/plugins.js',
   'live/playable-directory.js',
+  'live/world-engine.js',
   'live/dodo.js',
   'live/sculta-worker.js',
   'play/play.js',

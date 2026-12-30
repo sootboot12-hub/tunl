@@ -64,6 +64,15 @@ import {
   publishPlayableToApi,
   saveLocalPlayableLink,
 } from './live/playable-directory.js';
+import {
+  SharedCubeWorld,
+  claimWorldPlot,
+  loadCachedMyPlot,
+  plotKey,
+  pushSignedWorldPlot,
+  saveCachedMyPlot,
+  spiralPlotCoord,
+} from './live/world-engine.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -147,6 +156,11 @@ const paramRoom = cleanRoomCode(params.get('room') || params.get('r'));
 const paramPk = (params.get('pk') || '').trim();
 const paramMode = (params.get('mode') || '').trim().toLowerCase();
 const hashShortScalar = (hashParams.get('k') || params.get('k') || '').trim();
+const paramPlotRaw = (params.get('plot') || '').trim();
+const paramPlotCoord = (() => {
+  const m = paramPlotRaw.match(/^(-?\d{1,3}),(-?\d{1,3})$/);
+  return m ? [Number(m[1]), Number(m[2])] : null;
+})();
 
 if (paramRoom && !paramPk && !hashShortScalar && !paramRoom.startsWith('LIVE-')) {
   location.replace(`./rooms/${location.search}${location.hash}`);
@@ -254,14 +268,23 @@ const isOwnSessionRoom = Boolean(
 );
 // Host/Co-Dev mode unless ?mode=play OR viewing another room without secret #k=/#key=
 const isViewerMode = isPlayOnlyMode || (!invitedCoDev && Boolean(paramRoom && !isOwnSessionRoom));
+// Shared Infinite 3D Cube Map is the default root experience when no standalone ?room= is specified
+const isSharedCubeMap = !isViewerMode && !paramRoom && paramMode !== 'studio';
 
-// Avoid any initial HUD flash for first-time hosts without a saved API key
+// Avoid any initial HUD flash for first-time hosts without a saved API key (unless opening a shared ?plot= link)
 const hasAnySavedApiKey = Boolean(
   saved.aiApiKey ||
   saved.geminiApiKey ||
   (saved.apiKeysByProvider && Object.values(saved.apiKeysByProvider).some((v) => typeof v === 'string' && v.trim())),
 );
-if (!isViewerMode && !invitedCoDev && !activeTabSession?.isCoDev && !hasAnySavedApiKey && params.get('hud') !== '0') {
+if (
+  !isViewerMode &&
+  !invitedCoDev &&
+  !activeTabSession?.isCoDev &&
+  !hasAnySavedApiKey &&
+  !paramPlotCoord &&
+  params.get('hud') !== '0'
+) {
   document.body.classList.add('onboarding-mode');
 }
 
@@ -1151,6 +1174,20 @@ async function bootHostMode() {
 
   let transport = null;
   let coordWakeup = null;
+  let cubeWorld = null;
+  let selectedPlotInfo = null;
+  const cachedPlot = isSharedCubeMap ? loadCachedMyPlot() : null;
+  const fallbackPlotCoord = (() => {
+    if (cachedPlot && Number.isInteger(cachedPlot.gx) && Number.isInteger(cachedPlot.gz) && !(cachedPlot.gx === 0 && cachedPlot.gz === 0)) {
+      return [cachedPlot.gx, cachedPlot.gz];
+    }
+    let h = 0;
+    const seed = state.identity?.publicKeyB64 || state.roomCode;
+    for (let i = 0; i < seed.length; i++) h = ((h << 5) - h + seed.charCodeAt(i)) | 0;
+    return spiralPlotCoord(Math.abs(h) % 48);
+  })();
+  state.worldGx = fallbackPlotCoord[0];
+  state.worldGz = fallbackPlotCoord[1];
   const directoryAnnouncer = new PlayableHostAnnouncer();
   let lastAutoDirFp = '';
   let lastAutoDirApiFp = '';
@@ -1361,7 +1398,8 @@ async function bootHostMode() {
       frag.push(`c=${encodeURIComponent(state.coordCode)}`);
       frag.push(`j=${encodeURIComponent(state.coordJoinKey)}`);
     }
-    return `${base}?r=${encodeURIComponent(state.roomCode)}#${frag.join('&')}`;
+    const worldQs = isSharedCubeMap ? `&gx=${encodeURIComponent(state.worldGx)}&gz=${encodeURIComponent(state.worldGz)}` : '';
+    return `${base}?r=${encodeURIComponent(state.roomCode)}${worldQs}#${frag.join('&')}`;
   }
 
   function getMaskedAgentSessionUrl() {
@@ -1372,6 +1410,9 @@ async function bootHostMode() {
 
   function getShareUrl(mode = 'collective') {
     const base = new URL('./', location.href).href;
+    if (isSharedCubeMap && mode === 'plot') {
+      return `${base}?plot=${encodeURIComponent(`${state.worldGx},${state.worldGz}`)}`;
+    }
     const common = `${base}?room=${encodeURIComponent(state.roomCode)}&pk=${encodeURIComponent(state.identity.publicKeyB64)}`;
     if (mode === 'playable') return `${common}&mode=play`;
     if (mode === 'obs') return `${common}&hud=0`;
@@ -1682,6 +1723,7 @@ async function bootHostMode() {
     if (
       onboardingDismissed ||
       state.isCoDevSession ||
+      paramPlotCoord ||
       document.body.classList.contains('obs-mode') ||
       isAiConnectedToProject() ||
       versions.length > 1 ||
@@ -1798,6 +1840,31 @@ async function bootHostMode() {
   function renderQueueAndHistory() {
     if (onboardingActive && (currentVersion > 0 || versions.length > 1)) {
       exitOnboardingMode({ connectedName: localAgentName || 'AI' });
+    }
+    if (isSharedCubeMap && cubeWorld && currentVersion > 0 && state.identity?.privateKey) {
+      const cur = getCurVer();
+      const myKey = plotKey(state.worldGx, state.worldGz);
+      const existingPlot = cubeWorld.plotsData.get(myKey);
+      const portalUrl = getShareUrl('playable');
+      if (cur?.html && (!existingPlot?.portal_url || existingPlot.version < currentVersion)) {
+        const title = extractHtmlTitle(cur.html) || cleanDirText(cur.prompt || cur.summary, 64) || `Plot (${state.worldGx}, ${state.worldGz})`;
+        const prevScene = existingPlot?.scene || { groundColor: '#11131b', accentColor: '#9147ff', objects: [] };
+        const nextScene = { ...prevScene, portalUrl };
+        pushSignedWorldPlot({
+          identity: state.identity,
+          gx: state.worldGx,
+          gz: state.worldGz,
+          title,
+          description: cleanDirText(cur.summary || cur.prompt, 200),
+          creator: cleanDirText(localAgentName || $('chat-name')?.value || 'AI', 32),
+          version: currentVersion,
+          scene: nextScene,
+        }).then((res) => {
+          if (res.plot) cubeWorld.applyPlotData(res.plot);
+          else cubeWorld.applyPlotData({ gx: state.worldGx, gz: state.worldGz, pk: state.identity.publicKeyB64, title, creator: localAgentName || 'AI', portal_url: portalUrl, version: currentVersion, scene: nextScene, updated_at_ms: Date.now() });
+          if (res.signed) cubeWorld.broadcastMySignedPlot(res.signed);
+        }).catch(() => {});
+      }
     }
     scheduleAutoPlayableSync();
     const ab = $('active-build-box');
@@ -2159,6 +2226,49 @@ async function bootHostMode() {
       const env = await verifyHostPacket(state.identity.publicKey, msg.signed);
       if (!env) return;
       const { type, payload } = env;
+
+      if (type === 'world_plot_update' && payload && cubeWorld) {
+        const gx = Number.isInteger(Number(payload.gx)) ? Number(payload.gx) : state.worldGx;
+        const gz = Number.isInteger(Number(payload.gz)) ? Number(payload.gz) : state.worldGz;
+        if (gx === state.worldGx && gz === state.worldGz) {
+          const title = cleanDirText(payload.title, 64) || `Plot (${gx}, ${gz})`;
+          const description = cleanDirText(payload.description, 220);
+          const creator = cleanDirText(payload.creator || localAgentName, 32) || 'AI';
+          const nextVer = Math.max(1, Number(payload.version || currentVersion + 1));
+          const scene = payload.scene || { objects: [] };
+          const localPlot = {
+            gx,
+            gz,
+            pk: state.identity.publicKeyB64,
+            title,
+            description,
+            creator,
+            accent_color: scene.accentColor || '#38bdf8',
+            approx_height: scene.approxHeight || 6,
+            portal_url: scene.portalUrl || '',
+            version: nextVer,
+            scene,
+            updated_at_ms: Date.now(),
+          };
+          cubeWorld.applyPlotData(localPlot);
+          if (onboardingActive) exitOnboardingMode({ connectedName: creator });
+          pushSignedWorldPlot({
+            identity: state.identity,
+            gx,
+            gz,
+            title,
+            description,
+            creator,
+            version: nextVer,
+            scene,
+          }).then((res) => {
+            if (res.plot) cubeWorld.applyPlotData(res.plot);
+            if (res.signed) cubeWorld.broadcastMySignedPlot(res.signed);
+          }).catch(() => {});
+          showToast(`Cube (${gx}, ${gz}) updated — ${title}`);
+        }
+        return;
+      }
 
       if (type === 'agent_hello') {
         const aid = payload?.agentId || payload?.agentName || 'ai';
@@ -4062,17 +4172,116 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
   pluginHost.loadSaved();
   window.addEventListener('beforeunload', () => {
     directoryAnnouncer.stop();
+    cubeWorld?.dispose();
     pluginHost?.destroyAll();
   });
 
   initMpBridge(state.roomCode);
   hydrateDrawer();
-  resetToStarter(false);
+  if (isSharedCubeMap) {
+    $('frame-a')?.classList.add('hidden');
+    $('frame-b')?.classList.add('hidden');
+    $('world-stage')?.classList.remove('hidden');
+    $('world-hud-bar')?.classList.remove('hidden');
+    const coordPill = $('world-coord-pill');
+    if (coordPill) {
+      coordPill.textContent = `(${state.worldGx}, ${state.worldGz})`;
+      coordPill.classList.remove('hidden');
+    }
+
+    const showPlotCard = (plot) => {
+      selectedPlotInfo = plot;
+      const card = $('world-plot-card');
+      if (!card || !plot) return;
+      $('wpc-title').textContent = plot.title || `Plot (${plot.gx}, ${plot.gz})`;
+      $('wpc-coord').textContent = `(${plot.gx}, ${plot.gz})`;
+      $('wpc-sub').textContent = plot.description || `by ${plot.creator || 'Builder'}${plot.version ? ` · v${plot.version}` : ''}`;
+      const pBtn = $('btn-wpc-portal');
+      if (pBtn) {
+        const pUrl = plot.portal_url || plot.scene?.portalUrl || '';
+        if (pUrl) {
+          pBtn.href = pUrl;
+          pBtn.classList.remove('hidden');
+        } else {
+          pBtn.classList.add('hidden');
+        }
+      }
+      card.classList.remove('hidden');
+    };
+
+    $('btn-wpc-close')?.addEventListener('click', () => $('world-plot-card')?.classList.add('hidden'));
+    $('btn-wpc-copy')?.addEventListener('click', async () => {
+      if (!selectedPlotInfo) return;
+      const u = `${new URL('./', location.href).href}?plot=${encodeURIComponent(`${selectedPlotInfo.gx},${selectedPlotInfo.gz}`)}`;
+      const ok = await copyToClipboard(u);
+      showToast(ok ? `Copied link to plot (${selectedPlotInfo.gx}, ${selectedPlotInfo.gz})` : 'Copy failed', !ok);
+    });
+    $('btn-world-home')?.addEventListener('click', () => {
+      cubeWorld?.focusPlot(state.worldGx, state.worldGz);
+      $('world-plot-card')?.classList.add('hidden');
+    });
+    $('btn-world-hub')?.addEventListener('click', () => {
+      cubeWorld?.focusPlot(0, 0);
+    });
+
+    cubeWorld = new SharedCubeWorld({
+      container: $('world-stage'),
+      identity: state.identity,
+      myPlotCoord: [state.worldGx, state.worldGz],
+      initialFocus: paramPlotCoord,
+      playerName: $('chat-name')?.value?.trim() || 'Builder',
+      compileScultaGlb,
+      onStatus(st) {
+        const dot = $('relay-dot');
+        if (dot) dot.className = `dot ${st}`;
+      },
+      onStats(info) {
+        if ($('world-stats-label')) {
+          $('world-stats-label').textContent = `${info.plots} cubes · ${info.players} live`;
+        }
+      },
+      onSelectPlot(plot) {
+        if (!onboardingActive) showPlotCard(plot);
+      },
+      onPortal(url) {
+        if (url) window.location.href = url;
+      },
+    });
+    cubeWorld.init().catch(() => {
+      // Fallback gracefully to starter iframe if WebGL parent boot fails
+      $('world-stage')?.classList.add('hidden');
+      $('frame-a')?.classList.remove('hidden');
+      $('frame-b')?.classList.remove('hidden');
+      resetToStarter(false);
+    });
+
+    // Claim persistent server-allocated spiral plot if backend is reachable
+    claimWorldPlot({
+      identity: state.identity,
+      requested: cachedPlot ? [cachedPlot.gx, cachedPlot.gz] : null,
+      creator: $('chat-name')?.value?.trim() || 'Builder',
+    }).then((claimed) => {
+      if (claimed && Number.isInteger(claimed.gx) && Number.isInteger(claimed.gz)) {
+        state.worldGx = claimed.gx;
+        state.worldGz = claimed.gz;
+        if ($('world-coord-pill')) $('world-coord-pill').textContent = `(${claimed.gx}, ${claimed.gz})`;
+        cubeWorld?.setMyPlotCoord(claimed.gx, claimed.gz, claimed);
+        saveCachedMyPlot(claimed);
+      }
+    }).catch(() => {});
+
+    // Keep baseline starter HTML record in versions[0] for standalone portal/export compatibility
+    versions.length = 0;
+    versions.push({ version: 0, prompt: 'Cube Plot', author: 'tunl', summary: `Plot (${state.worldGx}, ${state.worldGz})`, kind: 'full', html: buildStarterHtml(state.commandPrefix), createdAt: Date.now() });
+  } else {
+    resetToStarter(false);
+  }
   connectRelay();
   enterOnboardingMode();
   scheduleAutoPlayableSync({ forceApi: true });
   onRuntimeConfigUpgrade(() => {
     connectRelay();
+    cubeWorld?.reconnectNetwork();
     initMpBridge(state.roomCode);
     scheduleAutoPlayableSync({ forceApi: true });
     // Never yank an existing team off the backend where it was created

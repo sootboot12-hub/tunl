@@ -5,6 +5,7 @@
 mod coord;
 mod live_cache;
 mod playable;
+mod world;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -253,6 +254,7 @@ pub(crate) struct AppState {
     pub(crate) coord: coord::CoordStore,
     pub(crate) live_cache: live_cache::LiveRoomCache,
     pub(crate) playable: playable::PlayableStore,
+    pub(crate) world: world::WorldStore,
     next_conn_id: AtomicU64,
     started_at: Instant,
     total_messages: AtomicU64,
@@ -269,6 +271,7 @@ impl AppState {
             config.public_web_url.clone(),
             config.coord_store_path.clone(),
         )?;
+        let world = world::WorldStore::try_new(config.coord_store_path.clone())?;
         Ok(Self {
             config,
             rooms: DashMap::new(),
@@ -276,6 +279,7 @@ impl AppState {
             coord,
             live_cache,
             playable,
+            world,
             next_conn_id: AtomicU64::new(1),
             started_at: Instant::now(),
             total_messages: AtomicU64::new(0),
@@ -377,9 +381,14 @@ fn is_mp_topic(topic: &str) -> bool {
         && !topic.starts_with("a2a:")
         && !topic.starts_with("realtime:live:")
         && !topic.starts_with("live:")
+        && !topic.starts_with("realtime:world:")
+        && !topic.starts_with("world:")
 }
 
 fn parse_topic(topic: &str) -> (String, String) {
+    if let Some(rest) = topic.strip_prefix("realtime:world:").or_else(|| topic.strip_prefix("world:")) {
+        return ("world-cube".to_string(), clean_room(rest));
+    }
     if let Some(rest) = topic.strip_prefix("realtime:live:").or_else(|| topic.strip_prefix("live:")) {
         return (format!("live-{}", clean_room(rest).to_ascii_lowercase()), clean_room(rest));
     }
@@ -481,6 +490,7 @@ async fn health_handler(State(state): State<Arc<AppState>>) -> Json<Value> {
         "coord_rooms": state.coord.rooms.len(),
         "cached_live_rooms": state.live_cache.len(),
         "playable_links": state.playable.len(),
+        "world_plots": state.world.len(),
         "games_count": state.games.len(),
         "total_messages": state.total_messages.load(Ordering::Relaxed),
         "uptime_s": state.started_at.elapsed().as_secs(),
@@ -1098,6 +1108,18 @@ async fn main() {
         .route("/v1/playable/{room}/click", post(playable::click_playable_handler))
         .route("/a2a/v1/playable/{room}/click", post(playable::click_playable_handler))
         .route("/mp/v1/playable/{room}/click", post(playable::click_playable_handler))
+        .route("/v1/world/chunks", get(world::get_world_chunks_handler))
+        .route("/a2a/v1/world/chunks", get(world::get_world_chunks_handler))
+        .route("/mp/v1/world/chunks", get(world::get_world_chunks_handler))
+        .route("/v1/world/stats", get(world::get_world_stats_handler))
+        .route("/a2a/v1/world/stats", get(world::get_world_stats_handler))
+        .route("/mp/v1/world/stats", get(world::get_world_stats_handler))
+        .route("/v1/world/plot/{gx}/{gz}", get(world::get_single_plot_handler))
+        .route("/a2a/v1/world/plot/{gx}/{gz}", get(world::get_single_plot_handler))
+        .route("/v1/world/claim", post(world::claim_plot_handler))
+        .route("/a2a/v1/world/claim", post(world::claim_plot_handler))
+        .route("/v1/world/plot", post(world::update_plot_handler))
+        .route("/a2a/v1/world/plot", post(world::update_plot_handler))
         .nest("/v1", coord::coord_routes())
         .nest("/a2a/v1", coord::coord_routes())
         .layer(cors)
