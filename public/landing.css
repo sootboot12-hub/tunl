@@ -1532,10 +1532,10 @@ body.onboarding-mode #btn-float-chat {
 }
 .swarm-stat.working { color: #38bdf8; border-color: rgba(56, 189, 248, 0.35); }
 .swarm-stat.waiting { color: var(--green); border-color: rgba(52, 211, 153, 0.3); }
-.swarm-stat.blocked { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
+.swarm-stat.blocked, .swarm-stat.paused { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
 .swarm-stat.done { color: #c084fc; border-color: rgba(192, 132, 252, 0.3); }
 .agent-chip.is-working { border-color: rgba(56, 189, 248, 0.55); background: rgba(56, 189, 248, 0.14); }
-.agent-chip.is-blocked { border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.12); }
+.agent-chip.is-blocked, .agent-chip.is-paused { border-color: rgba(251, 191, 36, 0.5); background: rgba(251, 191, 36, 0.12); }
 .agent-chip.is-offline { opacity: 0.55; }
 .agent-chip .state-tag {
   font-size: 9px;
@@ -1549,7 +1549,7 @@ body.onboarding-mode #btn-float-chat {
 }
 .agent-chip.is-working .state-tag { color: #38bdf8; background: rgba(56, 189, 248, 0.18); }
 .agent-chip.is-waiting .state-tag { color: var(--green); background: rgba(52, 211, 153, 0.16); }
-.agent-chip.is-blocked .state-tag { color: var(--amber); background: rgba(251, 191, 36, 0.18); }
+.agent-chip.is-blocked .state-tag, .agent-chip.is-paused .state-tag { color: var(--amber); background: rgba(251, 191, 36, 0.18); }
 .agent-chip.is-done .state-tag { color: #c084fc; background: rgba(192, 132, 252, 0.18); }
 .dot.working { background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.8); }
 .dot.blocked { background: var(--amber); }

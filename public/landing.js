@@ -1260,12 +1260,14 @@ async function bootHostMode() {
         statusNote: p.status_note || '',
         ownedPaths: Array.isArray(p.owned_paths) ? p.owned_paths : [],
         online: Boolean(p.online),
+        listening: true,
         fromCoord: true,
       });
     }
     const now = Date.now();
     for (const [aid, la] of liveAgents.entries()) {
-      if (now - la.lastSeen > 5 * 60 * 1000) {
+      const staleMs = la.hasHeartbeat ? 75_000 : 5 * 60 * 1000;
+      if (now - la.lastSeen > staleMs) {
         liveAgents.delete(aid);
         continue;
       }
@@ -1279,11 +1281,18 @@ async function bootHostMode() {
           statusNote: '',
           ownedPaths: [],
           online: true,
+          listening: la.listening !== false,
           fromCoord: false,
         });
       } else {
         const entry = byName.get(key);
+        // Trust coordState offline if we haven't heard a fresh bridge heartbeat in >35s
+        if (!entry.online && now - la.lastSeen > 35_000) {
+          liveAgents.delete(aid);
+          continue;
+        }
         entry.online = true;
+        entry.listening = la.listening !== false;
         if (la.role && !entry.role) entry.role = la.role;
       }
     }
@@ -1910,6 +1919,7 @@ async function bootHostMode() {
       if (!a.online || a.status === 'offline') liveState = doneCount > 0 ? 'done' : 'offline';
       else if (activeTask || a.status === 'working') liveState = 'working';
       else if (a.status === 'blocked' || blockedTask) liveState = 'blocked';
+      else if (a.listening === false) liveState = 'paused';
       else if (doneCount > 0 && a.status === 'idle') liveState = 'waiting';
       return { ...a, liveState, activeTask, blockedTask, doneCount };
     });
@@ -1924,6 +1934,7 @@ async function bootHostMode() {
       if (dashPeers.length > 0) {
         const workingN = dashPeers.filter((p) => p.liveState === 'working').length;
         const waitingN = dashPeers.filter((p) => p.liveState === 'waiting').length;
+        const pausedN = dashPeers.filter((p) => p.liveState === 'paused').length;
         const blockedN = dashPeers.filter((p) => p.liveState === 'blocked').length;
         const doneN = swarmTasks.filter((t) => t.status === 'done').length;
         let summaryEl = saWrap.querySelector('.swarm-summary-bar');
@@ -1942,6 +1953,7 @@ async function bootHostMode() {
         summaryEl.append(
           mkStat('working', `${workingN} working`),
           mkStat('waiting', `${waitingN} waiting`),
+          ...(pausedN > 0 ? [mkStat('paused', `${pausedN} not polling`)] : []),
           ...(blockedN > 0 ? [mkStat('blocked', `${blockedN} blocked`)] : []),
           ...(doneN > 0 ? [mkStat('done', `${doneN} done`)] : []),
         );
@@ -1955,11 +1967,13 @@ async function bootHostMode() {
           ? `Working on: ${a.activeTask.title}`
           : a.blockedTask
             ? `Blocked on prereq: ${a.blockedTask.title}`
-            : a.status_note || `Route next prompt to @${a.name}`;
+            : a.liveState === 'paused'
+              ? `${a.name} bridge is connected, but the AI terminal isn't polling /wait — tell ${a.name} to poll /wait`
+              : a.status_note || `Route next prompt to @${a.name}`;
         chip.title = detail;
         chip.dataset.mentionAgent = a.name;
         const dot = document.createElement('span');
-        dot.className = `dot ${a.liveState === 'working' ? 'working' : a.liveState === 'blocked' ? 'blocked' : a.liveState === 'offline' ? 'offline' : 'connected'}`;
+        dot.className = `dot ${a.liveState === 'working' ? 'working' : (a.liveState === 'blocked' || a.liveState === 'paused') ? 'blocked' : a.liveState === 'offline' ? 'offline' : 'connected'}`;
         const label = document.createElement('span');
         label.textContent = `@${a.name}`;
         chip.append(dot, label);
@@ -1971,7 +1985,11 @@ async function bootHostMode() {
         }
         const stTag = document.createElement('span');
         stTag.className = 'state-tag';
-        stTag.textContent = a.liveState === 'done' ? `done (${a.doneCount})` : a.liveState;
+        stTag.textContent = a.liveState === 'done'
+          ? `done (${a.doneCount})`
+          : a.liveState === 'paused'
+            ? 'not polling'
+            : a.liveState;
         chip.appendChild(stTag);
         saRow.appendChild(chip);
       }
@@ -2279,6 +2297,8 @@ async function bootHostMode() {
           agentName: name,
           role,
           peerId: payload?.peerId || '',
+          listening: payload?.listening !== false,
+          hasHeartbeat: payload?.listening !== undefined,
           lastSeen: Date.now(),
         });
         syncLegacyAgentFlags();
@@ -3099,8 +3119,21 @@ async function bootHostMode() {
       isAll: parsed.isAll,
       taskId,
     };
-    if (getOnlineSwarmAgents().length > 0) {
+    const onlineNow = getOnlineSwarmAgents();
+    if (onlineNow.length > 0) {
       sendSigned('agent_prompt', payload);
+      const anyListening = onlineNow.some((a) => a.listening !== false);
+      if (!anyListening) {
+        const names = onlineNow.map((a) => a.name).join(', ');
+        appendChatRow({
+          id: `warn-idle-${Date.now().toString(36)}`,
+          displayName: 'tunl',
+          color: '#f59e0b',
+          message: `${names} bridge is connected, but the AI terminal isn't actively polling /wait — tell ${names} to check /wait and build the queued prompt.`,
+          source: 'agent',
+          kind: 'system',
+        });
+      }
     } else {
       pendingAgentPrompts.push(payload);
       if (pendingAgentPrompts.length > 20) pendingAgentPrompts.shift();
@@ -3588,7 +3621,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     if (!state.coordCode || !state.coordJoinKey) {
       await ensureCoordRoom();
     }
-    const promptText = `Connect to my live tunl.ac 3D room: ${getAgentSessionUrl()}`;
+    const promptText = `Read and follow ${getAgentSessionUrl()} — connect the bridge, stay in an active GET /wait?timeout=120&pop=1 loop, and build every prompt live.`;
     const ok = await copyToClipboard(promptText);
     if (!ok) return showToast('Could not copy to clipboard', true);
     if (btn) {
@@ -3634,7 +3667,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         if (label) label.textContent = 'Copying...';
         await ensureCoordRoom();
       }
-      const promptText = `Connect to my live tunl.ac 3D room: ${getAgentSessionUrl()}`;
+      const promptText = `Read and follow ${getAgentSessionUrl()} — connect the bridge, stay in an active GET /wait?timeout=120&pop=1 loop, and build every prompt live.`;
       const ok = await copyToClipboard(promptText);
       if (ok) {
         btn?.classList.add('is-copied');

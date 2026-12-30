@@ -1170,6 +1170,35 @@ const seenPromptIds = new Set();
 const promptWaiters = [];
 const swarmWaiters = [];
 const chatLog = [];
+let lastWaitPollAt = 0;
+let lastLlmBuildAt = 0;
+let lastAnnouncedListening = null;
+let listeningRecheckTimer = null;
+
+function isLlmActivelyListening() {
+  if (promptWaiters.length > 0 || swarmWaiters.length > 0) return true;
+  if (activeTaskId) return true;
+  const now = Date.now();
+  if (lastWaitPollAt > 0 && now - lastWaitPollAt < 20_000) return true;
+  if (lastLlmBuildAt > 0 && now - lastLlmBuildAt < 30_000) return true;
+  return false;
+}
+
+function maybeNotifyListeningChange() {
+  const listening = isLlmActivelyListening();
+  if (listening !== lastAnnouncedListening && ws?.readyState === 1) {
+    lastAnnouncedListening = listening;
+    announcePresence().catch(() => {});
+  }
+}
+
+function scheduleListeningRecheck(delayMs = 21_000) {
+  clearTimeout(listeningRecheckTimer);
+  listeningRecheckTimer = setTimeout(() => {
+    listeningRecheckTimer = null;
+    maybeNotifyListeningChange();
+  }, delayMs);
+}
 
 function recordVersion(meta, html, { forceRollback = false } = {}) {
   const verNum = Number(meta?.version ?? 0);
@@ -1231,6 +1260,7 @@ function claimNextPromptAtomically({ allowParallel = false } = {}) {
             continue;
           }
           // Transient network error -> re-queue instead of claiming silently
+          console.error(`[tunl-agent] Failed to claim task ${p.taskId} (${err.status || 'network'}): ${err.message}`);
           pendingPrompts.unshift(p);
           return null;
         }
@@ -1531,8 +1561,12 @@ async function announcePlayableDirectory({ pushApi = false } = {}) {
 }
 
 async function announcePresence() {
+  const listening = isLlmActivelyListening();
+  lastAnnouncedListening = listening;
   await sendSigned('agent_hello', {
     online: true,
+    listening,
+    pendingPrompts: pendingPrompts.length,
     agentId,
     agentName,
     role: agentRole,
@@ -1659,6 +1693,9 @@ async function handleIncoming(msg) {
       console.log(`\n[PROMPT #${pendingPrompts.length}] @${p.author} (${p.source || 'tunl'})${p.taskId ? ` [${p.taskId}]` : ''}: ${p.prompt}`);
       await flushPromptWaiters();
       flushSwarmWaiters({ event: 'prompt', prompt: p });
+      if (pendingPrompts.length > 0 && promptWaiters.length === 0 && swarmWaiters.length === 0) {
+        console.log(`[tunl-agent] Queued (${pendingPrompts.length} pending) — waiting for AI to poll GET http://127.0.0.1:${activePort}/wait?timeout=120&pop=1`);
+      }
     } else if (env.type === 'state_sync' && env.payload?.html) {
       if (env.payload.authoritative !== false) hostSeenAt = Date.now();
       const incomingVer = Number(env.payload.currentVersion || 0);
@@ -1734,7 +1771,10 @@ function connectWs() {
     }
     clearInterval(hbTimer);
     hbTimer = setInterval(() => {
-      if (ws?.readyState === 1) ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(wsRef++) }));
+      if (ws?.readyState === 1) {
+        ws.send(JSON.stringify({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(wsRef++) }));
+        announcePresence().catch(() => {});
+      }
     }, 25_000);
   });
   ws.addEventListener('message', (ev) => {
@@ -1878,6 +1918,9 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (req.method === 'POST' && pathname === '/plot') {
+      lastLlmBuildAt = Date.now();
+      maybeNotifyListeningChange();
+      scheduleListeningRecheck(31_000);
       const b = await readJson(req);
       let gx = Number.isInteger(Number(b.gx)) && b.gx !== undefined ? Number(b.gx) : worldGx;
       let gz = Number.isInteger(Number(b.gz)) && b.gz !== undefined ? Number(b.gz) : worldGz;
@@ -1968,6 +2011,8 @@ const server = http.createServer(async (req, res) => {
         swarmPeersCount: swarm.peers.filter((p) => p.online).length,
         activeTaskId,
         activeTaskRev,
+        llmListening: isLlmActivelyListening(),
+        activeWaiters: promptWaiters.length + swarmWaiters.length,
         hostOnline: hostSeenAt > 0,
         wsConnected: Boolean(ws && ws.readyState === 1),
         apiUrl: `http://127.0.0.1:${activePort}`,
@@ -1980,10 +2025,13 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if ((req.method === 'GET' || req.method === 'POST') && pathname === '/wait') {
+      lastWaitPollAt = Date.now();
+      maybeNotifyListeningChange();
       const timeoutSec = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('timeout') || 60)));
       const pop = parsedUrl.searchParams.get('pop') === '1' || parsedUrl.searchParams.get('pop') === 'true';
       const allowParallel = parsedUrl.searchParams.get('allow_parallel') === '1';
       if (pop && activeTaskId && !allowParallel) {
+        scheduleListeningRecheck();
         return send(200, {
           ok: true,
           busy: true,
@@ -1997,8 +2045,14 @@ const server = http.createServer(async (req, res) => {
       if (pendingPrompts.length > 0) {
         if (pop) {
           const claimed = await claimNextPromptAtomically({ allowParallel });
-          if (claimed) return send(200, { ok: true, prompt: claimed, remaining: pendingPrompts.length });
+          if (claimed) {
+            lastWaitPollAt = Date.now();
+            maybeNotifyListeningChange();
+            scheduleListeningRecheck();
+            return send(200, { ok: true, prompt: claimed, remaining: pendingPrompts.length });
+          }
           if (activeTaskId && !allowParallel) {
+            scheduleListeningRecheck();
             return send(200, {
               ok: true,
               busy: true,
@@ -2013,6 +2067,8 @@ const server = http.createServer(async (req, res) => {
           const undelivered = getUndeliveredPrompts();
           if (undelivered.length > 0) {
             markPromptsDelivered(undelivered);
+            lastWaitPollAt = Date.now();
+            scheduleListeningRecheck();
             return send(200, { ok: true, prompts: undelivered, count: undelivered.length });
           }
         }
@@ -2020,20 +2076,31 @@ const server = http.createServer(async (req, res) => {
       const waiter = {
         pop,
         allowParallel,
-        resolve: (data) => send(200, data),
+        resolve: (data) => {
+          lastWaitPollAt = Date.now();
+          scheduleListeningRecheck();
+          send(200, data);
+        },
         timer: null,
       };
       waiter.timer = setTimeout(() => {
         const idx = promptWaiters.indexOf(waiter);
         if (idx !== -1) promptWaiters.splice(idx, 1);
+        lastWaitPollAt = Date.now();
+        scheduleListeningRecheck();
         send(200, { ok: true, timeout: true, prompt: null, prompts: [], count: 0 });
       }, timeoutSec * 1000);
       req.on('close', () => {
         clearTimeout(waiter.timer);
         const idx = promptWaiters.indexOf(waiter);
-        if (idx !== -1) promptWaiters.splice(idx, 1);
+        if (idx !== -1) {
+          promptWaiters.splice(idx, 1);
+          maybeNotifyListeningChange();
+          scheduleListeningRecheck();
+        }
       });
       promptWaiters.push(waiter);
+      maybeNotifyListeningChange();
       return;
     }
     if (req.method === 'GET' && pathname === '/html') {
@@ -2047,6 +2114,9 @@ const server = http.createServer(async (req, res) => {
       return send(200, { ok: true, prompts: pendingPrompts, activeTaskId, activeTaskRev });
     }
     if (req.method === 'POST' && pathname === '/prompts/pop') {
+      lastWaitPollAt = Date.now();
+      maybeNotifyListeningChange();
+      scheduleListeningRecheck();
       const allowParallel = parsedUrl.searchParams.get('allow_parallel') === '1';
       if (activeTaskId && !allowParallel) {
         return send(409, {
@@ -2071,6 +2141,9 @@ const server = http.createServer(async (req, res) => {
       return send(200, { ok: true, chat: chatLog.slice(-30) });
     }
     if (req.method === 'POST' && pathname === '/build-status') {
+      lastLlmBuildAt = Date.now();
+      maybeNotifyListeningChange();
+      scheduleListeningRecheck(31_000);
       const b = await readJson(req);
       await sendSigned('build_start', {
         id: Date.now(),
@@ -2087,6 +2160,9 @@ const server = http.createServer(async (req, res) => {
       return send(200, { ok: true });
     }
     if (req.method === 'POST' && pathname === '/render-full') {
+      lastLlmBuildAt = Date.now();
+      maybeNotifyListeningChange();
+      scheduleListeningRecheck(31_000);
       const b = await readJson(req);
       if (!ws || ws.readyState !== 1) {
         return send(503, {
@@ -2188,6 +2264,9 @@ const server = http.createServer(async (req, res) => {
       });
     }
     if (req.method === 'POST' && pathname === '/render-patch') {
+      lastLlmBuildAt = Date.now();
+      maybeNotifyListeningChange();
+      scheduleListeningRecheck(31_000);
       const b = await readJson(req);
       if (!ws || ws.readyState !== 1) {
         return send(503, {
@@ -2342,10 +2421,13 @@ const server = http.createServer(async (req, res) => {
       return send(200, { ok: true, coordCode: snap.coordCode, me: snap.me, peers: snap.peers, conflicts: snap.conflicts });
     }
     if ((req.method === 'GET' || req.method === 'POST') && pathname === '/swarm/wait') {
+      lastWaitPollAt = Date.now();
+      maybeNotifyListeningChange();
       const timeoutSec = Math.max(1, Math.min(300, Number(parsedUrl.searchParams.get('timeout') || 60)));
       const undelivered = getUndeliveredPrompts();
       if (undelivered.length > 0) {
         markPromptsDelivered(undelivered);
+        scheduleListeningRecheck();
         return send(200, {
           ok: true,
           event: 'prompt',
@@ -2354,18 +2436,32 @@ const server = http.createServer(async (req, res) => {
           swarm: getMergedSwarmSnapshot(),
         });
       }
-      const waiter = { resolve: (data) => send(200, data), timer: null };
+      const waiter = {
+        resolve: (data) => {
+          lastWaitPollAt = Date.now();
+          scheduleListeningRecheck();
+          send(200, data);
+        },
+        timer: null,
+      };
       waiter.timer = setTimeout(() => {
         const idx = swarmWaiters.indexOf(waiter);
         if (idx !== -1) swarmWaiters.splice(idx, 1);
+        lastWaitPollAt = Date.now();
+        scheduleListeningRecheck();
         send(200, { ok: true, timeout: true, prompts: [], pendingPromptsCount: 0, swarm: getMergedSwarmSnapshot() });
       }, timeoutSec * 1000);
       req.on('close', () => {
         clearTimeout(waiter.timer);
         const idx = swarmWaiters.indexOf(waiter);
-        if (idx !== -1) swarmWaiters.splice(idx, 1);
+        if (idx !== -1) {
+          swarmWaiters.splice(idx, 1);
+          maybeNotifyListeningChange();
+          scheduleListeningRecheck();
+        }
       });
       swarmWaiters.push(waiter);
+      maybeNotifyListeningChange();
       return;
     }
     if (req.method === 'POST' && pathname === '/swarm/status') {
@@ -2487,6 +2583,7 @@ server.once('listening', () => {
     console.log(`Agent URL: ${generatedSessionUrl}`);
   }
   console.log(`TUNL_BRIDGE_READY room=${roomCode}${coordCode ? ` swarm=${coordCode}` : ''} agent=${agentName} api=http://127.0.0.1:${activePort}`);
+  console.log(`NEXT STEP: Immediately poll GET http://127.0.0.1:${activePort}/wait?timeout=120&pop=1 in a loop (do NOT end your turn!).`);
   console.log('===========================================');
 });
 
@@ -2509,6 +2606,7 @@ async function shutdown() {
   closing = true;
   clearInterval(hbTimer);
   clearInterval(coordHeartbeat);
+  clearTimeout(listeningRecheckTimer);
   try {
     if (coordCode && coordPeerToken) {
       await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/status`, {

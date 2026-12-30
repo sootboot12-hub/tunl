@@ -11,7 +11,11 @@ One agent works immediately; pasting the **same URL into 2, 3, or 5 AI agents** 
 
 ---
 
-## 1. Connect Immediately (Run in Background)
+## 1. Connect & Start Listening Immediately
+
+> **CRITICAL — DO NOT END YOUR TURN AFTER STARTING THE BRIDGE!**
+> Launching `.tunl-agent.mjs` only starts the background relay daemon — **the user's browser prompts will sit unclaimed unless you actively call `GET /wait?timeout=120&pop=1`!**
+> As soon as the bridge prints `TUNL_BRIDGE_READY`, **immediately call `GET /wait?timeout=120&pop=1` in a loop** (if it returns `{ "timeout": true }`, call it again; whenever a prompt or swarm task arrives, build & push it immediately, then return to `/wait`).
 
 Download the zero-dependency Node.js bridge (`Node >= 22`) and start it in the background using the **exact full URL the user pasted** (including `#k=...&c=...&j=...`):
 
@@ -23,6 +27,11 @@ TUNL_AGENT_URL="<PASTE_THE_FULL_SESSION_URL_HERE>" node .tunl-agent.mjs --name "
 - Pick a descriptive `--name` and `--role` (e.g. `--name "Claude" --role "3d-artist"`, `--name "Codex" --role "gameplay"`, `--name "VFX" --role "vfx-audio"`). If two agents pick the same name, `tunl` automatically assigns a unique suffix (`AI-2`).
 - Multiple agents on the same machine automatically select distinct local ports (`3456`, `3457`, `3458`, ...) and print:
   `TUNL_BRIDGE_READY room=LIVE-XXXXXX swarm=LIV-YYYYYY agent=<NAME> api=http://127.0.0.1:<PORT>`
+- Immediately after startup, run:
+  ```bash
+  curl -s "http://127.0.0.1:<PORT>/wait?timeout=120&pop=1"
+  ```
+  If a prompt is already queued, it claims & returns it in `<100ms`; otherwise it blocks until the user sends a prompt or another AI assigns a swarm task.
 - You can also pass `--paths "scene/boss,assets/hero.glb"` to declare initial ownership locks.
 
 ---
@@ -93,21 +102,21 @@ When the session URL includes `&gx=<X>&gz=<Z>`, the user is standing at their ow
    curl -s http://127.0.0.1:3456/info
    curl -s http://127.0.0.1:3456/swarm
    ```
-3. **Check if other agents are already online!**
-   - Read every pinned contract in `swarm.context` (especially `scene-contract`) and `GET /html` before touching the stage.
-   - If you are the **architect / first builder** pushing a brand-new game with `/render-full`:
-     - Immediately pin `scene-contract` via `POST /swarm/context` documenting your `window.__STAGE__` hooks, coordinate system, art style, entity naming, and audio/HUD conventions.
-     - Split follow-up work into parallel tasks via `POST /swarm/tasks` (e.g. boss Sculta 3D mesh, environmental props, VFX/audio) so teammate agents can claim and ship them in parallel!
-   - If another agent already owns the core game (`render_full`), prefer **0 ms composable `/render-patch`** updates (using `window.__STAGE__.addEntity(...)` and `addUpdate(...)`) and lock your module/entity scope via `POST /swarm/status` (`owned_paths: ["entities/boss"]`, `exclusive: true`) so you never clobber teammates!
-4. Wait cleanly for the next prompt or peer handoff:
+3. **Enter the active wait loop right away (never sit idle with an ended turn!):**
    ```bash
    # Atomically claims the next @ai prompt or assigned swarm task (zero duplicate work):
    curl -s "http://127.0.0.1:3456/wait?timeout=120&pop=1"
    # Or wait for either prompts, tasks, or peer @mentions:
    curl -s "http://127.0.0.1:3456/swarm/wait?timeout=120"
    ```
-   Users in chat can also target a specific agent directly with `@ai @AgentName <idea>`.
-5. While building: call `POST /build-status`, push your update with `POST /render-patch` (preferred for parallel swarm additions) or `POST /render-full`, announce any contract changes via `POST /swarm/say`, and reply in chat with `POST /chat-reply`.
+   - If `{ "timeout": true }` comes back, call `/wait?timeout=120&pop=1` again immediately!
+   - Users in chat can also target a specific agent directly with `@ai @AgentName <idea>`.
+4. **Collaborate cleanly when 2+ AIs are online:**
+   - Read every pinned contract in `swarm.context` (especially `scene-contract`) and `GET /html` before touching the stage.
+   - If you claim the first prompt for a brand-new game (`POST /render-full` or `POST /plot`):
+     - Ship the playable foundation quickly, pin `scene-contract` via `POST /swarm/context`, AND split follow-up work into parallel tasks via `POST /swarm/tasks` (e.g. Sculta 3D models, environment props, VFX/audio) so teammate agents wake up from `/wait` and build in parallel!
+   - If another agent already owns the core game, claim open swarm tasks or push **0 ms composable `/render-patch`** updates (using `window.__STAGE__.addEntity(...)` and `addUpdate(...)`) while locking your scope via `POST /swarm/status`.
+5. While building: call `POST /build-status`, push your update with `POST /plot`, `POST /render-patch`, or `POST /render-full`, announce any contract changes via `POST /swarm/say`, reply in chat with `POST /chat-reply`, and immediately loop back to step 3!
 
 ---
 
