@@ -15,6 +15,11 @@ const MAX_PREFAB_ITEMS = 16;
 const MAX_EXPANDED_PRIMITIVES = 160;
 const MAX_TERRAIN_STAMPS = 8;
 const MAX_BEHAVIORS = 12;
+const MAX_VEHICLES = 4;
+const MAX_NPCS = 8;
+const MAX_SCRIPTS = 8;
+const MAX_SCRIPT_STEPS = 48;
+const MAX_PHYSICS_BODIES = 16;
 const MAX_SCULTA_MESHES = 8;
 const MAX_POINT_LIGHTS = 1;
 const DEFAULT_RADIUS = 300;
@@ -27,14 +32,34 @@ const ALLOWED_MATERIALS = new Set(
   'moss_stone stone wood metal sand concrete lava water'.split(' '),
 );
 const ALLOWED_ANIM_KINDS = new Set('spin bob bounce orbit sway pulse'.split(' '));
+const ALLOWED_PHYSICS_BODIES = new Set('dynamic kinematic fixed'.split(' '));
 const ALLOWED_TERRAIN_OPS = new Set('flatten raise lower smooth paint'.split(' '));
 const ALLOWED_TERRAIN_BIOMES = new Set('grass meadow forest sand stone snow water path'.split(' '));
 const ALLOWED_BEHAVIOR_TRIGGERS = new Set('interact proximity timer'.split(' '));
 const ALLOWED_ACTION_KINDS = new Set('door toggle_transform dialog teleport toast toggle_light collectible'.split(' '));
-const ALLOWED_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs', 'terrain', 'behaviors']);
-const ALLOWED_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim']);
+const ALLOWED_VEHICLE_KINDS = new Set('car boat hover kart bike'.split(' '));
+const ALLOWED_NPC_KINDS = new Set('villager guard car boat drone creature'.split(' '));
+const ALLOWED_NPC_MODES = new Set('patrol loop wander idle'.split(' '));
+const ALLOWED_SCRIPT_EVENTS = new Set('interact proximity timer enter_vehicle event'.split(' '));
+const ALLOWED_SCRIPT_OPS = new Set([
+  'if', 'set', 'inc', 'give_item', 'take_item',
+  'move_group', 'toggle_group', 'show_group', 'hide_group',
+  'set_light', 'apply_impulse', 'teleport', 'toast', 'dialog', 'emit',
+]);
+const ALLOWED_SCRIPT_SCOPES = new Set('local flag world score coins'.split(' '));
+const ALLOWED_SCRIPT_CMPS = new Set(['==', '!=', '>', '>=', '<', '<=', 'has', 'not_has']);
+const FORBIDDEN_SCRIPT_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
+const ALLOWED_PAYLOAD_KEYS = new Set([
+  'id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed',
+  'groups', 'prefabs', 'terrain', 'behaviors', 'vehicles', 'npcs', 'scripts',
+]);
+const ALLOWED_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim', 'physics']);
+const ALLOWED_PHYSICS_KEYS = new Set(['body', 'mass', 'restitution', 'friction']);
 const ALLOWED_TERRAIN_KEYS = new Set(['op', 'pos', 'radius', 'height', 'strength', 'biome']);
 const ALLOWED_BEHAVIOR_KEYS = new Set(['id', 'trigger', 'label', 'pos', 'radius', 'cooldown', 'interval', 'target', 'action']);
+const ALLOWED_VEHICLE_KEYS = new Set(['id', 'kind', 'label', 'pos', 'rotY', 'group', 'color', 'maxSpeed', 'accel', 'turnSpeed', 'seats']);
+const ALLOWED_NPC_KEYS = new Set(['id', 'kind', 'name', 'color', 'group', 'pos', 'speed', 'mode', 'waypoints', 'wanderRadius', 'stopForPlayers', 'behaviorId']);
+const ALLOWED_SCRIPT_KEYS = new Set(['id', 'on', 'label', 'pos', 'radius', 'cooldown', 'interval', 'event', 'steps']);
 const ALLOWED_ACTION_KEYS = new Set([
   'kind', 'pos', 'rot', 'scale', 'duration', 'speaker', 'text', 'choices',
   'to', 'message', 'onIntensity', 'offIntensity', 'item', 'points', 'respawn',
@@ -43,7 +68,7 @@ const ALLOWED_CHOICE_KEYS = new Set(['label', 'reply', 'giveItem', 'teleport', '
 const ALLOWED_OBJECT_KEYS = new Set([
   'type', 'pos', 'rot', 'scale', 'pipe', 'ref', 'group', 'color', 'emissive', 'material',
   'emissiveIntensity', 'metalness', 'roughness', 'opacity', 'wireframe',
-  'distance', 'intensity', 'anim',
+  'distance', 'intensity', 'anim', 'physics',
 ]);
 const ALLOWED_ANIM_KEYS = new Set(['kind', 'axis', 'speed', 'amp', 'radius', 'bob', 'phase']);
 
@@ -131,6 +156,21 @@ function cleanAnim(rawAnim, { strict = false } = {}) {
   return anim;
 }
 
+function cleanPhysics(rawPhys, { strict = false } = {}) {
+  check(rawPhys && typeof rawPhys === 'object' && !Array.isArray(rawPhys), 'Invalid physics object');
+  if (strict) {
+    for (const k of Object.keys(rawPhys)) {
+      check(ALLOWED_PHYSICS_KEYS.has(k), 'Unsupported physics property ' + k);
+    }
+  }
+  check(typeof rawPhys.body === 'string' && ALLOWED_PHYSICS_BODIES.has(rawPhys.body.toLowerCase()), 'Unsupported physics.body');
+  const out = { body: rawPhys.body.toLowerCase() };
+  if (rawPhys.mass !== undefined) out.mass = checkFiniteRange(rawPhys.mass, 0.2, 500, 'physics.mass');
+  if (rawPhys.restitution !== undefined) out.restitution = checkFiniteRange(rawPhys.restitution, 0, 1, 'physics.restitution');
+  if (rawPhys.friction !== undefined) out.friction = checkFiniteRange(rawPhys.friction, 0, 2, 'physics.friction');
+  return out;
+}
+
 function cleanGroups(input, { strict = false } = {}) {
   if (input === undefined) return [];
   check(Array.isArray(input) && input.length <= MAX_GROUPS, `Expected up to ${MAX_GROUPS} groups per build`);
@@ -161,6 +201,7 @@ function cleanGroups(input, { strict = false } = {}) {
     if (g.rot !== undefined) item.rot = vector(g.rot, [[-360, 360], [-360, 360], [-360, 360]], 'group rotation');
     if (g.scale !== undefined) item.scale = vector(g.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'group scale');
     if (g.anim !== undefined) item.anim = cleanAnim(g.anim, { strict });
+    if (g.physics !== undefined) item.physics = cleanPhysics(g.physics, { strict });
     byId.set(item.id, item);
     return item;
   });
@@ -270,6 +311,10 @@ function cleanSingleObject(obj, { strict = false, allowPrefab = true, localSpace
 
   if (obj.anim !== undefined) {
     item.anim = cleanAnim(obj.anim, { strict });
+  }
+  if (obj.physics !== undefined) {
+    check(type !== 'pointlight', 'Pointlight cannot have physics');
+    item.physics = cleanPhysics(obj.physics, { strict });
   }
   return item;
 }
@@ -434,6 +479,256 @@ function cleanBehaviors(input, { strict = false, groupIds = new Set() } = {}) {
   });
 }
 
+function cleanVehicles(input, { strict = false, groupIds = new Set() } = {}) {
+  if (input === undefined) return [];
+  check(Array.isArray(input) && input.length <= MAX_VEHICLES, `Expected up to ${MAX_VEHICLES} vehicles per build`);
+  const ids = new Set();
+  return input.map((raw) => {
+    check(raw && typeof raw === 'object' && !Array.isArray(raw), 'Each vehicle must be an object');
+    if (strict) {
+      for (const k of Object.keys(raw)) check(ALLOWED_VEHICLE_KEYS.has(k), 'Unsupported vehicle property ' + k);
+    }
+    check(typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(raw.id), 'Invalid vehicle id');
+    check(!ids.has(raw.id), 'Duplicate vehicle id ' + raw.id);
+    ids.add(raw.id);
+    check(typeof raw.kind === 'string' && ALLOWED_VEHICLE_KINDS.has(raw.kind.toLowerCase()), 'Unsupported vehicle kind');
+    const item = {
+      id: raw.id,
+      kind: raw.kind.toLowerCase(),
+      pos: vector(raw.pos === undefined ? [0, 0, 0] : raw.pos, [[-32, 32], [0, 64], [-32, 32]], 'vehicle pos'),
+    };
+    if (raw.label !== undefined) {
+      check(typeof raw.label === 'string' && raw.label.length <= 48, 'Invalid vehicle label');
+      if (raw.label.trim()) item.label = raw.label.trim();
+    }
+    if (raw.rotY !== undefined) item.rotY = checkFiniteRange(raw.rotY, -360, 360, 'vehicle rotY');
+    if (raw.group !== undefined && raw.group !== null && raw.group !== '') {
+      check(typeof raw.group === 'string' && groupIds.has(raw.group), 'Unknown vehicle group ' + raw.group);
+      item.group = raw.group;
+    }
+    if (raw.color !== undefined) {
+      check(typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color), 'Invalid vehicle color');
+      item.color = raw.color.toLowerCase();
+    }
+    if (raw.maxSpeed !== undefined) item.maxSpeed = checkFiniteRange(raw.maxSpeed, 2, 42, 'vehicle maxSpeed');
+    if (raw.accel !== undefined) item.accel = checkFiniteRange(raw.accel, 2, 36, 'vehicle accel');
+    if (raw.turnSpeed !== undefined) item.turnSpeed = checkFiniteRange(raw.turnSpeed, 0.5, 5, 'vehicle turnSpeed');
+    if (raw.seats !== undefined) {
+      const s = checkFiniteRange(raw.seats, 1, 4, 'vehicle seats');
+      check(Number.isInteger(s), 'vehicle seats must be an integer');
+      item.seats = s;
+    }
+    return item;
+  });
+}
+
+function cleanNpcs(input, { strict = false, groupIds = new Set(), behaviorIds = new Set() } = {}) {
+  if (input === undefined) return [];
+  check(Array.isArray(input) && input.length <= MAX_NPCS, `Expected up to ${MAX_NPCS} npcs per build`);
+  const ids = new Set();
+  return input.map((raw) => {
+    check(raw && typeof raw === 'object' && !Array.isArray(raw), 'Each npc must be an object');
+    if (strict) {
+      for (const k of Object.keys(raw)) check(ALLOWED_NPC_KEYS.has(k), 'Unsupported npc property ' + k);
+    }
+    check(typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(raw.id), 'Invalid npc id');
+    check(!ids.has(raw.id), 'Duplicate npc id ' + raw.id);
+    ids.add(raw.id);
+    check(typeof raw.kind === 'string' && ALLOWED_NPC_KINDS.has(raw.kind.toLowerCase()), 'Unsupported npc kind');
+    const mode = raw.mode === undefined ? 'wander' : String(raw.mode).toLowerCase();
+    check(ALLOWED_NPC_MODES.has(mode), 'Unsupported npc mode');
+    const item = {
+      id: raw.id,
+      kind: raw.kind.toLowerCase(),
+      mode,
+      pos: vector(raw.pos === undefined ? [0, 0, 0] : raw.pos, [[-32, 32], [0, 64], [-32, 32]], 'npc pos'),
+    };
+    if (raw.name !== undefined) {
+      check(typeof raw.name === 'string' && raw.name.length <= 32, 'Invalid npc name');
+      if (raw.name.trim()) item.name = raw.name.trim();
+    }
+    if (raw.color !== undefined) {
+      check(typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color), 'Invalid npc color');
+      item.color = raw.color.toLowerCase();
+    }
+    if (raw.group !== undefined && raw.group !== null && raw.group !== '') {
+      check(typeof raw.group === 'string' && groupIds.has(raw.group), 'Unknown npc group ' + raw.group);
+      item.group = raw.group;
+    }
+    if (raw.speed !== undefined) item.speed = checkFiniteRange(raw.speed, 0.5, 18, 'npc speed');
+    if (raw.waypoints !== undefined) {
+      check(Array.isArray(raw.waypoints) && raw.waypoints.length >= 2 && raw.waypoints.length <= 16, 'npc waypoints must have 2..16 [dx,dz] points');
+      item.waypoints = raw.waypoints.map((wp) => vector(wp, [[-32, 32], [-32, 32]], 'npc waypoint'));
+    }
+    if (raw.wanderRadius !== undefined) item.wanderRadius = checkFiniteRange(raw.wanderRadius, 2, 28, 'npc wanderRadius');
+    if (raw.stopForPlayers !== undefined) {
+      check(typeof raw.stopForPlayers === 'boolean', 'Invalid npc stopForPlayers');
+      item.stopForPlayers = raw.stopForPlayers;
+    }
+    if (raw.behaviorId !== undefined && raw.behaviorId !== null && raw.behaviorId !== '') {
+      check(typeof raw.behaviorId === 'string' && behaviorIds.has(raw.behaviorId), 'Unknown npc behaviorId ' + raw.behaviorId);
+      item.behaviorId = raw.behaviorId;
+    }
+    return item;
+  });
+}
+
+function cleanScriptPrimitive(val, field) {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') {
+    check(Number.isFinite(val), 'Invalid ' + field);
+    return normNum(val);
+  }
+  if (typeof val === 'string') {
+    check(val.length <= 80, 'Invalid ' + field);
+    return val;
+  }
+  check(false, 'Invalid ' + field);
+}
+
+function cleanScriptSteps(steps, { strict = false, groupIds = new Set(), depth = 0, counter = { total: 0 } } = {}) {
+  check(depth <= 4, 'Script nesting exceeds max depth 4');
+  check(Array.isArray(steps) && steps.length >= 1 && steps.length <= 24, 'Script steps must have 1..24 instructions');
+  return steps.map((raw) => {
+    check(raw && typeof raw === 'object' && !Array.isArray(raw), 'Each script step must be an object');
+    counter.total++;
+    check(counter.total <= MAX_SCRIPT_STEPS, `Script exceeds ${MAX_SCRIPT_STEPS} total instructions`);
+    check(typeof raw.op === 'string' && ALLOWED_SCRIPT_OPS.has(raw.op.toLowerCase()), 'Unsupported script op ' + raw.op);
+    const op = raw.op.toLowerCase();
+    const out = { op };
+
+    if (op === 'if') {
+      const c = raw.cond;
+      check(c && typeof c === 'object' && !Array.isArray(c), 'Missing if.cond');
+      check(typeof c.cmp === 'string' && ALLOWED_SCRIPT_CMPS.has(c.cmp), 'Unsupported if.cond.cmp');
+      const cleanCond = {
+        left: cleanScriptPrimitive(c.left, 'cond.left'),
+        cmp: c.cmp,
+        right: cleanScriptPrimitive(c.right, 'cond.right'),
+      };
+      out.cond = cleanCond;
+      out.then = cleanScriptSteps(raw.then, { strict, groupIds, depth: depth + 1, counter });
+      if (raw.else !== undefined) {
+        out.else = cleanScriptSteps(raw.else, { strict, groupIds, depth: depth + 1, counter });
+      }
+    } else if (op === 'set' || op === 'inc') {
+      const scope = raw.scope === undefined ? 'local' : String(raw.scope).toLowerCase();
+      check(ALLOWED_SCRIPT_SCOPES.has(scope), 'Unsupported script scope');
+      out.scope = scope;
+      if (scope === 'local' || scope === 'flag' || scope === 'world') {
+        check(
+          typeof raw.key === 'string' && /^[a-zA-Z0-9_.-]{1,48}$/.test(raw.key) && !FORBIDDEN_SCRIPT_KEYS.has(raw.key),
+          'Invalid script key',
+        );
+        out.key = raw.key;
+      }
+      out.value = op === 'inc'
+        ? checkFiniteRange(raw.value, -100000, 100000, 'inc value')
+        : cleanScriptPrimitive(raw.value, 'set value');
+    } else if (op === 'give_item' || op === 'take_item') {
+      check(typeof raw.item === 'string' && raw.item.trim().length > 0 && raw.item.length <= 40, 'Invalid script item');
+      out.item = raw.item.trim();
+      if (raw.count !== undefined) {
+        const cnt = checkFiniteRange(raw.count, 1, 99, 'script item count');
+        check(Number.isInteger(cnt), 'script item count must be integer');
+        out.count = cnt;
+      }
+    } else if (op === 'move_group' || op === 'toggle_group' || op === 'show_group' || op === 'hide_group') {
+      check(typeof raw.target === 'string' && groupIds.has(raw.target), 'Unknown script target group ' + raw.target);
+      out.target = raw.target;
+      if (op === 'move_group' || op === 'toggle_group') {
+        if (raw.pos !== undefined) out.pos = vector(raw.pos, [[-32, 32], [-32, 32], [-32, 32]], 'script pos');
+        if (raw.rot !== undefined) out.rot = vector(raw.rot, [[-360, 360], [-360, 360], [-360, 360]], 'script rot');
+        if (raw.scale !== undefined) out.scale = vector(raw.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'script scale');
+        if (raw.duration !== undefined) out.duration = checkFiniteRange(raw.duration, 0.1, 5, 'script duration');
+      }
+    } else if (op === 'set_light') {
+      out.intensity = checkFiniteRange(raw.intensity, 0, 8, 'script light intensity');
+      if (raw.color !== undefined) {
+        check(typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color), 'Invalid script light color');
+        out.color = raw.color.toLowerCase();
+      }
+    } else if (op === 'apply_impulse') {
+      check(typeof raw.target === 'string' && groupIds.has(raw.target), 'Unknown impulse target group ' + raw.target);
+      out.target = raw.target;
+      out.force = vector(raw.force, [[-200, 200], [-200, 200], [-200, 200]], 'impulse force');
+    } else if (op === 'teleport') {
+      out.to = vector(raw.to, [[-19000, 19000], [-19000, 19000]], 'script teleport [x,z]');
+      if (raw.message !== undefined) {
+        check(typeof raw.message === 'string' && raw.message.length <= 120, 'Invalid teleport message');
+        if (raw.message.trim()) out.message = raw.message.trim();
+      }
+    } else if (op === 'toast') {
+      check(typeof raw.text === 'string' && raw.text.trim().length > 0 && raw.text.length <= 180, 'Invalid script toast text');
+      out.text = raw.text.trim();
+    } else if (op === 'dialog') {
+      if (raw.speaker !== undefined) {
+        check(typeof raw.speaker === 'string' && raw.speaker.length <= 40, 'Invalid dialog speaker');
+        if (raw.speaker.trim()) out.speaker = raw.speaker.trim();
+      }
+      check(typeof raw.text === 'string' && raw.text.trim().length > 0 && raw.text.length <= 240, 'Invalid dialog text');
+      out.text = raw.text.trim();
+      if (raw.choices !== undefined) {
+        check(Array.isArray(raw.choices) && raw.choices.length >= 1 && raw.choices.length <= 4, 'Dialog choices must have 1..4 items');
+        out.choices = raw.choices.map((ch) => {
+          check(ch && typeof ch === 'object' && !Array.isArray(ch), 'Invalid dialog choice');
+          check(typeof ch.label === 'string' && ch.label.trim().length > 0 && ch.label.length <= 48, 'Invalid choice label');
+          check(typeof ch.reply === 'string' && ch.reply.trim().length > 0 && ch.reply.length <= 240, 'Invalid choice reply');
+          const cc = { label: ch.label.trim(), reply: ch.reply.trim() };
+          if (ch.giveItem !== undefined) {
+            check(typeof ch.giveItem === 'string' && ch.giveItem.trim().length > 0 && ch.giveItem.length <= 40, 'Invalid giveItem');
+            cc.giveItem = ch.giveItem.trim();
+          }
+          if (ch.teleport !== undefined) cc.teleport = vector(ch.teleport, [[-19000, 19000], [-19000, 19000]], 'choice teleport');
+          if (ch.toggleTarget !== undefined && ch.toggleTarget !== null && ch.toggleTarget !== '') {
+            check(typeof ch.toggleTarget === 'string' && groupIds.has(ch.toggleTarget), 'Unknown choice toggleTarget');
+            cc.toggleTarget = ch.toggleTarget;
+          }
+          return cc;
+        });
+      }
+    } else if (op === 'emit') {
+      check(typeof raw.event === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(raw.event), 'Invalid script event name');
+      out.event = raw.event;
+    }
+    return out;
+  });
+}
+
+function cleanScripts(input, { strict = false, groupIds = new Set() } = {}) {
+  if (input === undefined) return [];
+  check(Array.isArray(input) && input.length <= MAX_SCRIPTS, `Expected up to ${MAX_SCRIPTS} scripts per build`);
+  const ids = new Set();
+  return input.map((raw) => {
+    check(raw && typeof raw === 'object' && !Array.isArray(raw), 'Each script must be an object');
+    if (strict) {
+      for (const k of Object.keys(raw)) check(ALLOWED_SCRIPT_KEYS.has(k), 'Unsupported script property ' + k);
+    }
+    check(typeof raw.id === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(raw.id), 'Invalid script id');
+    check(!ids.has(raw.id), 'Duplicate script id ' + raw.id);
+    ids.add(raw.id);
+    check(typeof raw.on === 'string' && ALLOWED_SCRIPT_EVENTS.has(raw.on.toLowerCase()), 'Unsupported script trigger');
+    const item = {
+      id: raw.id,
+      on: raw.on.toLowerCase(),
+      steps: cleanScriptSteps(raw.steps, { strict, groupIds }),
+    };
+    if (raw.label !== undefined) {
+      check(typeof raw.label === 'string' && raw.label.length <= 48, 'Invalid script label');
+      if (raw.label.trim()) item.label = raw.label.trim();
+    }
+    if (raw.pos !== undefined) item.pos = vector(raw.pos, [[-32, 32], [0, 64], [-32, 32]], 'script pos');
+    if (raw.radius !== undefined) item.radius = checkFiniteRange(raw.radius, 1, 16, 'script radius');
+    if (raw.cooldown !== undefined) item.cooldown = checkFiniteRange(raw.cooldown, 0, 60, 'script cooldown');
+    if (raw.interval !== undefined) item.interval = checkFiniteRange(raw.interval, 1, 60, 'script interval');
+    if (raw.event !== undefined) {
+      check(typeof raw.event === 'string' && /^[a-zA-Z0-9_-]{1,32}$/.test(raw.event), 'Invalid script event');
+      item.event = raw.event;
+    }
+    return item;
+  });
+}
+
 export function cleanObjects(input, { strict = false, groupIds = new Set(), prefabMap = new Map() } = {}) {
   check(Array.isArray(input) && input.length <= MAX_OBJECTS, `Expected up to ${MAX_OBJECTS} objects per build`);
   let lights = 0;
@@ -496,13 +791,27 @@ export function cleanBuild(b, { strict = false } = {}) {
   const groupIds = new Set(groups.map((g) => g.id));
   const terrain = cleanTerrain(b.terrain, { strict });
   const behaviors = cleanBehaviors(b.behaviors, { strict, groupIds });
-  const objects = cleanObjects(b.objects === undefined && terrain.length > 0 ? [] : b.objects, { strict, groupIds, prefabMap });
+  const behaviorIds = new Set(behaviors.map((bh) => bh.id));
+  const vehicles = cleanVehicles(b.vehicles, { strict, groupIds });
+  const npcs = cleanNpcs(b.npcs, { strict, groupIds, behaviorIds });
+  const scripts = cleanScripts(b.scripts, { strict, groupIds });
+  const hasNonObjectContent = terrain.length > 0 || vehicles.length > 0 || npcs.length > 0;
+  const objects = cleanObjects(b.objects === undefined && hasNonObjectContent ? [] : b.objects, { strict, groupIds, prefabMap });
+
+  let dynamicPhysicsCount = 0;
+  for (const g of groups) if (g.physics?.body === 'dynamic') dynamicPhysicsCount++;
+  for (const o of objects) if (o.physics?.body === 'dynamic') dynamicPhysicsCount++;
+  check(dynamicPhysicsCount <= MAX_PHYSICS_BODIES, `Expected up to ${MAX_PHYSICS_BODIES} dynamic physics bodies per build`);
 
   if (removed) {
     check(objects.length === 0, 'Removed build must not contain objects');
-    check(groups.length === 0 && !prefabs && terrain.length === 0 && behaviors.length === 0, 'Removed build must not contain groups, prefabs, terrain, or behaviors');
+    check(
+      groups.length === 0 && !prefabs && terrain.length === 0 && behaviors.length === 0 &&
+        vehicles.length === 0 && npcs.length === 0 && scripts.length === 0,
+      'Removed build must not contain objects, groups, prefabs, terrain, behaviors, vehicles, npcs, or scripts',
+    );
   } else {
-    check(objects.length > 0 || terrain.length > 0, 'Empty build. Use remove to delete an existing build.');
+    check(objects.length > 0 || hasNonObjectContent, 'Empty build. Use remove to delete an existing build.');
   }
   const result = {
     id: b.id,
@@ -518,6 +827,9 @@ export function cleanBuild(b, { strict = false } = {}) {
   if (prefabs) result.prefabs = prefabs;
   if (terrain.length > 0) result.terrain = terrain;
   if (behaviors.length > 0) result.behaviors = behaviors;
+  if (vehicles.length > 0) result.vehicles = vehicles;
+  if (npcs.length > 0) result.npcs = npcs;
+  if (scripts.length > 0) result.scripts = scripts;
   return result;
 }
 
@@ -525,7 +837,9 @@ export function computeBuildBounds(build) {
   if (!build || build.removed) return null;
   const hasObjects = Array.isArray(build.objects) && build.objects.length > 0;
   const hasTerrain = Array.isArray(build.terrain) && build.terrain.length > 0;
-  if (!hasObjects && !hasTerrain) return null;
+  const hasVehicles = Array.isArray(build.vehicles) && build.vehicles.length > 0;
+  const hasNpcs = Array.isArray(build.npcs) && build.npcs.length > 0;
+  if (!hasObjects && !hasTerrain && !hasVehicles && !hasNpcs) return null;
   const [ax, az] = build.at;
   const groupMap = new Map((build.groups || []).map((g) => [g.id, g]));
   const groupOffset = (gid) => {
@@ -595,6 +909,16 @@ export function computeBuildBounds(build) {
       const r = s.radius || 6;
       const h = Math.max(1.5, Number(s.height) || 1.5);
       include(ax + dx, h * 0.5, az + dz, r, h * 0.5, r);
+    }
+  }
+  if (!hasObjects && (hasVehicles || hasNpcs)) {
+    for (const v of build.vehicles || []) {
+      const [dx, py, dz] = v.pos || [0, 0, 0];
+      include(ax + dx, py + 1, az + dz, 2, 1.2, 2.5);
+    }
+    for (const n of build.npcs || []) {
+      const [dx, py, dz] = n.pos || [0, 0, 0];
+      include(ax + dx, py + 1, az + dz, 1.5, 1.2, 1.5);
     }
   }
   if (!Number.isFinite(minX)) return null;
@@ -686,6 +1010,178 @@ export async function worldStore(packet, after = 0, opts = {}) {
       retryable: true,
       persisted: false,
       error: err?.name === 'TimeoutError' ? 'World storage timed out' : 'World storage unreachable',
+    };
+  }
+}
+
+export async function worldStateApi(mutation = null, playerId = '') {
+  if (!getRuntimeConfig().resolved) {
+    await resolveRuntimeConfig();
+  }
+  const cfg = getRuntimeConfig();
+  const base = (cfg.worldApiBase || cfg.coordApiBase).replace(/\/+$/, '');
+  const headers = { Accept: 'application/json' };
+  if (isSupabaseUrl(base)) {
+    headers.apikey = COORD_ANON_KEY;
+    headers.Authorization = 'Bearer ' + COORD_ANON_KEY;
+  }
+  if (mutation) headers['Content-Type'] = 'application/json';
+  const query = !mutation && playerId ? `?player=${encodeURIComponent(playerId)}` : '';
+  try {
+    const res = await fetch(base + '/v1/world/state' + query, {
+      headers,
+      method: mutation ? 'POST' : 'GET',
+      body: mutation ? JSON.stringify(mutation) : undefined,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4500),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) return data;
+    return { ok: false, status: res.status, error: data?.error || `World state HTTP ${res.status}` };
+  } catch (err) {
+    return { ok: false, status: 503, error: String(err?.message || err) };
+  }
+}
+
+const PLAYER_STATE_CACHE = 'tunl_world_player_state_v1';
+
+export class WorldStateStore {
+  constructor({ playerId, playerName = 'Explorer', api = worldStateApi, storage = globalThis.localStorage, onChange = () => {} }) {
+    this.playerId = String(playerId || 'local').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'local';
+    this.playerName = String(playerName || 'Explorer').slice(0, 32);
+    this.api = api;
+    this.storage = storage;
+    this.onChange = onChange;
+    this.score = 0;
+    this.coins = 0;
+    this.inventory = {};
+    this.flags = {};
+    this.world = {};
+    this.leaderboard = [];
+    this.transport = null;
+    this._loadLocal();
+  }
+
+  _loadLocal() {
+    try {
+      const saved = JSON.parse(this.storage?.getItem(PLAYER_STATE_CACHE) || 'null');
+      if (!saved || saved.id !== this.playerId) return;
+      this.score = Number(saved.score || 0);
+      this.coins = Number(saved.coins || 0);
+      if (saved.inventory && typeof saved.inventory === 'object') this.inventory = { ...saved.inventory };
+      if (saved.flags && typeof saved.flags === 'object') this.flags = { ...saved.flags };
+      if (saved.world && typeof saved.world === 'object') this.world = { ...saved.world };
+    } catch {}
+  }
+
+  _saveLocal() {
+    try {
+      this.storage?.setItem(
+        PLAYER_STATE_CACHE,
+        JSON.stringify({
+          id: this.playerId,
+          name: this.playerName,
+          score: this.score,
+          coins: this.coins,
+          inventory: this.inventory,
+          flags: this.flags,
+          world: this.world,
+        }),
+      );
+    } catch {}
+  }
+
+  attachTransport(transport) {
+    this.transport = transport;
+  }
+
+  receiveBroadcast(msg) {
+    if (msg?.kind !== 'world_state_sync' || !msg.world || typeof msg.world !== 'object') return;
+    let changed = false;
+    for (const [k, v] of Object.entries(msg.world)) {
+      if (['__proto__', 'prototype', 'constructor'].includes(k)) continue;
+      if (JSON.stringify(this.world[k]) !== JSON.stringify(v)) {
+        this.world[k] = v;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this._saveLocal();
+      this.onChange(this.snapshot());
+    }
+  }
+
+  async sync() {
+    const res = await this.api(null, this.playerId);
+    if (!res?.ok) return this.snapshot();
+    if (res.player) {
+      this.score = Number(res.player.score || 0);
+      this.coins = Number(res.player.coins || 0);
+      this.inventory = { ...(res.player.inventory || {}) };
+      this.flags = { ...(res.player.flags || {}) };
+    }
+    if (res.world && typeof res.world === 'object') this.world = { ...res.world };
+    if (Array.isArray(res.leaderboard)) this.leaderboard = res.leaderboard;
+    this._saveLocal();
+    this.onChange(this.snapshot());
+    return this.snapshot();
+  }
+
+  async mutate(ops = []) {
+    if (!Array.isArray(ops) || ops.length === 0) return this.snapshot();
+    // Apply optimistically locally first so UI & VM feel 0ms instant
+    const sharedDelta = {};
+    for (const o of ops) {
+      const kind = String(o?.op || '').toLowerCase();
+      const k = String(o?.key || '').trim();
+      if (kind === 'add_score') this.score = Math.max(0, this.score + (Math.trunc(Number(o.value)) || 0));
+      else if (kind === 'add_coins') this.coins = Math.max(0, this.coins + (Math.trunc(Number(o.value)) || 0));
+      else if (kind === 'add_item' && k) this.inventory[k] = (Number(this.inventory[k]) || 0) + Math.max(1, Math.trunc(Number(o.value) || 1));
+      else if (kind === 'remove_item' && k) {
+        const next = Math.max(0, (Number(this.inventory[k]) || 0) - Math.max(1, Math.trunc(Number(o.value) || 1)));
+        if (next <= 0) delete this.inventory[k];
+        else this.inventory[k] = next;
+      } else if (kind === 'set_flag' && k) this.flags[k] = o.value;
+      else if (kind === 'set_world' && k) { this.world[k] = o.value; sharedDelta[k] = o.value; }
+      else if (kind === 'inc_world' && k) {
+        this.world[k] = (Number(this.world[k]) || 0) + (Number(o.value) || 1);
+        sharedDelta[k] = this.world[k];
+      }
+    }
+    this._saveLocal();
+    this.onChange(this.snapshot());
+
+    const res = await this.api({ playerId: this.playerId, playerName: this.playerName, ops });
+    if (res?.ok) {
+      if (res.player) {
+        this.score = Number(res.player.score || 0);
+        this.coins = Number(res.player.coins || 0);
+        this.inventory = { ...(res.player.inventory || {}) };
+        this.flags = { ...(res.player.flags || {}) };
+      }
+      if (res.world && typeof res.world === 'object') this.world = { ...res.world };
+      if (Array.isArray(res.leaderboard)) this.leaderboard = res.leaderboard;
+      this._saveLocal();
+      this.onChange(this.snapshot());
+      if (Object.keys(sharedDelta).length > 0) {
+        this.transport?.send({ kind: 'world_state_sync', world: this.world });
+      }
+    }
+    return { ...this.snapshot(), persisted: Boolean(res?.persisted) };
+  }
+
+  snapshot() {
+    return {
+      player: {
+        id: this.playerId,
+        name: this.playerName,
+        score: this.score,
+        coins: this.coins,
+        inventory: { ...this.inventory },
+        flags: { ...this.flags },
+      },
+      world: { ...this.world },
+      leaderboard: this.leaderboard,
     };
   }
 }
@@ -959,6 +1455,10 @@ export class WorldProject {
 
   async receive(msg) {
     if (this.closed) return;
+    if (msg?.kind === 'world_state_sync') {
+      this.onWorldStateSync?.(msg);
+      return;
+    }
     if (msg?.kind !== 'world_build') return;
     let verified;
     try {
@@ -1086,6 +1586,9 @@ export class WorldProject {
       );
     }
 
+    const hasNonObj = (Array.isArray(edit.terrain) && edit.terrain.length > 0) ||
+      (Array.isArray(edit.vehicles) && edit.vehicles.length > 0) ||
+      (Array.isArray(edit.npcs) && edit.npcs.length > 0);
     const b = cleanBuild({
       builder,
       id,
@@ -1093,11 +1596,14 @@ export class WorldProject {
       opId,
       title: edit.title || confirmedPrev?.build.title,
       at: edit.at ?? confirmedPrev?.build.at ?? [0, 0],
-      objects: edit.remove ? [] : (edit.objects === undefined && Array.isArray(edit.terrain) && edit.terrain.length > 0 ? [] : edit.objects),
+      objects: edit.remove ? [] : (edit.objects === undefined && hasNonObj ? [] : edit.objects),
       groups: edit.remove ? undefined : edit.groups,
       prefabs: edit.remove ? undefined : edit.prefabs,
       terrain: edit.remove ? undefined : edit.terrain,
       behaviors: edit.remove ? undefined : edit.behaviors,
+      vehicles: edit.remove ? undefined : edit.vehicles,
+      npcs: edit.remove ? undefined : edit.npcs,
+      scripts: edit.remove ? undefined : edit.scripts,
       removed: edit.remove === true,
     });
 
@@ -1157,6 +1663,12 @@ export class WorldProject {
       maxTerrain: MAX_TERRAIN_STAMPS,
       behaviorsCount: b.behaviors?.length || 0,
       maxBehaviors: MAX_BEHAVIORS,
+      vehiclesCount: b.vehicles?.length || 0,
+      maxVehicles: MAX_VEHICLES,
+      npcsCount: b.npcs?.length || 0,
+      maxNpcs: MAX_NPCS,
+      scriptsCount: b.scripts?.length || 0,
+      maxScripts: MAX_SCRIPTS,
       expandedPrimitives,
       maxPrimitives: MAX_EXPANDED_PRIMITIVES,
       bounds,
@@ -1205,7 +1717,7 @@ export class WorldProject {
       const { build, packet } = rec;
       const mine = packet.pk === this.identity.publicKeyB64 && builder === build.builder;
       if (build.removed && !mine) continue;
-      const { objects, groups, prefabs, terrain, behaviors, opId, ...meta } = build;
+      const { objects, groups, prefabs, terrain, behaviors, vehicles, npcs, scripts, opId, ...meta } = build;
       all.push({
         ...meta,
         owner: packet.pk,
@@ -1214,6 +1726,9 @@ export class WorldProject {
         expandedPrimitives: countExpandedPrimitives(build),
         ...(terrain?.length ? { terrainCount: terrain.length } : {}),
         ...(behaviors?.length ? { behaviorsCount: behaviors.length } : {}),
+        ...(vehicles?.length ? { vehiclesCount: vehicles.length } : {}),
+        ...(npcs?.length ? { npcsCount: npcs.length } : {}),
+        ...(scripts?.length ? { scriptsCount: scripts.length } : {}),
         bounds: computeBuildBounds(build),
         ...(detail ? {
           objects,
@@ -1221,6 +1736,9 @@ export class WorldProject {
           ...(prefabs ? { prefabs } : {}),
           ...(terrain ? { terrain } : {}),
           ...(behaviors ? { behaviors } : {}),
+          ...(vehicles ? { vehicles } : {}),
+          ...(npcs ? { npcs } : {}),
+          ...(scripts ? { scripts } : {}),
         } : {}),
       });
     }
@@ -1334,21 +1852,43 @@ export class WorldProject {
     const confirmedPrev = prev?.persisted && !prev.build.removed ? prev.build : null;
     check(Boolean(confirmedPrev), 'Build not found or not owned by you', 404, { code: 'unknown_build' });
 
-    let nextBehaviors;
+    let nextBehaviors = confirmedPrev.behaviors;
+    let nextScripts = confirmedPrev.scripts;
+    let touched = false;
+
     if (Array.isArray(patch.behaviors)) {
       nextBehaviors = patch.behaviors;
+      touched = true;
     } else if (patch.removeBehaviorId) {
       const remId = String(patch.removeBehaviorId);
       nextBehaviors = (confirmedPrev.behaviors || []).filter((x) => x.id !== remId);
+      touched = true;
     } else if (patch.behavior && typeof patch.behavior === 'object') {
       const existing = [...(confirmedPrev.behaviors || [])];
       const idx = existing.findIndex((x) => x.id === patch.behavior.id);
       if (idx >= 0) existing[idx] = patch.behavior;
       else existing.push(patch.behavior);
       nextBehaviors = existing;
-    } else {
-      check(false, 'Provide behavior, behaviors[], or removeBehaviorId', 400);
+      touched = true;
     }
+
+    if (Array.isArray(patch.scripts)) {
+      nextScripts = patch.scripts;
+      touched = true;
+    } else if (patch.removeScriptId) {
+      const remId = String(patch.removeScriptId);
+      nextScripts = (confirmedPrev.scripts || []).filter((x) => x.id !== remId);
+      touched = true;
+    } else if (patch.script && typeof patch.script === 'object') {
+      const existing = [...(confirmedPrev.scripts || [])];
+      const idx = existing.findIndex((x) => x.id === patch.script.id);
+      if (idx >= 0) existing[idx] = patch.script;
+      else existing.push(patch.script);
+      nextScripts = existing;
+      touched = true;
+    }
+
+    check(touched, 'Provide behavior, behaviors[], removeBehaviorId, script, scripts[], or removeScriptId', 400);
 
     return this.commit(builder, {
       id: confirmedPrev.id,
@@ -1358,7 +1898,10 @@ export class WorldProject {
       groups: confirmedPrev.groups,
       prefabs: confirmedPrev.prefabs,
       terrain: confirmedPrev.terrain,
-      behaviors: nextBehaviors.length > 0 ? nextBehaviors : undefined,
+      behaviors: nextBehaviors?.length > 0 ? nextBehaviors : undefined,
+      vehicles: confirmedPrev.vehicles,
+      npcs: confirmedPrev.npcs,
+      scripts: nextScripts?.length > 0 ? nextScripts : undefined,
       baseRevision: patch.baseRevision ?? confirmedPrev.revision,
       opId: patch.opId,
     });
@@ -1403,6 +1946,9 @@ export class WorldProject {
     const confirmedPrev = prev?.persisted ? prev : null;
     const draft = this.drafts.get(key);
 
+    const hasNonObj = (Array.isArray(edit.terrain) && edit.terrain.length > 0) ||
+      (Array.isArray(edit.vehicles) && edit.vehicles.length > 0) ||
+      (Array.isArray(edit.npcs) && edit.npcs.length > 0);
     // Idempotent retry check against an already persisted build with the same opId.
     if (confirmedPrev && confirmedPrev.build.opId === edit.opId) {
       const candidate = cleanBuild({
@@ -1412,11 +1958,14 @@ export class WorldProject {
         opId: edit.opId,
         title: edit.title || confirmedPrev.build.title,
         at: edit.at ?? confirmedPrev.build.at ?? [0, 0],
-        objects: edit.remove ? [] : (edit.objects === undefined && Array.isArray(edit.terrain) && edit.terrain.length > 0 ? [] : edit.objects),
+        objects: edit.remove ? [] : (edit.objects === undefined && hasNonObj ? [] : edit.objects),
         groups: edit.remove ? undefined : edit.groups,
         prefabs: edit.remove ? undefined : edit.prefabs,
         terrain: edit.remove ? undefined : edit.terrain,
         behaviors: edit.remove ? undefined : edit.behaviors,
+        vehicles: edit.remove ? undefined : edit.vehicles,
+        npcs: edit.remove ? undefined : edit.npcs,
+        scripts: edit.remove ? undefined : edit.scripts,
         removed: edit.remove === true,
       });
       const candidateHash = await sha256Hex(canonicalJson(candidate));
@@ -1458,11 +2007,14 @@ export class WorldProject {
       opId: edit.opId,
       title: edit.title || confirmedPrev?.build.title,
       at: edit.at ?? confirmedPrev?.build.at ?? [0, 0],
-      objects: edit.remove ? [] : (edit.objects === undefined && Array.isArray(edit.terrain) && edit.terrain.length > 0 ? [] : edit.objects),
+      objects: edit.remove ? [] : (edit.objects === undefined && hasNonObj ? [] : edit.objects),
       groups: edit.remove ? undefined : edit.groups,
       prefabs: edit.remove ? undefined : edit.prefabs,
       terrain: edit.remove ? undefined : edit.terrain,
       behaviors: edit.remove ? undefined : edit.behaviors,
+      vehicles: edit.remove ? undefined : edit.vehicles,
+      npcs: edit.remove ? undefined : edit.npcs,
+      scripts: edit.remove ? undefined : edit.scripts,
       removed: edit.remove === true,
     });
     const contentHash = await sha256Hex(canonicalJson(b));

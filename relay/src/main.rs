@@ -1114,6 +1114,8 @@ async fn main() {
         .route("/mp/v1/playable/{room}/click", post(playable::click_playable_handler))
         .route("/v1/world/builds", get(builds::list).post(builds::put))
         .route("/a2a/v1/world/builds", get(builds::list).post(builds::put))
+        .route("/v1/world/state", get(builds::get_state).post(builds::mutate_state))
+        .route("/a2a/v1/world/state", get(builds::get_state).post(builds::mutate_state))
         .route("/v1/world/chunks", get(world::get_world_chunks_handler))
         .route("/a2a/v1/world/chunks", get(world::get_world_chunks_handler))
         .route("/mp/v1/world/chunks", get(world::get_world_chunks_handler))

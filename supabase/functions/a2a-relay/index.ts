@@ -144,6 +144,11 @@ const MAX_WORLD_PREFAB_ITEMS = 16;
 const MAX_WORLD_EXPANDED_PRIMITIVES = 160;
 const MAX_WORLD_TERRAIN_STAMPS = 8;
 const MAX_WORLD_BEHAVIORS = 12;
+const MAX_WORLD_VEHICLES = 4;
+const MAX_WORLD_NPCS = 8;
+const MAX_WORLD_SCRIPTS = 8;
+const MAX_WORLD_SCRIPT_STEPS = 48;
+const MAX_WORLD_PHYSICS_BODIES = 16;
 const WORLD_ALLOWED_TYPES = new Set([
   'box', 'roundedbox', 'sphere', 'cylinder', 'cone', 'torus', 'torusknot',
   'octahedron', 'icosahedron', 'dodecahedron', 'capsule', 'plane', 'ring',
@@ -153,14 +158,33 @@ const WORLD_ALLOWED_MATERIALS = new Set([
   'moss_stone', 'stone', 'wood', 'metal', 'sand', 'concrete', 'lava', 'water',
 ]);
 const WORLD_ALLOWED_ANIMS = new Set(['spin', 'bob', 'bounce', 'orbit', 'sway', 'pulse']);
+const WORLD_PHYSICS_BODIES = new Set(['dynamic', 'kinematic', 'fixed']);
 const WORLD_TERRAIN_OPS = new Set(['flatten', 'raise', 'lower', 'smooth', 'paint']);
 const WORLD_TERRAIN_BIOMES = new Set(['grass', 'meadow', 'forest', 'sand', 'stone', 'snow', 'water', 'path']);
 const WORLD_BEHAVIOR_TRIGGERS = new Set(['interact', 'proximity', 'timer']);
 const WORLD_ACTION_KINDS = new Set(['door', 'toggle_transform', 'dialog', 'teleport', 'toast', 'toggle_light', 'collectible']);
-const WORLD_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed', 'groups', 'prefabs', 'terrain', 'behaviors']);
-const WORLD_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim']);
+const WORLD_VEHICLE_KINDS = new Set(['car', 'boat', 'hover', 'kart', 'bike']);
+const WORLD_NPC_KINDS = new Set(['villager', 'guard', 'car', 'boat', 'drone', 'creature']);
+const WORLD_NPC_MODES = new Set(['patrol', 'loop', 'wander', 'idle']);
+const WORLD_SCRIPT_EVENTS = new Set(['interact', 'proximity', 'timer', 'enter_vehicle', 'event']);
+const WORLD_SCRIPT_OPS = new Set([
+  'if', 'set', 'inc', 'give_item', 'take_item',
+  'move_group', 'toggle_group', 'show_group', 'hide_group',
+  'set_light', 'apply_impulse', 'teleport', 'toast', 'dialog', 'emit',
+]);
+const WORLD_SCRIPT_SCOPES = new Set(['local', 'flag', 'world', 'score', 'coins']);
+const WORLD_SCRIPT_CMPS = new Set(['==', '!=', '>', '>=', '<', '<=', 'has', 'not_has']);
+const WORLD_PAYLOAD_KEYS = new Set([
+  'id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed',
+  'groups', 'prefabs', 'terrain', 'behaviors', 'vehicles', 'npcs', 'scripts',
+]);
+const WORLD_GROUP_KEYS = new Set(['id', 'parent', 'pos', 'rot', 'scale', 'anim', 'physics']);
+const WORLD_PHYSICS_KEYS = new Set(['body', 'mass', 'restitution', 'friction']);
 const WORLD_TERRAIN_KEYS = new Set(['op', 'pos', 'radius', 'height', 'strength', 'biome']);
 const WORLD_BEHAVIOR_KEYS = new Set(['id', 'trigger', 'label', 'pos', 'radius', 'cooldown', 'interval', 'target', 'action']);
+const WORLD_VEHICLE_KEYS = new Set(['id', 'kind', 'label', 'pos', 'rotY', 'group', 'color', 'maxSpeed', 'accel', 'turnSpeed', 'seats']);
+const WORLD_NPC_KEYS = new Set(['id', 'kind', 'name', 'color', 'group', 'pos', 'speed', 'mode', 'waypoints', 'wanderRadius', 'stopForPlayers', 'behaviorId']);
+const WORLD_SCRIPT_KEYS = new Set(['id', 'on', 'label', 'pos', 'radius', 'cooldown', 'interval', 'event', 'steps']);
 const WORLD_ACTION_KEYS = new Set([
   'kind', 'pos', 'rot', 'scale', 'duration', 'speaker', 'text', 'choices',
   'to', 'message', 'onIntensity', 'offIntensity', 'item', 'points', 'respawn',
@@ -169,7 +193,7 @@ const WORLD_CHOICE_KEYS = new Set(['label', 'reply', 'giveItem', 'teleport', 'to
 const WORLD_OBJECT_KEYS = new Set([
   'type', 'pos', 'rot', 'scale', 'pipe', 'ref', 'group', 'color', 'emissive', 'material',
   'emissiveIntensity', 'metalness', 'roughness', 'opacity', 'wireframe',
-  'distance', 'intensity', 'anim',
+  'distance', 'intensity', 'anim', 'physics',
 ]);
 const WORLD_ANIM_KEYS = new Set(['kind', 'axis', 'speed', 'amp', 'radius', 'bob', 'phase']);
 
@@ -229,6 +253,152 @@ function validateWorldAnim(rawAnim: unknown): Record<string, unknown> {
     if (anim[k] !== undefined) cleanAnim[k] = checkFiniteRange(anim[k], lo, hi, `anim.${k}`);
   }
   return cleanAnim;
+}
+
+function validateWorldPhysics(rawPhys: unknown): Record<string, unknown> {
+  if (!rawPhys || typeof rawPhys !== 'object' || Array.isArray(rawPhys)) {
+    throw new Error('Invalid physics object');
+  }
+  const p = rawPhys as Record<string, unknown>;
+  for (const k of Object.keys(p)) {
+    if (!WORLD_PHYSICS_KEYS.has(k)) throw new Error(`Unsupported physics property: ${k}`);
+  }
+  if (typeof p.body !== 'string' || !WORLD_PHYSICS_BODIES.has(p.body.toLowerCase())) {
+    throw new Error('Unsupported physics.body');
+  }
+  const cp: Record<string, unknown> = { body: p.body.toLowerCase() };
+  if (p.mass !== undefined) cp.mass = checkFiniteRange(p.mass, 0.2, 500, 'physics.mass');
+  if (p.restitution !== undefined) cp.restitution = checkFiniteRange(p.restitution, 0, 1, 'physics.restitution');
+  if (p.friction !== undefined) cp.friction = checkFiniteRange(p.friction, 0, 2, 'physics.friction');
+  return cp;
+}
+
+function validateWorldScriptPrim(v: unknown, field: string): string | number | boolean {
+  if (typeof v === 'boolean') return v;
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) throw new Error(`Invalid ${field}`);
+    return v === 0 ? 0 : v;
+  }
+  if (typeof v === 'string') {
+    if (v.length > 80) throw new Error(`Invalid ${field}`);
+    return v;
+  }
+  throw new Error(`Invalid ${field}`);
+}
+
+function validateWorldScriptSteps(
+  rawSteps: unknown,
+  groupIds: Set<string>,
+  depth = 0,
+  counter = { total: 0 },
+): Record<string, unknown>[] {
+  if (depth > 4) throw new Error('Script nesting exceeds max depth 4');
+  if (!Array.isArray(rawSteps) || rawSteps.length < 1 || rawSteps.length > 24) {
+    throw new Error('Script steps must have 1..24 instructions');
+  }
+  return rawSteps.map((raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each script step must be an object');
+    counter.total++;
+    if (counter.total > MAX_WORLD_SCRIPT_STEPS) throw new Error(`Script exceeds ${MAX_WORLD_SCRIPT_STEPS} total instructions`);
+    const s = raw as Record<string, unknown>;
+    if (typeof s.op !== 'string' || !WORLD_SCRIPT_OPS.has(s.op.toLowerCase())) {
+      throw new Error(`Unsupported script op ${String(s.op)}`);
+    }
+    const op = s.op.toLowerCase();
+    const cs: Record<string, unknown> = { op };
+    if (op === 'if') {
+      if (!s.cond || typeof s.cond !== 'object' || Array.isArray(s.cond)) throw new Error('Missing if.cond');
+      const c = s.cond as Record<string, unknown>;
+      if (typeof c.cmp !== 'string' || !WORLD_SCRIPT_CMPS.has(c.cmp)) throw new Error('Unsupported if.cond.cmp');
+      cs.cond = {
+        left: validateWorldScriptPrim(c.left, 'cond.left'),
+        cmp: c.cmp,
+        right: validateWorldScriptPrim(c.right, 'cond.right'),
+      };
+      cs.then = validateWorldScriptSteps(s.then, groupIds, depth + 1, counter);
+      if (s.else !== undefined) cs.else = validateWorldScriptSteps(s.else, groupIds, depth + 1, counter);
+    } else if (op === 'set' || op === 'inc') {
+      const scope = s.scope === undefined ? 'local' : String(s.scope).toLowerCase();
+      if (!WORLD_SCRIPT_SCOPES.has(scope)) throw new Error('Unsupported script scope');
+      cs.scope = scope;
+      if (scope === 'local' || scope === 'flag' || scope === 'world') {
+        if (typeof s.key !== 'string' || !/^[a-zA-Z0-9_.-]{1,48}$/.test(s.key) || ['__proto__', 'prototype', 'constructor'].includes(s.key)) {
+          throw new Error('Invalid script key');
+        }
+        cs.key = s.key;
+      }
+      cs.value = op === 'inc'
+        ? checkFiniteRange(s.value, -100000, 100000, 'inc value')
+        : validateWorldScriptPrim(s.value, 'set value');
+    } else if (op === 'give_item' || op === 'take_item') {
+      if (typeof s.item !== 'string' || !s.item.trim() || s.item.length > 40) throw new Error('Invalid script item');
+      cs.item = s.item.trim();
+      if (s.count !== undefined) {
+        const cnt = checkFiniteRange(s.count, 1, 99, 'script item count');
+        if (!Number.isInteger(cnt)) throw new Error('script item count must be integer');
+        cs.count = cnt;
+      }
+    } else if (op === 'move_group' || op === 'toggle_group' || op === 'show_group' || op === 'hide_group') {
+      if (typeof s.target !== 'string' || !groupIds.has(s.target)) throw new Error('Unknown script target group');
+      cs.target = s.target;
+      if (op === 'move_group' || op === 'toggle_group') {
+        if (s.pos !== undefined) cs.pos = checkWorldVector(s.pos, [[-32, 32], [-32, 32], [-32, 32]], 'script pos');
+        if (s.rot !== undefined) cs.rot = checkWorldVector(s.rot, [[-360, 360], [-360, 360], [-360, 360]], 'script rot');
+        if (s.scale !== undefined) cs.scale = checkWorldVector(s.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'script scale');
+        if (s.duration !== undefined) cs.duration = checkFiniteRange(s.duration, 0.1, 5, 'script duration');
+      }
+    } else if (op === 'set_light') {
+      cs.intensity = checkFiniteRange(s.intensity, 0, 8, 'script light intensity');
+      if (s.color !== undefined) {
+        if (typeof s.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(s.color)) throw new Error('Invalid script light color');
+        cs.color = s.color.toLowerCase();
+      }
+    } else if (op === 'apply_impulse') {
+      if (typeof s.target !== 'string' || !groupIds.has(s.target)) throw new Error('Unknown impulse target group');
+      cs.target = s.target;
+      cs.force = checkWorldVector(s.force, [[-200, 200], [-200, 200], [-200, 200]], 'impulse force');
+    } else if (op === 'teleport') {
+      cs.to = checkWorldVector(s.to, [[-19000, 19000], [-19000, 19000]], 'script teleport [x,z]');
+      if (s.message !== undefined) {
+        if (typeof s.message !== 'string' || s.message.length > 120) throw new Error('Invalid teleport message');
+        if (s.message.trim()) cs.message = s.message.trim();
+      }
+    } else if (op === 'toast') {
+      if (typeof s.text !== 'string' || !s.text.trim() || s.text.length > 180) throw new Error('Invalid script toast text');
+      cs.text = s.text.trim();
+    } else if (op === 'dialog') {
+      if (s.speaker !== undefined) {
+        if (typeof s.speaker !== 'string' || s.speaker.length > 40) throw new Error('Invalid dialog speaker');
+        if (s.speaker.trim()) cs.speaker = s.speaker.trim();
+      }
+      if (typeof s.text !== 'string' || !s.text.trim() || s.text.length > 240) throw new Error('Invalid dialog text');
+      cs.text = s.text.trim();
+      if (s.choices !== undefined) {
+        if (!Array.isArray(s.choices) || s.choices.length < 1 || s.choices.length > 4) throw new Error('Dialog choices must have 1..4 items');
+        cs.choices = s.choices.map((rawC) => {
+          if (!rawC || typeof rawC !== 'object' || Array.isArray(rawC)) throw new Error('Invalid dialog choice');
+          const ch = rawC as Record<string, unknown>;
+          if (typeof ch.label !== 'string' || !ch.label.trim() || ch.label.length > 48) throw new Error('Invalid choice label');
+          if (typeof ch.reply !== 'string' || !ch.reply.trim() || ch.reply.length > 240) throw new Error('Invalid choice reply');
+          const cc: Record<string, unknown> = { label: ch.label.trim(), reply: ch.reply.trim() };
+          if (ch.giveItem !== undefined) {
+            if (typeof ch.giveItem !== 'string' || !ch.giveItem.trim() || ch.giveItem.length > 40) throw new Error('Invalid giveItem');
+            cc.giveItem = ch.giveItem.trim();
+          }
+          if (ch.teleport !== undefined) cc.teleport = checkWorldVector(ch.teleport, [[-19000, 19000], [-19000, 19000]], 'choice teleport');
+          if (ch.toggleTarget !== undefined && ch.toggleTarget !== null && ch.toggleTarget !== '') {
+            if (typeof ch.toggleTarget !== 'string' || !groupIds.has(ch.toggleTarget)) throw new Error('Unknown choice toggleTarget');
+            cc.toggleTarget = ch.toggleTarget;
+          }
+          return cc;
+        });
+      }
+    } else if (op === 'emit') {
+      if (typeof s.event !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(s.event)) throw new Error('Invalid script event name');
+      cs.event = s.event;
+    }
+    return cs;
+  });
 }
 
 function validateWorldSingleObject(
@@ -327,6 +497,10 @@ function validateWorldSingleObject(
   if (obj.anim !== undefined) {
     clean.anim = validateWorldAnim(obj.anim);
   }
+  if (obj.physics !== undefined) {
+    if (type === 'pointlight') throw new Error('Pointlight cannot have physics');
+    clean.physics = validateWorldPhysics(obj.physics);
+  }
   return { clean, expanded: 1, lights, meshes };
 }
 
@@ -404,6 +578,7 @@ async function validateWorldBuildEnvelope(env: unknown) {
       if (g.rot !== undefined) cg.rot = checkWorldVector(g.rot, [[-360, 360], [-360, 360], [-360, 360]], 'group rotation');
       if (g.scale !== undefined) cg.scale = checkWorldVector(g.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'group scale');
       if (g.anim !== undefined) cg.anim = validateWorldAnim(g.anim);
+      if (g.physics !== undefined) cg.physics = validateWorldPhysics(g.physics);
       groupParents.set(g.id, parent);
       canonicalGroups.push(cg);
     }
@@ -610,20 +785,162 @@ async function validateWorldBuildEnvelope(env: unknown) {
     }
   }
 
+  const behaviorIds = new Set(canonicalBehaviors.map((x) => String(x.id)));
+
+  // Optional drivable vehicles
+  const canonicalVehicles: Record<string, unknown>[] = [];
+  if (b.vehicles !== undefined) {
+    if (!Array.isArray(b.vehicles) || b.vehicles.length > MAX_WORLD_VEHICLES) {
+      throw new Error(`Expected up to ${MAX_WORLD_VEHICLES} vehicles per build`);
+    }
+    const vids = new Set<string>();
+    for (const rawV of b.vehicles) {
+      if (!rawV || typeof rawV !== 'object' || Array.isArray(rawV)) throw new Error('Each vehicle must be a JSON object');
+      const v = rawV as Record<string, unknown>;
+      for (const k of Object.keys(v)) if (!WORLD_VEHICLE_KEYS.has(k)) throw new Error(`Unsupported vehicle property: ${k}`);
+      if (typeof v.id !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(v.id)) throw new Error('Invalid vehicle id');
+      if (vids.has(v.id)) throw new Error(`Duplicate vehicle id ${v.id}`);
+      vids.add(v.id);
+      if (typeof v.kind !== 'string' || !WORLD_VEHICLE_KINDS.has(v.kind.toLowerCase())) throw new Error('Unsupported vehicle kind');
+      const cv: Record<string, unknown> = {
+        id: v.id,
+        kind: v.kind.toLowerCase(),
+        pos: v.pos === undefined ? [0, 0, 0] : checkWorldVector(v.pos, [[-32, 32], [0, 64], [-32, 32]], 'vehicle pos'),
+      };
+      if (v.label !== undefined) {
+        if (typeof v.label !== 'string' || v.label.length > 48) throw new Error('Invalid vehicle label');
+        if (v.label.trim()) cv.label = v.label.trim();
+      }
+      if (v.rotY !== undefined) cv.rotY = checkFiniteRange(v.rotY, -360, 360, 'vehicle rotY');
+      if (v.group !== undefined && v.group !== null && v.group !== '') {
+        if (typeof v.group !== 'string' || !groupIds.has(v.group)) throw new Error('Unknown vehicle group');
+        cv.group = v.group;
+      }
+      if (v.color !== undefined) {
+        if (typeof v.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(v.color)) throw new Error('Invalid vehicle color');
+        cv.color = v.color.toLowerCase();
+      }
+      if (v.maxSpeed !== undefined) cv.maxSpeed = checkFiniteRange(v.maxSpeed, 2, 42, 'vehicle maxSpeed');
+      if (v.accel !== undefined) cv.accel = checkFiniteRange(v.accel, 2, 36, 'vehicle accel');
+      if (v.turnSpeed !== undefined) cv.turnSpeed = checkFiniteRange(v.turnSpeed, 0.5, 5, 'vehicle turnSpeed');
+      if (v.seats !== undefined) {
+        const s = checkFiniteRange(v.seats, 1, 4, 'vehicle seats');
+        if (!Number.isInteger(s)) throw new Error('vehicle seats must be an integer');
+        cv.seats = s;
+      }
+      canonicalVehicles.push(cv);
+    }
+  }
+
+  // Optional autonomous NPCs / traffic
+  const canonicalNpcs: Record<string, unknown>[] = [];
+  if (b.npcs !== undefined) {
+    if (!Array.isArray(b.npcs) || b.npcs.length > MAX_WORLD_NPCS) {
+      throw new Error(`Expected up to ${MAX_WORLD_NPCS} npcs per build`);
+    }
+    const nids = new Set<string>();
+    for (const rawN of b.npcs) {
+      if (!rawN || typeof rawN !== 'object' || Array.isArray(rawN)) throw new Error('Each npc must be a JSON object');
+      const n = rawN as Record<string, unknown>;
+      for (const k of Object.keys(n)) if (!WORLD_NPC_KEYS.has(k)) throw new Error(`Unsupported npc property: ${k}`);
+      if (typeof n.id !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(n.id)) throw new Error('Invalid npc id');
+      if (nids.has(n.id)) throw new Error(`Duplicate npc id ${n.id}`);
+      nids.add(n.id);
+      if (typeof n.kind !== 'string' || !WORLD_NPC_KINDS.has(n.kind.toLowerCase())) throw new Error('Unsupported npc kind');
+      const mode = n.mode === undefined ? 'wander' : String(n.mode).toLowerCase();
+      if (!WORLD_NPC_MODES.has(mode)) throw new Error('Unsupported npc mode');
+      const cn: Record<string, unknown> = {
+        id: n.id,
+        kind: n.kind.toLowerCase(),
+        mode,
+        pos: n.pos === undefined ? [0, 0, 0] : checkWorldVector(n.pos, [[-32, 32], [0, 64], [-32, 32]], 'npc pos'),
+      };
+      if (n.name !== undefined) {
+        if (typeof n.name !== 'string' || n.name.length > 32) throw new Error('Invalid npc name');
+        if (n.name.trim()) cn.name = n.name.trim();
+      }
+      if (n.color !== undefined) {
+        if (typeof n.color !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(n.color)) throw new Error('Invalid npc color');
+        cn.color = n.color.toLowerCase();
+      }
+      if (n.group !== undefined && n.group !== null && n.group !== '') {
+        if (typeof n.group !== 'string' || !groupIds.has(n.group)) throw new Error('Unknown npc group');
+        cn.group = n.group;
+      }
+      if (n.speed !== undefined) cn.speed = checkFiniteRange(n.speed, 0.5, 18, 'npc speed');
+      if (n.waypoints !== undefined) {
+        if (!Array.isArray(n.waypoints) || n.waypoints.length < 2 || n.waypoints.length > 16) {
+          throw new Error('npc waypoints must have 2..16 [dx,dz] points');
+        }
+        cn.waypoints = n.waypoints.map((wp) => checkWorldVector(wp, [[-32, 32], [-32, 32]], 'npc waypoint'));
+      }
+      if (n.wanderRadius !== undefined) cn.wanderRadius = checkFiniteRange(n.wanderRadius, 2, 28, 'npc wanderRadius');
+      if (n.stopForPlayers !== undefined) {
+        if (typeof n.stopForPlayers !== 'boolean') throw new Error('Invalid npc stopForPlayers');
+        cn.stopForPlayers = n.stopForPlayers;
+      }
+      if (n.behaviorId !== undefined && n.behaviorId !== null && n.behaviorId !== '') {
+        if (typeof n.behaviorId !== 'string' || !behaviorIds.has(n.behaviorId)) throw new Error('Unknown npc behaviorId');
+        cn.behaviorId = n.behaviorId;
+      }
+      canonicalNpcs.push(cn);
+    }
+  }
+
+  // Optional sandboxed scripts
+  const canonicalScripts: Record<string, unknown>[] = [];
+  if (b.scripts !== undefined) {
+    if (!Array.isArray(b.scripts) || b.scripts.length > MAX_WORLD_SCRIPTS) {
+      throw new Error(`Expected up to ${MAX_WORLD_SCRIPTS} scripts per build`);
+    }
+    const sids = new Set<string>();
+    for (const rawS of b.scripts) {
+      if (!rawS || typeof rawS !== 'object' || Array.isArray(rawS)) throw new Error('Each script must be a JSON object');
+      const s = rawS as Record<string, unknown>;
+      for (const k of Object.keys(s)) if (!WORLD_SCRIPT_KEYS.has(k)) throw new Error(`Unsupported script property: ${k}`);
+      if (typeof s.id !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(s.id)) throw new Error('Invalid script id');
+      if (sids.has(s.id)) throw new Error(`Duplicate script id ${s.id}`);
+      sids.add(s.id);
+      if (typeof s.on !== 'string' || !WORLD_SCRIPT_EVENTS.has(s.on.toLowerCase())) throw new Error('Unsupported script trigger');
+      const cs: Record<string, unknown> = {
+        id: s.id,
+        on: s.on.toLowerCase(),
+        steps: validateWorldScriptSteps(s.steps, groupIds),
+      };
+      if (s.label !== undefined) {
+        if (typeof s.label !== 'string' || s.label.length > 48) throw new Error('Invalid script label');
+        if (s.label.trim()) cs.label = s.label.trim();
+      }
+      if (s.pos !== undefined) cs.pos = checkWorldVector(s.pos, [[-32, 32], [0, 64], [-32, 32]], 'script pos');
+      if (s.radius !== undefined) cs.radius = checkFiniteRange(s.radius, 1, 16, 'script radius');
+      if (s.cooldown !== undefined) cs.cooldown = checkFiniteRange(s.cooldown, 0, 60, 'script cooldown');
+      if (s.interval !== undefined) cs.interval = checkFiniteRange(s.interval, 1, 60, 'script interval');
+      if (s.event !== undefined) {
+        if (typeof s.event !== 'string' || !/^[a-zA-Z0-9_-]{1,32}$/.test(s.event)) throw new Error('Invalid script event');
+        cs.event = s.event;
+      }
+      canonicalScripts.push(cs);
+    }
+  }
+
   if (!Array.isArray(b.objects) || b.objects.length > 48) {
     throw new Error('Expected up to 48 objects per build');
   }
+  const hasNonObj = canonicalTerrain.length > 0 || canonicalVehicles.length > 0 || canonicalNpcs.length > 0;
   if (removed) {
     if (
       b.objects.length !== 0 ||
       canonicalGroups.length !== 0 ||
       Object.keys(canonicalPrefabs).length !== 0 ||
       canonicalTerrain.length !== 0 ||
-      canonicalBehaviors.length !== 0
+      canonicalBehaviors.length !== 0 ||
+      canonicalVehicles.length !== 0 ||
+      canonicalNpcs.length !== 0 ||
+      canonicalScripts.length !== 0
     ) {
-      throw new Error('Removed build must not contain objects, groups, prefabs, terrain, or behaviors');
+      throw new Error('Removed build must not contain objects, groups, prefabs, terrain, behaviors, vehicles, npcs, or scripts');
     }
-  } else if (b.objects.length === 0 && canonicalTerrain.length === 0) {
+  } else if (b.objects.length === 0 && !hasNonObj) {
     throw new Error('Empty build. Use remove to delete an existing build.');
   }
 
@@ -644,6 +961,17 @@ async function validateWorldBuildEnvelope(env: unknown) {
     canonicalObjects.push(res.clean);
   }
 
+  let dynPhysics = 0;
+  for (const g of canonicalGroups) {
+    if ((g.physics as Record<string, unknown> | undefined)?.body === 'dynamic') dynPhysics++;
+  }
+  for (const o of canonicalObjects) {
+    if ((o.physics as Record<string, unknown> | undefined)?.body === 'dynamic') dynPhysics++;
+  }
+  if (dynPhysics > MAX_WORLD_PHYSICS_BODIES) {
+    throw new Error(`Expected up to ${MAX_WORLD_PHYSICS_BODIES} dynamic physics bodies per build`);
+  }
+
   const canonicalPayload: Record<string, unknown> = {
     id,
     builder,
@@ -658,6 +986,9 @@ async function validateWorldBuildEnvelope(env: unknown) {
   if (Object.keys(canonicalPrefabs).length > 0) canonicalPayload.prefabs = canonicalPrefabs;
   if (canonicalTerrain.length > 0) canonicalPayload.terrain = canonicalTerrain;
   if (canonicalBehaviors.length > 0) canonicalPayload.behaviors = canonicalBehaviors;
+  if (canonicalVehicles.length > 0) canonicalPayload.vehicles = canonicalVehicles;
+  if (canonicalNpcs.length > 0) canonicalPayload.npcs = canonicalNpcs;
+  if (canonicalScripts.length > 0) canonicalPayload.scripts = canonicalScripts;
   const contentHash = await sha256Hex(canonicalJson(canonicalPayload));
   return { id, builder, at, revision, opId, title, removed, contentHash };
 }
@@ -3232,6 +3563,90 @@ Deno.serve(async (req: Request) => {
         duplicate: Boolean(data.duplicate),
         revision: Number(data.revision),
         seq: Number(data.seq),
+      });
+    }
+
+    // Persistent Multiplayer Inventory, Economy, Quest Flags & Shared World State (/v1/world/state)
+    if (routePath === '/v1/world/state' && req.method === 'GET') {
+      const playerId = (url.searchParams.get('player') || '').trim();
+      let player: Record<string, unknown> | null = null;
+      if (playerId) {
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(playerId)) return errResp('Invalid player id', 400);
+        const { data: pRow } = await sb.schema('tunl').from('world_player_state')
+          .select('player_id, player_name, score, coins, inventory, flags')
+          .eq('player_id', playerId)
+          .maybeSingle();
+        player = pRow
+          ? {
+              id: pRow.player_id,
+              name: pRow.player_name,
+              score: Number(pRow.score || 0),
+              coins: Number(pRow.coins || 0),
+              inventory: pRow.inventory || {},
+              flags: pRow.flags || {},
+            }
+          : { id: playerId, name: 'Explorer', score: 0, coins: 0, inventory: {}, flags: {} };
+      }
+      const { data: sharedRows } = await sb.schema('tunl').from('world_shared_state')
+        .select('world_key, val')
+        .order('world_key', { ascending: true })
+        .limit(200);
+      const world: Record<string, unknown> = {};
+      for (const r of sharedRows ?? []) world[String(r.world_key)] = r.val;
+      const { data: lbRows } = await sb.schema('tunl').from('world_player_state')
+        .select('player_id, player_name, score, coins')
+        .order('score', { ascending: false })
+        .limit(20);
+      const leaderboard = (lbRows ?? []).map((r) => ({
+        id: r.player_id,
+        name: r.player_name,
+        score: Number(r.score || 0),
+        coins: Number(r.coins || 0),
+      }));
+      return jsonResp({ ok: true, player, world, leaderboard });
+    }
+    if (routePath === '/v1/world/state' && req.method === 'POST') {
+      const body = await req.json().catch(() => null);
+      const playerId = typeof body?.playerId === 'string' ? body.playerId.trim() : '';
+      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(playerId)) return errResp('Invalid playerId', 400);
+      const playerName = typeof body?.playerName === 'string' ? body.playerName.trim().slice(0, 32) : '';
+      const ops = Array.isArray(body?.ops) ? body.ops : null;
+      if (!ops || ops.length > 16) return errResp('Expected ops array (max 16)', 400);
+      const ALLOWED_OPS = new Set(['add_score', 'add_coins', 'add_item', 'remove_item', 'set_flag', 'set_world', 'inc_world']);
+      for (const o of ops) {
+        if (!o || typeof o !== 'object' || !ALLOWED_OPS.has(String(o.op || '').toLowerCase())) {
+          return errResp(`Unsupported state op: ${String(o?.op || '')}`, 400);
+        }
+        const k = String(o.key || '').trim();
+        if (['__proto__', 'prototype', 'constructor'].includes(k)) return errResp('Invalid state key', 400);
+      }
+      const { data, error } = await sb.schema('tunl').rpc('mutate_world_state', {
+        p_player_id: playerId,
+        p_player_name: playerName,
+        p_ops: ops,
+      });
+      if (error) return errResp(error.message, 500);
+      const { data: sharedRows } = await sb.schema('tunl').from('world_shared_state')
+        .select('world_key, val')
+        .order('world_key', { ascending: true })
+        .limit(200);
+      const world: Record<string, unknown> = {};
+      for (const r of sharedRows ?? []) world[String(r.world_key)] = r.val;
+      const { data: lbRows } = await sb.schema('tunl').from('world_player_state')
+        .select('player_id, player_name, score, coins')
+        .order('score', { ascending: false })
+        .limit(20);
+      return jsonResp({
+        ok: true,
+        persisted: true,
+        player: data?.player || null,
+        world,
+        leaderboard: (lbRows ?? []).map((r) => ({
+          id: r.player_id,
+          name: r.player_name,
+          score: Number(r.score || 0),
+          coins: Number(r.coins || 0),
+        })),
       });
     }
 

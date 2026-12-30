@@ -66,8 +66,9 @@ import {
 } from './live/playable-directory.js';
 import { SharedCubeWorld } from './live/world-engine.js';
 import { PLAYER } from './live/world-player.js';
-import { WorldProject } from './live/world-project.js';
+import { WorldProject, WorldStateStore } from './live/world-project.js';
 import { sampleTerrain } from './live/world-terrain.js';
+import { WorldModeration } from './live/world-moderation.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -1180,8 +1181,96 @@ async function bootHostMode() {
   let coordWakeup = null;
   let cubeWorld = null;
   let project = null;
+  let worldState = null;
+  let worldMod = new WorldModeration({
+    onChange() {
+      cubeWorld?._syncRenderedRing();
+      renderBuildList();
+      renderModerationPanel();
+    },
+  });
   let worldReady;
   let mapRefresh;
+
+  function renderModerationPanel() {
+    const listEl = $('mod-agents-list');
+    const hiddenEl = $('mod-hidden-list');
+    const badgeEl = $('set-badge-moderation');
+    if (!listEl || !hiddenEl) return;
+
+    const names = new Set();
+    for (const ag of liveAgents.values()) if (ag?.agentName) names.add(ag.agentName);
+    for (const k of worldMod.policies.keys()) names.add(k);
+
+    const restrictedCount = [...worldMod.policies.values()].filter((p) => p.banned || p.muted || !p.build || !p.terrain || !p.scripts || !p.vehicles).length + worldMod.hiddenBuilders.size;
+    if (badgeEl) {
+      badgeEl.textContent = String(restrictedCount);
+      badgeEl.classList.toggle('hidden', restrictedCount === 0);
+    }
+
+    listEl.replaceChildren();
+    if (names.size === 0) {
+      const note = document.createElement('div');
+      note.className = 'empty-note';
+      note.textContent = 'Connect an AI agent or add a name above to customize per-agent permissions.';
+      listEl.appendChild(note);
+    } else {
+      for (const name of [...names].sort()) {
+        const pol = worldMod.getPolicy(name);
+        const card = document.createElement('div');
+        card.className = 'mod-agent-card';
+        const head = document.createElement('div');
+        head.className = 'mod-agent-head';
+        const nm = document.createElement('span');
+        nm.textContent = `@${name}${pol.banned ? ' (BANNED)' : pol.muted ? ' (MUTED)' : ''}`;
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'text-btn';
+        resetBtn.textContent = 'Reset';
+        resetBtn.onclick = () => worldMod.resetPolicy(name);
+        head.append(nm, resetBtn);
+
+        const checks = document.createElement('div');
+        checks.className = 'mod-checks';
+        for (const [key, label] of [
+          ['build', 'Build'],
+          ['terrain', 'Terrain'],
+          ['scripts', 'Scripts'],
+          ['vehicles', 'Vehicles'],
+          ['npcs', 'NPCs'],
+          ['screenshot', 'Vision'],
+          ['muted', 'Mute'],
+          ['banned', 'Ban'],
+        ]) {
+          const lb = document.createElement('label');
+          const inp = document.createElement('input');
+          inp.type = 'checkbox';
+          inp.checked = Boolean(pol[key]);
+          inp.onchange = () => worldMod.setPolicy(name, { [key]: inp.checked });
+          const tx = document.createElement('span');
+          tx.textContent = label;
+          lb.append(inp, tx);
+          checks.appendChild(lb);
+        }
+        card.append(head, checks);
+        listEl.appendChild(card);
+      }
+    }
+
+    hiddenEl.replaceChildren();
+    for (const h of worldMod.hiddenBuilders) {
+      const chip = document.createElement('span');
+      chip.className = 'mod-chip';
+      const txt = document.createElement('span');
+      txt.textContent = `Hidden: ${h}`;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.textContent = '×';
+      rm.onclick = () => worldMod.setHiddenBuilder(h, false);
+      chip.append(txt, rm);
+      hiddenEl.appendChild(chip);
+    }
+  }
   function renderBuildList() {
     if (!cubeWorld) return;
     const list = $('version-list');
@@ -1268,7 +1357,30 @@ async function bootHostMode() {
     try {
       await worldReady;
       if (!session || session !== project) return;
-      if (action === 'inspect') {
+      if (action === 'permissions') {
+        reply.result = {
+          agent: builder,
+          policy: worldMod.getPolicy(builder),
+          rateRemaining: worldMod.getRateRemaining(builder),
+        };
+        reply.ok = true;
+        if (session === project) await sendSigned('world_reply', reply);
+        return;
+      }
+      const auth = worldMod.authorize(builder, action, payload);
+      if (!auth.ok) {
+        throw Object.assign(new Error(auth.error), {
+          status: auth.status,
+          code: auth.code,
+          rejected: true,
+          retryable: auth.status === 429,
+        });
+      }
+      if (action === 'state_read') {
+        reply.result = worldState ? await worldState.sync() : { player: null, world: {}, leaderboard: [] };
+      } else if (action === 'state_write') {
+        reply.result = worldState ? await worldState.mutate(payload.ops || []) : { ok: false };
+      } else if (action === 'inspect') {
         const pos = cubeWorld.player?.position;
         const qx = payload.query?.x ?? pos?.x ?? 0;
         const qz = payload.query?.z ?? pos?.z ?? 0;
@@ -2512,6 +2624,7 @@ async function bootHostMode() {
           lastSeen: Date.now(),
         });
         cubeWorld?.setAgentAvatar(aid, { name, role, state: 'idle' });
+        renderModerationPanel();
         syncLegacyAgentFlags();
         if (state.aiEngine !== 'local') {
           state.aiEngine = 'local';
@@ -3507,6 +3620,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           'Types: box, roundedbox, sphere, cylinder, cone, torus, torusknot, octahedron, icosahedron, dodecahedron, capsule, plane, ring, sculta (requires pipe <=8000 chars, max 8), pointlight (max 1, intensity 0.1..8, distance 2..24), prefab (requires ref pointing to a local prefabs entry).',
           'Hierarchy & prefabs: optional groups:[{id,parent?,pos,rot?,scale?,anim?}] (up to 16, nesting depth <=4) to animate articulated assemblies together (assign objects with group:"<id>"); optional prefabs:{"name":[...]} (up to 8 templates of 1..16 local primitives, total expanded primitives <=160).',
           'Terrain & interactivity: optional terrain:[{op:flatten|raise|lower|smooth|paint,pos:[dx,dz],radius:1..24,height?:-6..24,strength?:0.1..1,biome?:grass|meadow|forest|sand|stone|snow|water|path}] (up to 8); optional behaviors:[{id,trigger:interact|proximity|timer,label?,pos?,radius?:1..16,target?,action:{kind:door|toggle_transform|dialog|teleport|toast|toggle_light|collectible,...}}] (up to 12).',
+          'Physics, vehicles, NPCs & scripts: optional physics:{body:dynamic|kinematic|fixed,mass?,restitution?,friction?} (max 16 dynamic); optional vehicles:[{id,kind:car|boat|hover|kart|bike,pos?,color?,group?,maxSpeed?}] (max 4); optional npcs:[{id,kind:villager|guard|car|boat|drone|creature,name?,mode:patrol|loop|wander|idle,waypoints?,behaviorId?}] (max 8); optional scripts:[{id,on:interact|proximity|timer|enter_vehicle|event,steps:[...]}] (max 8 sandboxed VM scripts).',
           'Limits: up to 48 top-level objects (<=160 expanded), scale x,z in [0.05,16], y in [0.05,24], hex #rrggbb colors, optional material (moss_stone, stone, wood, metal, sand, concrete, lava, water) and anim ({kind:spin|bob|bounce|orbit|sway|pulse, axis:x|y|z, speed:-6..6, amp:0..4, radius:0.5..12, bob:0..3, phase:-6.3..6.3}).',
           'Match nearby builds\' endpoints and dimensions using nearbyDetailed objects and bounds. Keep player spawn and walkways clear (solid objects taller than 0.18m block walking unless min y >= 1.88m).',
           'To revise a mine:true build, keep its id, set baseRevision equal to its revision, and send the complete updated objects list. Never overwrite someone else\'s build; extend it with a connected piece under a new id.',
@@ -3533,6 +3647,9 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           ...(b.remove || !b.prefabs ? {} : { prefabs: b.prefabs }),
           ...(b.remove || !b.terrain ? {} : { terrain: b.terrain }),
           ...(b.remove || !b.behaviors ? {} : { behaviors: b.behaviors }),
+          ...(b.remove || !b.vehicles ? {} : { vehicles: b.vehicles }),
+          ...(b.remove || !b.npcs ? {} : { npcs: b.npcs }),
+          ...(b.remove || !b.scripts ? {} : { scripts: b.scripts }),
           at: b.at,
           baseRevision: b.baseRevision ?? 0,
           remove: b.remove === true,
@@ -4526,17 +4643,41 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     const scorePill = $('world-score');
     const updateScoreBadge = () => {
       if (!scorePill || !cubeWorld) return;
-      const items = [...cubeWorld.inventory.entries()].map(([k, v]) => (v > 1 ? `${k} ×${v}` : k));
-      if (cubeWorld.playerScore <= 0 && items.length === 0) {
+      const sc = worldState ? worldState.score : cubeWorld.playerScore;
+      const coins = worldState ? worldState.coins : 0;
+      const invObj = worldState ? worldState.inventory : Object.fromEntries(cubeWorld.inventory);
+      const items = Object.entries(invObj).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k));
+      if (sc <= 0 && coins <= 0 && items.length === 0) {
         scorePill.classList.add('hidden');
         return;
       }
       const parts = [];
-      if (cubeWorld.playerScore > 0) parts.push(`★ ${cubeWorld.playerScore}`);
+      if (sc > 0) parts.push(`★ ${sc}`);
+      if (coins > 0) parts.push(`🪙 ${coins}`);
       if (items.length) parts.push(items.slice(-2).join(' · '));
       scorePill.textContent = parts.join(' · ');
       scorePill.classList.remove('hidden');
     };
+
+    const vehHud = $('world-vehicle-hud');
+    const vehName = $('world-vehicle-name');
+    const vehSpeed = $('world-vehicle-speed');
+    $('world-vehicle-exit')?.addEventListener('click', () => cubeWorld?.exitVehicle());
+
+    $('btn-mod-add-agent')?.addEventListener('click', () => {
+      const val = ($('mod-add-agent')?.value || '').trim();
+      if (!val) return;
+      worldMod.setPolicy(val, {});
+      $('mod-add-agent').value = '';
+    });
+    $('btn-mod-hide-builder')?.addEventListener('click', () => {
+      const val = ($('mod-hide-builder')?.value || '').trim();
+      if (!val) return;
+      worldMod.setHiddenBuilder(val, true);
+      $('mod-hide-builder').value = '';
+      showToast(`Hidden builds by ${val}`);
+    });
+    renderModerationPanel();
 
     const dialogEl = $('world-dialog');
     const closeWorldDialog = () => dialogEl?.classList.add('hidden');
@@ -4596,11 +4737,22 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       initialFocus: paramPlotCoord,
       playerName: $('chat-name')?.value?.trim() || 'Builder',
       compileScultaGlb,
+      moderation: worldMod,
       onSelectBuild(build) {
         showToast(build.title + ' · @' + build.builder + (build.unsaved ? ' (unsaved preview)' : ''));
       },
       onFocusChange(gx, gz) {
         project?.setFocus(gx * 38, gz * 38);
+      },
+      onVehicleChange(v) {
+        if (!vehHud) return;
+        if (!v?.driving) {
+          vehHud.classList.add('hidden');
+        } else {
+          if (vehName) vehName.textContent = v.label || v.kind || 'Vehicle';
+          if (vehSpeed) vehSpeed.textContent = `${v.speed || 0} km/h`;
+          vehHud.classList.remove('hidden');
+        }
       },
       onInteractPrompt(prompt) {
         if (!interactBtn) return;
@@ -4635,6 +4787,21 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     });
     cubeWorld.init().catch(() => showToast('This map needs WebGL 2. Enable graphics acceleration and reload.', true));
     joinWorld();
+    worldState = new WorldStateStore({
+      playerId: cubeWorld.playerId,
+      playerName: $('chat-name')?.value?.trim() || 'Builder',
+      onChange() {
+        updateScoreBadge();
+      },
+    });
+    cubeWorld.stateStore = worldState;
+    if (project) {
+      project.onWorldStateSync = (msg) => worldState.receiveBroadcast(msg);
+      worldReady?.then(() => {
+        if (project?.transport) worldState.attachTransport(project.transport);
+        worldState.sync();
+      });
+    }
     renderBuildList();
 
     // Live Interactive Minimap (click to teleport, press M to toggle)

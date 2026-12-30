@@ -575,6 +575,37 @@ async function runBackendWorldWriteCases(label, apiBase, headers, { signHostPack
       behaviors: [{ id: 'b1', trigger: 'interact', action: { kind: 'eval', text: 'alert(1)' } }],
       removed: false,
     }],
+    ['unsupported vehicle kind', {
+      id: `${uniquePrefix}_vkind`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-vk', title: 'bad',
+      objects: [],
+      vehicles: [{ id: 'v1', kind: 'spaceship', pos: [0, 0, 0] }],
+      removed: false,
+    }],
+    ['npc unknown behaviorId', {
+      id: `${uniquePrefix}_nbh`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-nbh', title: 'bad',
+      objects: [],
+      npcs: [{ id: 'n1', kind: 'villager', behaviorId: 'nonexistent' }],
+      removed: false,
+    }],
+    ['script prototype pollution key', {
+      id: `${uniquePrefix}_sproto`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-sp', title: 'bad',
+      objects: [{ type: 'box', pos: [0, 1, 0] }],
+      scripts: [{ id: 's1', on: 'interact', steps: [{ op: 'set', scope: 'world', key: '__proto__', value: 1 }] }],
+      removed: false,
+    }],
+    ['script unsupported op', {
+      id: `${uniquePrefix}_sop`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-sop', title: 'bad',
+      objects: [{ type: 'box', pos: [0, 1, 0] }],
+      scripts: [{ id: 's1', on: 'interact', steps: [{ op: 'eval', text: 'window' }] }],
+      removed: false,
+    }],
+    ['17 dynamic physics bodies', {
+      id: `${uniquePrefix}_phys17`, builder: 'Tester', at: [0, 0], revision: 1, opId: 'inv-p17', title: 'bad',
+      objects: Array.from({ length: 17 }, (_, i) => ({
+        type: 'box', pos: [i - 8, 2, 0], scale: [0.6, 0.6, 0.6], physics: { body: 'dynamic', mass: 2 },
+      })),
+      removed: false,
+    }],
   ];
 
   for (const [caseName, badPayload] of invalidPayloads) {
@@ -701,11 +732,13 @@ async function main() {
   const worldProjectMod = await import(pathToFileURL(path.join(REPO, 'public', 'live', 'world-project.js')).href);
   const worldPlayerMod = await import(pathToFileURL(path.join(REPO, 'public', 'live', 'world-player.js')).href);
   const worldEngineMod = await import(pathToFileURL(path.join(REPO, 'public', 'live', 'world-engine.js')).href);
+  const worldModMod = await import(pathToFileURL(path.join(REPO, 'public', 'live', 'world-moderation.js')).href);
   const workerMod = await import(pathToFileURL(path.join(REPO, 'worker', 'src', 'index.js')).href);
 
-  const { WorldProject, cleanBuild, WORLD } = worldProjectMod;
+  const { WorldProject, WorldStateStore, cleanBuild, WORLD } = worldProjectMod;
   const { PLAYER } = worldPlayerMod;
   const { SharedCubeWorld } = worldEngineMod;
+  const { WorldModeration } = worldModMod;
 
   let relay = spawnRelay(relayPort, dbPath);
   const agents = [];
@@ -729,11 +762,20 @@ async function main() {
       coord = await r.json();
     }
 
+    const moderation = new WorldModeration({ storage: makeMemoryStorage() });
     const cubeWorld = new SharedCubeWorld({
       container,
       playerName: name,
+      moderation,
     });
     await cubeWorld.init();
+
+    const stateStore = new WorldStateStore({
+      playerId: cubeWorld.playerId,
+      playerName: name,
+      storage: makeMemoryStorage(),
+    });
+    cubeWorld.stateStore = stateStore;
 
     const project = new WorldProject({
       identity,
@@ -743,8 +785,11 @@ async function main() {
         cubeWorld.applyBuild(key, build);
       },
     });
+    project.onWorldStateSync = (msg) => stateStore.receiveBroadcast(msg);
     cubeWorld.onFocusChange = (gx, gz) => project.setFocus(gx * 38, gz * 38);
     await project.start();
+    if (project.transport) stateStore.attachTransport(project.transport);
+    await stateStore.sync();
 
     let privateTransport = null;
     const receivedPrivate = [];
@@ -763,7 +808,27 @@ async function main() {
             const { requestId, agentId, builder, action, taskId, assignmentRev } = env.payload;
             const reply = { requestId, agentId };
             try {
-              if (action === 'inspect') {
+              if (action === 'permissions') {
+                reply.result = {
+                  agent: builder,
+                  policy: moderation.getPolicy(builder),
+                  rateRemaining: moderation.getRateRemaining(builder),
+                };
+              } else {
+                const auth = moderation.authorize(builder, action, env.payload);
+                if (!auth.ok) {
+                  throw Object.assign(new Error(auth.error), {
+                    status: auth.status,
+                    code: auth.code,
+                    rejected: true,
+                    retryable: auth.status === 429,
+                  });
+                }
+              if (action === 'state_read') {
+                reply.result = await stateStore.sync();
+              } else if (action === 'state_write') {
+                reply.result = await stateStore.mutate(env.payload.ops || []);
+              } else if (action === 'inspect') {
                 const pos = cubeWorld.player.position;
                 const qx = env.payload.query?.x ?? pos.x;
                 const qz = env.payload.query?.z ?? pos.z;
@@ -852,6 +917,7 @@ async function main() {
                   cubeWorld.setAgentAvatar(agentId, { name: builder, target: reply.result.at, state: 'building' });
                 }
               }
+              }
               reply.ok = true;
             } catch (err) {
               reply.ok = false;
@@ -896,6 +962,8 @@ async function main() {
       sessionUrl,
       project,
       cubeWorld,
+      stateStore,
+      moderation,
       privateTransport,
       receivedPrivate,
       blockedStudioAcks,
@@ -1966,6 +2034,207 @@ async function main() {
     });
 
     // =========================================================================
+    // TEST 8d: Rapier/Fallback Physics, Drivable Vehicles, Autonomous NPCs/Traffic, Persistent State, Sandboxed Script VM & Agent Moderation
+    // =========================================================================
+    let persistedPlayerId = '';
+    await test('8d. Physics bodies, drivable vehicles, autonomous NPCs/traffic, persistent multiplayer state, sandboxed script VM & agent permissions/moderation', async () => {
+      persistedPlayerId = profileA.cubeWorld.playerId;
+
+      // 1. Build a rich interactive arena with dynamic physics crate, drivable car, autonomous traffic car, villager NPC, and sandboxed economy/impulse scripts!
+      const arenaRes = await fetch(`${agentA.api}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'physics-arena',
+          title: 'Physics & Vehicle Arena',
+          at: [24, 16],
+          baseRevision: 0,
+          opId: 'arena-1',
+          groups: [
+            { id: 'crate', pos: [0, 4.5, 0], physics: { body: 'dynamic', mass: 4, restitution: 0.4, friction: 0.5 } },
+            { id: 'secret-gate', pos: [5, 1.5, 0] },
+          ],
+          objects: [
+            { type: 'box', group: 'crate', pos: [0, 0, 0], scale: [1, 1, 1], color: '#f59e0b' },
+            { type: 'box', group: 'secret-gate', pos: [0, 0, 0], scale: [2, 3, 0.3], color: '#6366f1' },
+          ],
+          vehicles: [
+            { id: 'roadster', kind: 'car', label: 'Drive Roadster', pos: [-4, 0, 0], color: '#ef4444', maxSpeed: 20, accel: 16, turnSpeed: 2.5 },
+          ],
+          npcs: [
+            {
+              id: 'patrol-car',
+              kind: 'car',
+              name: 'City Cruiser',
+              mode: 'loop',
+              speed: 8,
+              waypoints: [[-8, -6], [8, -6], [8, 6], [-8, 6]],
+              stopForPlayers: true,
+            },
+          ],
+          scripts: [
+            {
+              id: 'launch-crate',
+              on: 'interact',
+              label: 'Launch Crate',
+              steps: [
+                { op: 'apply_impulse', target: 'crate', force: [0, 48, 0] },
+                { op: 'toast', text: 'Launched! Score {{score}}' },
+              ],
+            },
+            {
+              id: 'drive-bonus',
+              on: 'enter_vehicle',
+              steps: [
+                { op: 'inc', scope: 'score', value: 15 },
+                { op: 'set', scope: 'flag', key: 'drove_car', value: true },
+              ],
+            },
+          ],
+        }),
+      });
+      assert.equal(arenaRes.status, 200);
+      await waitFor(() => [...spectator.cubeWorld.builds.values()].some((b) => b.id === 'physics-arena'), 5000, 'Spectator receives physics-arena');
+
+      // Attach economy shop script via POST /world/script (revision 1 -> 2)
+      const scrRes = await fetch(`${agentA.api}/world/script`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: 'physics-arena',
+          opId: 'arena-scr-2',
+          script: {
+            id: 'tea-shop',
+            on: 'interact',
+            label: 'Buy Oolong (5 coins)',
+            steps: [
+              {
+                op: 'if',
+                cond: { left: 'coins', cmp: '>=', right: 5 },
+                then: [
+                  { op: 'inc', scope: 'coins', value: -5 },
+                  { op: 'give_item', item: 'Oolong Tea', count: 1 },
+                  { op: 'inc', scope: 'world', key: 'teas_sold', value: 1 },
+                  { op: 'show_group', target: 'secret-gate' },
+                  { op: 'toast', text: 'Brewed Oolong! Total sold: {{world.teas_sold}}' },
+                ],
+                else: [
+                  { op: 'toast', text: 'Need 5 coins (you have {{coins}})' },
+                ],
+              },
+            ],
+          },
+        }),
+      });
+      assert.equal(scrRes.status, 200);
+
+      // 2. Verify Physics Simulation (crate falls under gravity & reacts to apply_impulse script!)
+      const world = profileA.cubeWorld;
+      const arenaEntry = [...world.rendered.values()].find((e) => e.build?.id === 'physics-arena');
+      assert.ok(arenaEntry.physicsBodyIds.length >= 1, 'Dynamic physics crate must be registered');
+      const crateNode = arenaEntry.groupNodes.get('crate').node;
+      const yStart = crateNode.position.y;
+      for (let i = 0; i < 40; i++) world.physics.step(0.05, world.solids);
+      assert.ok(crateNode.position.y < yStart - 1.0, `Crate should fall under gravity (start=${yStart}, now=${crateNode.position.y})`);
+      const ySettled = crateNode.position.y;
+      const launchRes = world.triggerScript('physics-arena', 'launch-crate');
+      assert.equal(launchRes.ok, true);
+      world.physics.step(0.05, world.solids);
+      world.physics.step(0.05, world.solids);
+      assert.ok(crateNode.position.y > ySettled + 0.3, 'apply_impulse script must launch physics crate upward');
+
+      // 3. Verify Drivable Vehicle (enter -> enter_vehicle script fires -> drive forward -> exit cleanly!)
+      assert.equal(world.enterVehicle('physics-arena', 'roadster'), true);
+      assert.equal(Boolean(world.activeVehicle), true);
+      assert.equal(profileA.stateStore.flags.drove_car, true, 'enter_vehicle script must set drove_car flag');
+      const vrt = world.activeVehicle.rt;
+      const vx0 = vrt.x;
+      const vz0 = vrt.z;
+      world.keys.add('w');
+      world.keys.add('d');
+      for (let i = 0; i < 20; i++) {
+        // Drive vehicle step directly
+        const { stepVehicleDrive } = await import(pathToFileURL(path.join(REPO, 'public', 'live', 'world-physics.js')).href);
+        stepVehicleDrive(vrt, 0.05, { throttle: 1, steer: 0.6, boost: false }, world.solids, (gx, gz) => world.sampleTerrainAt(gx, gz));
+      }
+      world.keys.clear();
+      assert.ok(Math.hypot(vrt.x - vx0, vrt.z - vz0) > 2.5, 'Driving roadster must travel forward across the map');
+      assert.notEqual(vrt.yaw, 0, 'Steering right must turn vehicle yaw');
+      assert.equal(world.exitVehicle(), true);
+      assert.equal(world.activeVehicle, null);
+
+      // 4. Verify Autonomous Traffic NPC movement + stopForPlayers yield!
+      const npc = arenaEntry.npcRuntimes[0];
+      world.player.position.set(0, 0, 0); // far away from [24, 16]
+      const nx0 = npc.x;
+      const nz0 = npc.z;
+      for (let i = 0; i < 12; i++) world._tickBehaviors(0.05);
+      assert.ok(Math.hypot(npc.x - nx0, npc.z - nz0) > 1.0, 'Autonomous traffic car must patrol along waypoints');
+      // Place player right in front -> traffic car stops safely!
+      world.player.position.set(npc.x, 0, npc.z);
+      world._tickBehaviors(0.05);
+      assert.equal(npc.curSpeed, 0, 'stopForPlayers must pause autonomous traffic near player');
+
+      // 5. Verify Persistent Multiplayer State + Sandboxed Economy Script!
+      const addCoinsRes = await fetch(`${agentA.api}/world/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ops: [{ op: 'add_coins', value: 12 }, { op: 'inc_world', key: 'teas_sold', value: 1 }] }),
+      });
+      assert.equal(addCoinsRes.status, 200);
+      const stBefore = await (await fetch(`${agentA.api}/world/state`)).json();
+      assert.equal(stBefore.player.coins, 12);
+      assert.equal(stBefore.world.teas_sold, 1);
+
+      const shopRun = world.triggerScript('physics-arena', 'tea-shop');
+      assert.equal(shopRun.ok, true);
+      await waitFor(async () => {
+        const s = await (await fetch(`${baseUrl}/v1/world/state?player=${encodeURIComponent(persistedPlayerId)}`)).json();
+        return s.player?.coins === 7 && s.player?.inventory?.['Oolong Tea'] === 1 && s.world?.teas_sold === 2;
+      }, 4000, 'Sandboxed script persists coins, Oolong Tea inventory, and shared world.teas_sold to SQLite');
+
+      // 6. Verify Individual Agent Permissions & Moderation (GET /world/permissions, capability blocks, zone bounds, mute, hide builder)!
+      const perm0 = await (await fetch(`${agentA.api}/world/permissions`)).json();
+      assert.equal(perm0.ok, true);
+      assert.equal(perm0.policy.build, true);
+
+      profileA.moderation.setPolicy('AgentA', {
+        vehicles: false,
+        allowedBounds: { minX: -50, maxX: 50, minZ: -50, maxZ: 50 },
+      });
+      const deniedVeh = await fetch(`${agentA.api}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'blocked-car', at: [0, 0], baseRevision: 0, opId: 'bc-1', vehicles: [{ id: 'c1', kind: 'car' }] }),
+      });
+      assert.equal(deniedVeh.status, 403, 'Agent without vehicles permission must receive 403');
+
+      const deniedZone = await fetch(`${agentA.api}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'out-of-zone', at: [200, 200], baseRevision: 0, opId: 'oz-1', objects: [{ type: 'box', pos: [0, 1, 0] }] }),
+      });
+      assert.equal(deniedZone.status, 403, 'Build outside agent allowedBounds must receive 403');
+
+      profileA.moderation.setPolicy('AgentA', { muted: true });
+      const deniedMute = await fetch(`${agentA.api}/world`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: 'muted-box', at: [0, 0], baseRevision: 0, opId: 'mb-1', objects: [{ type: 'box', pos: [0, 1, 0] }] }),
+      });
+      assert.equal(deniedMute.status, 403, 'Muted agent must receive 403');
+      profileA.moderation.resetPolicy('AgentA');
+
+      // Hiding a builder removes their builds locally from rendered ring without deleting from world!
+      profileA.moderation.setHiddenBuilder('AgentA2', true);
+      world._syncRenderedRing();
+      assert.ok(![...world.rendered.values()].some((e) => e.build?.builder === 'AgentA2'), 'Hidden builder must be filtered from local rendered ring');
+      profileA.moderation.setHiddenBuilder('AgentA2', false);
+      world._syncRenderedRing();
+      assert.ok([...world.rendered.values()].some((e) => e.build?.builder === 'AgentA2'), 'Unhiding builder restores local rendering');
+    });
+
+    // =========================================================================
     // TEST 9: Restart relay with the same SQLite DB + reopen from clean browser
     // =========================================================================
     await test('9. Restarting relay with the same SQLite database preserves world state for a clean browser', async () => {
@@ -1996,6 +2265,13 @@ async function main() {
       assert.equal(movedPath.revision, 5);
       assert.deepEqual(movedPath.at, [2, -6]);
       assert.equal(movedPath.objects[0].color, '#a78bfa');
+
+      // Persistent multiplayer inventory & shared world state MUST survive relay restart too!
+      const persistedSt = await (await fetch(`${baseUrl}/v1/world/state?player=${encodeURIComponent(persistedPlayerId)}`)).json();
+      assert.equal(persistedSt.ok, true);
+      assert.equal(persistedSt.player.coins, 7);
+      assert.equal(persistedSt.player.inventory['Oolong Tea'], 1);
+      assert.equal(persistedSt.world.teas_sold, 2);
     });
 
     // =========================================================================
@@ -2019,14 +2295,20 @@ async function main() {
         SUPABASE_ANON_KEY: 'test_key',
       };
       await worker.fetch(new Request('https://tunl.ac/a2a/v1/world/builds?after=0'), mixedEnv);
+      await worker.fetch(new Request('https://tunl.ac/a2a/v1/world/state?player=p1'), mixedEnv);
       await worker.fetch(new Request('https://tunl.ac/a2a/v1/rooms/ABC/state'), mixedEnv);
       assert.equal(seenUrls[0], 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay/v1/world/builds?after=0');
-      assert.equal(seenUrls[1], 'https://ws.tunl.ac/v1/rooms/ABC/state');
+      assert.equal(seenUrls[1], 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay/v1/world/state?player=p1');
+      assert.equal(seenUrls[2], 'https://ws.tunl.ac/v1/rooms/ABC/state');
 
       // Verify Supabase migration & Edge Function structure
       const sql = fs.readFileSync(path.join(REPO, 'supabase', 'world_builds_migration.sql'), 'utf8');
+      const stateSql = fs.readFileSync(path.join(REPO, 'supabase', 'world_state_migration.sql'), 'utf8');
       const edgeFn = fs.readFileSync(path.join(REPO, 'supabase', 'functions', 'a2a-relay', 'index.ts'), 'utf8');
       assert.ok(sql.includes('pg_advisory_xact_lock'));
+      assert.ok(stateSql.includes('world_player_state'));
+      assert.ok(stateSql.includes('world_shared_state'));
+      assert.ok(stateSql.includes('mutate_world_state'));
       assert.ok(sql.includes('world_builds_change_seq'));
       assert.ok(sql.includes('content_hash'));
       assert.ok(sql.includes('initial_revision_required'));
@@ -2041,6 +2323,10 @@ async function main() {
       assert.ok(edgeFn.includes('MAX_WORLD_EXPANDED_PRIMITIVES'));
       assert.ok(edgeFn.includes('MAX_WORLD_TERRAIN_STAMPS'));
       assert.ok(edgeFn.includes('MAX_WORLD_BEHAVIORS'));
+      assert.ok(edgeFn.includes('MAX_WORLD_VEHICLES'));
+      assert.ok(edgeFn.includes('MAX_WORLD_NPCS'));
+      assert.ok(edgeFn.includes('MAX_WORLD_SCRIPTS'));
+      assert.ok(edgeFn.includes('/v1/world/state'));
 
       // Verify runtime-config pins worldApiBase independently of coord_url cutovers
       const rcSrc = fs.readFileSync(path.join(REPO, 'public', 'live', 'runtime-config.js'), 'utf8');

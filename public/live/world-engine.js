@@ -11,6 +11,8 @@ import {
   terrainWalkHeight,
   generateChunkFlora,
 } from './world-terrain.js';
+import { WorldPhysicsManager, stepVehicleDrive } from './world-physics.js';
+import { runSandboxedScript } from './world-script-vm.js';
 const PLOT_STRIDE = 38;
 const CHUNK_PLOTS = 4;
 const FULL_RADIUS = 2;
@@ -121,12 +123,15 @@ export class SharedCubeWorld {
     initialFocus = null,
     playerName = 'Builder',
     compileScultaGlb = null,
+    stateStore = null,
+    moderation = null,
     onStats = () => {},
     onSelectBuild = () => {},
     onFocusChange = () => {},
     onInteractPrompt = () => {},
     onBehaviorEvent = () => {},
     onAtmosphereChange = () => {},
+    onVehicleChange = () => {},
   }) {
     this.container = container;
     this.focusGx = initialFocus?.[0] ?? 0;
@@ -139,6 +144,8 @@ export class SharedCubeWorld {
     this._solidsDirty = false;
     this.stick = {x:0,z:0};
     this.compileScultaGlb = compileScultaGlb;
+    this.stateStore = stateStore;
+    this.moderation = moderation;
 
     this.onStats = onStats;
     this.onSelectBuild = onSelectBuild;
@@ -146,6 +153,14 @@ export class SharedCubeWorld {
     this.onInteractPrompt = onInteractPrompt;
     this.onBehaviorEvent = onBehaviorEvent;
     this.onAtmosphereChange = onAtmosphereChange;
+    this.onVehicleChange = onVehicleChange;
+
+    // Rapier3D / fallback physics + drivable vehicles + autonomous NPCs
+    this.physics = new WorldPhysicsManager({
+      getGroundY: (gx, gz) => terrainWalkHeight(gx, gz, this.terrainStamps),
+    });
+    this.activeVehicle = null;
+    this.lastVehicleBroadcast = 0;
 
     this.THREE = null;
     this.scene = null;
@@ -635,6 +650,7 @@ export class SharedCubeWorld {
     this.disposed = true;
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this._disconnectWorldNetwork();
+    this.physics?.dispose();
     window.removeEventListener('resize', this._onResize);
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
@@ -712,7 +728,8 @@ export class SharedCubeWorld {
     if (!this.scene) return;
     const needed = new Map();
     const distance = ({at:[x,z]}) => Math.max(Math.abs(x/PLOT_STRIDE - this.focusGx), Math.abs(z/PLOT_STRIDE - this.focusGz));
-    const visible = [...this.builds].filter(([,b]) => distance(b) <= LOD_RADIUS)
+    const visible = [...this.builds]
+      .filter(([key, b]) => distance(b) <= LOD_RADIUS && !this.moderation?.isBuildHidden(b, key))
       .sort(([a,x],[b,y]) => (Number(Boolean(y.preview)) - Number(Boolean(x.preview))) || (distance(x) - distance(y)) || a.localeCompare(b));
     let budget = 2400;
     for (const [key,b] of visible.slice(0,256)) {
@@ -727,13 +744,17 @@ export class SharedCubeWorld {
     for (const [key,entry] of this.rendered) {
       const next = needed.get(key);
       if (next && entry.build === next.build && entry.full === next.full) continue;
+      if (this.activeVehicle && this.activeVehicle.entry === entry) {
+        this.exitVehicle();
+      }
+      for (const bid of entry.physicsBodyIds || []) this.physics.removeBody(bid);
       this.scene.remove(entry.group);
       this.rendered.delete(key);
     }
     for (const [key, {build,full}] of needed) {
       if (this.rendered.has(key)) continue;
       const [x,z] = build?.at ?? [0,0];
-      const group = full ? this._buildGroup(x,z,build) : this._buildLod(x,z,build);
+      const group = full ? this._buildGroup(x,z,build,key) : this._buildLod(x,z,build);
       group.group.userData.buildKey = key;
       group.group.name = build?.title || 'World origin';
       this.scene.add(group.group);
@@ -870,14 +891,102 @@ export class SharedCubeWorld {
     mesh.scale.set(clamp(sc[0], 0.05, 16, 1), clamp(sc[1], 0.05, 24, 1), clamp(sc[2], 0.05, 16, 1));
     mesh.castShadow = !data?.unsaved;
     mesh.receiveShadow = true;
-    mesh.userData.solid = allowSolid && !data?.unsaved && !data?.preview && !spec.anim && !spec.wireframe &&
+    const isDynamicPhys = spec.physics?.body === 'dynamic';
+    mesh.userData.solid = !isDynamicPhys && allowSolid && !data?.unsaved && !data?.preview && !spec.anim && !spec.wireframe &&
       (spec.opacity ?? 1) >= 0.8 && ['box', 'roundedbox', 'cylinder'].includes(kind);
     parent.add(mesh);
+
+    if (spec.physics && !localSpace && counters.physicsIds && counters.buildOrigin) {
+      const bid = `obj:${counters.buildKey}:${counters.expanded}`;
+      this.physics.registerBody(bid, {
+        node: mesh,
+        parentOffset: counters.buildOrigin,
+        halfExtents: [mesh.scale.x * 0.5, mesh.scale.y * 0.5, mesh.scale.z * 0.5],
+        mode: spec.physics.body || 'dynamic',
+        mass: spec.physics.mass ?? 5,
+        restitution: spec.physics.restitution ?? 0.35,
+        friction: spec.physics.friction ?? 0.65,
+      });
+      counters.physicsIds.push(bid);
+    }
 
     this._attachSafeAnim(mesh, spec.anim, anims, [px, py, pz], localSpace);
   }
 
-  _buildGroup(x, z, data) {
+  _createDefaultVehicleMesh(spec) {
+    const THREE = this.THREE;
+    const root = new THREE.Group();
+    const col = cleanHex(spec.color, '#ef4444');
+    const wheels = [];
+    const kind = spec.kind || 'car';
+
+    if (kind === 'boat') {
+      const hull = new THREE.Mesh(this._getGeo('box'), this._getMat({ color: col, roughness: 0.38, metalness: 0.25 }));
+      hull.scale.set(1.7, 0.55, 3.6);
+      hull.position.set(0, 0.3, 0);
+      hull.castShadow = true;
+      const bow = new THREE.Mesh(this._getGeo('cone'), this._getMat({ color: col, roughness: 0.38, metalness: 0.25 }));
+      bow.scale.set(1.2, 1.3, 1.2);
+      bow.rotation.x = -Math.PI / 2;
+      bow.position.set(0, 0.35, -2.3);
+      const cabin = new THREE.Mesh(this._getGeo('roundedbox'), this._getMat({ color: '#e2e8f0', roughness: 0.25, metalness: 0.4 }));
+      cabin.scale.set(1.2, 0.7, 1.2);
+      cabin.position.set(0, 0.85, 0.3);
+      root.add(hull, bow, cabin);
+    } else if (kind === 'hover') {
+      const body = new THREE.Mesh(this._getGeo('roundedbox'), this._getMat({ color: col, roughness: 0.24, metalness: 0.68 }));
+      body.scale.set(1.8, 0.55, 3.2);
+      body.position.set(0, 0.55, 0);
+      body.castShadow = true;
+      const canopy = new THREE.Mesh(this._getGeo('sphere'), this._getMat({ color: '#0f172a', emissive: '#38bdf8', emissiveIntensity: 0.4, roughness: 0.12, metalness: 0.8 }));
+      canopy.scale.set(1.15, 0.65, 1.6);
+      canopy.position.set(0, 0.95, 0.1);
+      const thruster = new THREE.Mesh(this._getGeo('torus'), this._getMat({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.5 }));
+      thruster.scale.set(1.5, 1.5, 0.7);
+      thruster.rotation.x = Math.PI / 2;
+      thruster.position.set(0, 0.22, 0);
+      root.add(body, canopy, thruster);
+    } else {
+      const isBike = kind === 'bike';
+      const body = new THREE.Mesh(this._getGeo('roundedbox'), this._getMat({ color: col, roughness: 0.3, metalness: 0.55 }));
+      body.scale.set(isBike ? 0.68 : 1.75, 0.58, isBike ? 2.1 : 3.3);
+      body.position.set(0, 0.62, 0);
+      body.castShadow = true;
+      root.add(body);
+
+      if (!isBike) {
+        const cabin = new THREE.Mesh(this._getGeo('roundedbox'), this._getMat({ color: '#1e293b', roughness: 0.16, metalness: 0.75 }));
+        cabin.scale.set(1.42, 0.62, 1.55);
+        cabin.position.set(0, 1.12, 0.15);
+        cabin.castShadow = true;
+        root.add(cabin);
+      }
+
+      const hlMat = this._getMat({ color: '#fef9c3', emissive: '#fde047', emissiveIntensity: 1.4 });
+      for (const sx of isBike ? [0] : [-0.55, 0.55]) {
+        const hl = new THREE.Mesh(this._getGeo('box'), hlMat);
+        hl.scale.set(0.28, 0.16, 0.1);
+        hl.position.set(sx, 0.65, isBike ? -1.06 : -1.66);
+        root.add(hl);
+      }
+
+      const wheelMat = this._getMat({ color: '#18181b', roughness: 0.85, metalness: 0.15 });
+      const wheelCoords = isBike
+        ? [[0, 0.35, -0.75], [0, 0.35, 0.75]]
+        : [[-0.92, 0.35, -1.05], [0.92, 0.35, -1.05], [-0.92, 0.35, 1.05], [0.92, 0.35, 1.05]];
+      for (const [wx, wy, wz] of wheelCoords) {
+        const w = new THREE.Mesh(this._getGeo('cylinder'), wheelMat);
+        w.rotation.z = Math.PI / 2;
+        w.scale.set(0.68, 0.28, 0.68);
+        w.position.set(wx, wy, wz);
+        root.add(w);
+        wheels.push(w);
+      }
+    }
+    return { node: root, wheels };
+  }
+
+  _buildGroup(x, z, data, buildKey = '') {
     const THREE = this.THREE;
     const group = new THREE.Group();
     group.position.set(x, 0, z);
@@ -888,6 +997,16 @@ export class SharedCubeWorld {
     const groupNodes = new Map();
     const lightNodes = [];
     const behaviorRuntimes = [];
+    const vehicleRuntimes = [];
+    const npcRuntimes = [];
+    const scriptRuntimes = [];
+    const physicsBodyIds = [];
+    const localVars = new Map();
+    const groupTweens = new Map();
+    const hasBuildContent =
+      objs.length > 0 ||
+      (Array.isArray(data?.vehicles) && data.vehicles.length > 0) ||
+      (Array.isArray(data?.npcs) && data.npcs.length > 0);
 
     // Empty starter space -> pure floating sculptural rotating 3D Cube + glowing cyan ring (only when no builds exist!)
     if (!data && objs.length === 0) {
@@ -917,7 +1036,7 @@ export class SharedCubeWorld {
         ring.rotation.z -= dt * 0.6;
         ring.position.y = core.position.y;
       });
-    } else if (objs.length > 0) {
+    } else if (hasBuildContent) {
       const rawGroups = Array.isArray(data?.groups) ? data.groups.slice(0, MAX_GROUPS) : [];
       for (const g of rawGroups) {
         if (!g || typeof g !== 'object' || typeof g.id !== 'string' || groupNodes.has(g.id)) continue;
@@ -941,10 +1060,25 @@ export class SharedCubeWorld {
         const gsz = clamp(gsc[2], 0.05, 16, 1);
         gNode.scale.set(gsx, gsy, gsz);
         this._attachSafeAnim(gNode, g.anim, anims, [gpx, gpy, gpz], hasParent);
+        let physId = null;
+        if (g.physics && !hasParent) {
+          physId = `group:${buildKey}:${g.id}`;
+          this.physics.registerBody(physId, {
+            node: gNode,
+            parentOffset: [x, 0, z],
+            halfExtents: [gsx * 0.5, gsy * 0.5, gsz * 0.5],
+            mode: g.physics.body || 'dynamic',
+            mass: g.physics.mass ?? 8,
+            restitution: g.physics.restitution ?? 0.35,
+            friction: g.physics.friction ?? 0.65,
+          });
+          physicsBodyIds.push(physId);
+        }
         groupNodes.set(g.id, {
           node: gNode,
           spec: g,
-          animated: Boolean(g.anim),
+          animated: Boolean(g.anim) || Boolean(g.physics?.body === 'dynamic'),
+          physicsId: physId,
           basePos: [gpx, gpy, gpz],
           baseRot: gr,
           baseScale: [gsx, gsy, gsz],
@@ -982,7 +1116,7 @@ export class SharedCubeWorld {
         return false;
       };
 
-      const counters = { lights: 0, sculta: 0, expanded: 0, lightNodes };
+      const counters = { lights: 0, sculta: 0, expanded: 0, lightNodes, physicsIds: physicsBodyIds, buildOrigin: [x, 0, z], buildKey };
       const prefabs = data?.prefabs && typeof data.prefabs === 'object' ? data.prefabs : null;
 
       for (const spec of objs) {
@@ -1041,7 +1175,7 @@ export class SharedCubeWorld {
           if (!beh || typeof beh !== 'object' || !beh.action) continue;
           const bPos = Array.isArray(beh.pos) ? beh.pos : [0, 1.5, 0];
           const targetEntry = beh.target ? groupNodes.get(beh.target) : null;
-          const rt = {
+          behaviorRuntimes.push({
             spec: beh,
             build: data,
             worldPos: [x + (Number(bPos[0]) || 0), Number(bPos[1]) || 1.5, z + (Number(bPos[2]) || 0)],
@@ -1058,13 +1192,182 @@ export class SharedCubeWorld {
             respawnAt: 0,
             targetEntry,
             wasSolidPassable: false,
-          };
-          behaviorRuntimes.push(rt);
+          });
+        }
+      }
+
+      // Build drivable vehicle runtimes
+      if (Array.isArray(data?.vehicles) && !data?.unsaved) {
+        for (const veh of data.vehicles) {
+          if (!veh || typeof veh !== 'object') continue;
+          const vPos = Array.isArray(veh.pos) ? veh.pos : [0, 0, 0];
+          const wx = x + (Number(vPos[0]) || 0);
+          const wz = z + (Number(vPos[2]) || 0);
+          const wy = veh.kind === 'boat'
+            ? WATER_LEVEL + 0.18
+            : Math.max(Number(vPos[1]) || 0, terrainWalkHeight(wx, wz, this.terrainStamps));
+          let node;
+          let wheels = [];
+          if (veh.group && groupNodes.has(veh.group)) {
+            node = groupNodes.get(veh.group).node;
+            node.traverse((n) => { if (n.userData) n.userData.solid = false; });
+          } else {
+            const built = this._createDefaultVehicleMesh(veh);
+            node = built.node;
+            wheels = built.wheels;
+            group.add(node);
+          }
+          node.position.set(wx - x, wy, wz - z);
+          const yaw = Number(veh.rotY) || 0;
+          node.rotation.y = yaw;
+          vehicleRuntimes.push({
+            id: veh.id,
+            build: data,
+            spec: veh,
+            kind: veh.kind || 'car',
+            label: veh.label || `Drive ${veh.id}`,
+            node,
+            wheels,
+            originX: x,
+            originZ: z,
+            x: wx,
+            y: wy,
+            z: wz,
+            yaw,
+            pitch: 0,
+            speed: 0,
+            maxSpeed: clamp(veh.maxSpeed, 2, 42, veh.kind === 'hover' ? 22 : veh.kind === 'bike' ? 20 : 16),
+            accel: clamp(veh.accel, 2, 36, 13),
+            turnSpeed: clamp(veh.turnSpeed, 0.5, 5, 2.3),
+            radius: veh.kind === 'bike' ? 0.75 : 1.15,
+            wheelSpin: 0,
+            steerVisual: 0,
+          });
+        }
+      }
+
+      // Build autonomous NPCs & traffic runtimes
+      if (Array.isArray(data?.npcs) && !data?.unsaved) {
+        for (const npc of data.npcs) {
+          if (!npc || typeof npc !== 'object') continue;
+          const nPos = Array.isArray(npc.pos) ? npc.pos : [0, 0, 0];
+          const homeX = x + (Number(nPos[0]) || 0);
+          const homeZ = z + (Number(nPos[2]) || 0);
+          const homeY = npc.kind === 'boat'
+            ? WATER_LEVEL + 0.16
+            : terrainWalkHeight(homeX, homeZ, this.terrainStamps);
+
+          let node;
+          let poseFn = null;
+          let wheels = [];
+          const col = cleanHex(npc.color, hashColor(npc.name || npc.id));
+
+          if (npc.group && groupNodes.has(npc.group)) {
+            node = groupNodes.get(npc.group).node;
+            node.traverse((n) => { if (n.userData) n.userData.solid = false; });
+          } else if (npc.kind === 'villager' || npc.kind === 'guard') {
+            const rig = createRig(THREE, col, this.rigAssets);
+            node = rig.group;
+            poseFn = rig.pose;
+            if (npc.name) {
+              const badge = this._makeNameSprite(npc.name, col);
+              if (badge) { badge.position.y = 2.35; node.add(badge); }
+            }
+            group.add(node);
+          } else if (npc.kind === 'car' || npc.kind === 'boat') {
+            const built = this._createDefaultVehicleMesh({ kind: npc.kind, color: col });
+            node = built.node;
+            wheels = built.wheels;
+            group.add(node);
+          } else {
+            node = new THREE.Group();
+            const body = new THREE.Mesh(
+              this._getGeo(npc.kind === 'drone' ? 'octahedron' : 'capsule'),
+              this._getMat({ color: col, emissive: col, emissiveIntensity: 0.45, roughness: 0.35 }),
+            );
+            body.position.y = npc.kind === 'drone' ? 1.8 : 0.85;
+            body.scale.set(0.65, 0.85, 0.65);
+            body.castShadow = true;
+            node.add(body);
+            if (npc.name) {
+              const badge = this._makeNameSprite(npc.name, col);
+              if (badge) { badge.position.y = npc.kind === 'drone' ? 2.8 : 1.9; node.add(badge); }
+            }
+            group.add(node);
+          }
+
+          const waypoints = Array.isArray(npc.waypoints) && npc.waypoints.length >= 2
+            ? npc.waypoints.map(([dx, dz]) => [x + dx, z + dz])
+            : null;
+          const startX = waypoints ? waypoints[0][0] : homeX;
+          const startZ = waypoints ? waypoints[0][1] : homeZ;
+          const startY = npc.kind === 'boat' ? WATER_LEVEL + 0.16 : terrainWalkHeight(startX, startZ, this.terrainStamps);
+          node.position.set(startX - x, startY, startZ - z);
+
+          npcRuntimes.push({
+            id: npc.id,
+            build: data,
+            spec: npc,
+            kind: npc.kind || 'villager',
+            name: npc.name || npc.id,
+            mode: npc.mode || (waypoints ? 'loop' : 'wander'),
+            node,
+            poseFn,
+            wheels,
+            originX: x,
+            originZ: z,
+            homeX,
+            homeZ,
+            x: startX,
+            y: startY,
+            z: startZ,
+            yaw: 0,
+            speed: clamp(npc.speed, 0.5, 18, npc.kind === 'car' ? 7.5 : 2.6),
+            curSpeed: 0,
+            waypoints,
+            wpIndex: waypoints ? 1 : 0,
+            wpDir: 1,
+            wanderRadius: clamp(npc.wanderRadius, 2, 28, 10),
+            wanderTarget: [startX, startZ],
+            pauseTimer: 0,
+            stopForPlayers: npc.stopForPlayers !== false,
+            behaviorId: npc.behaviorId || null,
+          });
+        }
+      }
+
+      // Build sandboxed VM script runtimes
+      if (Array.isArray(data?.scripts) && !data?.unsaved) {
+        for (const scr of data.scripts) {
+          if (!scr || typeof scr !== 'object' || !Array.isArray(scr.steps)) continue;
+          const sPos = Array.isArray(scr.pos) ? scr.pos : [0, 1.5, 0];
+          scriptRuntimes.push({
+            spec: scr,
+            build: data,
+            worldPos: [x + (Number(sPos[0]) || 0), Number(sPos[1]) || 1.5, z + (Number(sPos[2]) || 0)],
+            radius: clamp(scr.radius, 1, 16, 4.5),
+            cooldown: clamp(scr.cooldown, 0, 60, scr.on === 'proximity' ? 3 : 0.35),
+            interval: clamp(scr.interval, 1, 60, 5),
+            lastFired: -999,
+            timerAcc: 0,
+          });
         }
       }
     }
 
-    return { group, anims, groupNodes, lightNodes, behaviorRuntimes };
+    return {
+      group,
+      anims,
+      groupNodes,
+      lightNodes,
+      behaviorRuntimes,
+      vehicleRuntimes,
+      npcRuntimes,
+      scriptRuntimes,
+      physicsBodyIds,
+      localVars,
+      groupTweens,
+    };
   }
 
   _attachSafeAnim(obj, anim, anims, basePos, localSpace = false) {
@@ -1329,6 +1632,7 @@ export class SharedCubeWorld {
           if (choice.giveItem) {
             const count = (this.inventory.get(choice.giveItem) || 0) + 1;
             this.inventory.set(choice.giveItem, count);
+            this.stateStore?.mutate([{ op: 'add_item', key: choice.giveItem, value: 1 }]);
           }
           if (choice.toggleTarget && entry.groupNodes?.has(choice.toggleTarget)) {
             const matching = (entry.behaviorRuntimes || []).find(
@@ -1348,7 +1652,7 @@ export class SharedCubeWorld {
             reply: choice.reply,
             giveItem: choice.giveItem || null,
             inventory: Object.fromEntries(this.inventory),
-            score: this.playerScore,
+            score: this.stateStore ? this.stateStore.score : this.playerScore,
           });
         },
       });
@@ -1406,6 +1710,10 @@ export class SharedCubeWorld {
       const pts = act.points ?? 10;
       this.playerScore += pts;
       this.inventory.set(act.item, (this.inventory.get(act.item) || 0) + 1);
+      this.stateStore?.mutate([
+        { op: 'add_score', value: pts },
+        { op: 'add_item', key: act.item, value: 1 },
+      ]);
       const targetObj = rt.targetEntry?.node || entry.group;
       if (targetObj) targetObj.visible = false;
       this._solidsDirty = true;
@@ -1414,7 +1722,7 @@ export class SharedCubeWorld {
         buildId: rt.build.id,
         item: act.item,
         points: pts,
-        score: this.playerScore,
+        score: this.stateStore ? this.stateStore.score : this.playerScore,
         inventory: Object.fromEntries(this.inventory),
         message: act.message || `Collected ${act.item} (+${pts})`,
       });
@@ -1423,9 +1731,179 @@ export class SharedCubeWorld {
     return false;
   }
 
+  _executeScript(entry, srt, nowSec, eventDepth = 0) {
+    if (!srt || !Array.isArray(srt.spec?.steps) || eventDepth > 3) return null;
+    if (nowSec - srt.lastFired < srt.cooldown) return null;
+    srt.lastFired = nowSec;
+
+    const pendingOps = [];
+    const ctx = {
+      localVars: entry.localVars || (entry.localVars = new Map()),
+      getScore: () => (this.stateStore ? this.stateStore.score : this.playerScore),
+      getCoins: () => (this.stateStore ? this.stateStore.coins : 0),
+      getTimeOfDay: () => this.timeOfDay,
+      isInVehicle: () => Boolean(this.activeVehicle),
+      getPlayerPos: () => (this.player ? this.player.position.toArray() : [0, 0, 0]),
+      getItemCount: (item) => {
+        if (this.stateStore) return Number(this.stateStore.inventory[item] || 0);
+        return Number(this.inventory.get(item) || 0);
+      },
+      getFlag: (key) => (this.stateStore ? this.stateStore.flags[key] : entry.localVars.get('flag:' + key)) ?? false,
+      getWorldVar: (key) => (this.stateStore ? this.stateStore.world[key] : entry.localVars.get('world:' + key)) ?? 0,
+      addScore: (delta) => {
+        const d = Math.trunc(Number(delta) || 0);
+        if (!d) return;
+        this.playerScore = Math.max(0, this.playerScore + d);
+        if (this.stateStore) pendingOps.push({ op: 'add_score', value: d });
+      },
+      addCoins: (delta) => {
+        const d = Math.trunc(Number(delta) || 0);
+        if (!d) return;
+        if (this.stateStore) pendingOps.push({ op: 'add_coins', value: d });
+      },
+      changeItem: (item, delta) => {
+        const d = Math.trunc(Number(delta) || 0);
+        if (!d) return;
+        const cur = Number(this.inventory.get(item) || 0);
+        const next = Math.max(0, cur + d);
+        if (next <= 0) this.inventory.delete(item);
+        else this.inventory.set(item, next);
+        if (this.stateStore) pendingOps.push({ op: d > 0 ? 'add_item' : 'remove_item', key: item, value: Math.abs(d) });
+      },
+      setFlag: (key, val) => {
+        if (this.stateStore) pendingOps.push({ op: 'set_flag', key, value: val });
+        else entry.localVars.set('flag:' + key, val);
+      },
+      setWorldVar: (key, val, incDelta) => {
+        if (this.stateStore) {
+          pendingOps.push(incDelta !== null ? { op: 'inc_world', key, value: incDelta } : { op: 'set_world', key, value: val });
+        } else {
+          entry.localVars.set('world:' + key, val);
+        }
+      },
+      controlGroup: (op, step) => {
+        const gEntry = entry.groupNodes?.get(step.target);
+        if (!gEntry) return;
+        if (op === 'show_group') { gEntry.node.visible = true; this._solidsDirty = true; }
+        else if (op === 'hide_group') { gEntry.node.visible = false; this._solidsDirty = true; }
+        else {
+          const curTween = entry.groupTweens.get(step.target) || { open: false, progress: 0, targetProgress: 0, spec: step };
+          curTween.spec = step;
+          curTween.open = op === 'toggle_group' ? !curTween.open : true;
+          curTween.targetProgress = curTween.open ? 1 : 0;
+          entry.groupTweens.set(step.target, curTween);
+        }
+      },
+      setLight: (step) => {
+        for (const lt of entry.lightNodes || []) {
+          lt.intensity = clamp(step.intensity, 0, 8, 2);
+          if (step.color && lt.color) {
+            if (typeof lt.color.set === 'function') lt.color.set(step.color);
+            else lt.color.value = step.color;
+          }
+        }
+      },
+      applyImpulse: (targetGid, force) => {
+        const gEntry = entry.groupNodes?.get(targetGid);
+        if (gEntry?.physicsId) this.physics.applyImpulse(gEntry.physicsId, force);
+      },
+      teleport: (to, msg) => {
+        this.teleportTo(to);
+        if (msg) this.onBehaviorEvent({ kind: 'toast', buildId: srt.build.id, text: msg });
+      },
+      toast: (text) => this.onBehaviorEvent({ kind: 'toast', buildId: srt.build.id, text }),
+      dialog: ({ speaker, text, choices }) => {
+        this.onBehaviorEvent({
+          kind: 'dialog',
+          buildId: srt.build.id,
+          speaker: speaker || srt.build.title,
+          text,
+          choices,
+          onChoice: (ch) => {
+            if (!ch) return;
+            if (ch.giveItem) ctx.changeItem(ch.giveItem, 1);
+            if (Array.isArray(ch.teleport)) this.teleportTo(ch.teleport);
+            if (ch.toggleTarget) ctx.controlGroup('toggle_group', { target: ch.toggleTarget, rot: [0, 1.57, 0] });
+            if (pendingOps.length > 0 && this.stateStore) this.stateStore.mutate(pendingOps.splice(0));
+            this.onBehaviorEvent({
+              kind: 'dialog_reply',
+              speaker: speaker || srt.build.title,
+              reply: ch.reply,
+              giveItem: ch.giveItem || null,
+              score: ctx.getScore(),
+            });
+          },
+        });
+      },
+      emitEvent: (evName) => {
+        for (const other of entry.scriptRuntimes || []) {
+          if (other.spec.on === 'event' && other.spec.event === evName) {
+            this._executeScript(entry, other, nowSec, eventDepth + 1);
+          }
+        }
+      },
+    };
+
+    const res = runSandboxedScript(srt.spec.steps, ctx);
+    if (pendingOps.length > 0 && this.stateStore) {
+      this.stateStore.mutate(pendingOps);
+    }
+    return res;
+  }
+
+  triggerScript(buildId, scriptId = null) {
+    for (const entry of this.rendered.values()) {
+      if (!entry.full || entry.build?.id !== buildId) continue;
+      for (const srt of entry.scriptRuntimes || []) {
+        if (scriptId && srt.spec.id !== scriptId) continue;
+        return this._executeScript(entry, srt, this.elapsed + 100);
+      }
+    }
+    return null;
+  }
+
+  enterVehicle(buildId, vehicleId = null) {
+    for (const entry of this.rendered.values()) {
+      if (!entry.full || entry.build?.id !== buildId) continue;
+      for (const vrt of entry.vehicleRuntimes || []) {
+        if (vehicleId && vrt.id !== vehicleId) continue;
+        this.activeVehicle = { entry, rt: vrt };
+        this.physics.requestRapier();
+        if (this.player?.rig?.group) this.player.rig.group.visible = false;
+        this.onVehicleChange({ driving: true, buildId, vehicleId: vrt.id, label: vrt.label, kind: vrt.kind, speed: 0 });
+        for (const srt of entry.scriptRuntimes || []) {
+          if (srt.spec.on === 'enter_vehicle') this._executeScript(entry, srt, this.elapsed);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  exitVehicle() {
+    if (!this.activeVehicle) return false;
+    const { rt } = this.activeVehicle;
+    this.activeVehicle = null;
+    if (this.player) {
+      const sideX = rt.x - Math.cos(rt.yaw) * 2.2;
+      const sideZ = rt.z + Math.sin(rt.yaw) * 2.2;
+      const gy = terrainWalkHeight(sideX, sideZ, this.terrainStamps);
+      this.player.position.set(sideX, gy, sideZ);
+      this.player.yaw = rt.yaw;
+      if (this.player.rig?.group) this.player.rig.group.visible = true;
+    }
+    this.onVehicleChange({ driving: false });
+    return true;
+  }
+
   triggerActiveInteraction() {
+    if (this.activeVehicle) return this.exitVehicle();
     if (!this.activeInteract) return false;
-    return this._executeBehavior(this.activeInteract.entry, this.activeInteract.rt, this.elapsed);
+    const a = this.activeInteract;
+    if (a.kind === 'vehicle') return this.enterVehicle(a.buildId, a.vehicleId);
+    if (a.kind === 'script') return Boolean(this._executeScript(a.entry, a.srt, this.elapsed));
+    if (a.kind === 'npc' && a.behaviorId) return this.triggerBehavior(a.buildId, a.behaviorId);
+    return this._executeBehavior(a.entry, a.rt, this.elapsed);
   }
 
   triggerBehavior(buildId, behaviorId = null) {
@@ -1445,8 +1923,157 @@ export class SharedCubeWorld {
     let nearestDist = Infinity;
 
     for (const entry of this.rendered.values()) {
-      if (!entry.full || !entry.behaviorRuntimes?.length) continue;
-      for (const rt of entry.behaviorRuntimes) {
+      if (!entry.full) continue;
+
+      // Smooth script-controlled group tweens
+      if (entry.groupTweens?.size) {
+        for (const [gid, tw] of entry.groupTweens.entries()) {
+          const gEntry = entry.groupNodes?.get(gid);
+          if (!gEntry || Math.abs(tw.progress - tw.targetProgress) <= 0.0005) continue;
+          const dur = Math.max(0.1, tw.spec.duration ?? 0.6);
+          const step = dt / dur;
+          tw.progress = tw.progress < tw.targetProgress
+            ? Math.min(tw.targetProgress, tw.progress + step)
+            : Math.max(tw.targetProgress, tw.progress - step);
+          const e = tw.progress * tw.progress * (3 - 2 * tw.progress);
+          const bp = gEntry.basePos, br = gEntry.baseRot, bs = gEntry.baseScale;
+          if (Array.isArray(tw.spec.pos)) gEntry.node.position.set(bp[0] + tw.spec.pos[0] * e, bp[1] + tw.spec.pos[1] * e, bp[2] + tw.spec.pos[2] * e);
+          if (Array.isArray(tw.spec.rot)) gEntry.node.rotation.set(br[0] + tw.spec.rot[0] * e, br[1] + tw.spec.rot[1] * e, br[2] + tw.spec.rot[2] * e);
+          if (Array.isArray(tw.spec.scale)) gEntry.node.scale.set(lerpNum(bs[0], tw.spec.scale[0], e), lerpNum(bs[1], tw.spec.scale[1], e), lerpNum(bs[2], tw.spec.scale[2], e));
+          this._solidsDirty = true;
+        }
+      }
+
+      // Autonomous NPCs & Traffic steering
+      for (const nrt of entry.npcRuntimes || []) {
+        let paused = false;
+        if (nrt.stopForPlayers && p) {
+          const dPlayer = Math.hypot(p.x - nrt.x, p.z - nrt.z);
+          if (dPlayer < 3.6) {
+            paused = true;
+            if (nrt.behaviorId) {
+              const targetYaw = Math.atan2(-(p.x - nrt.x), -(p.z - nrt.z));
+              const diff = targetYaw - nrt.yaw;
+              nrt.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 6);
+            }
+          }
+        }
+        if (!paused && nrt.mode !== 'idle') {
+          if (nrt.pauseTimer > 0) {
+            nrt.pauseTimer = Math.max(0, nrt.pauseTimer - dt);
+            nrt.curSpeed = 0;
+          } else {
+            let tx = nrt.homeX;
+            let tz = nrt.homeZ;
+            if ((nrt.mode === 'loop' || nrt.mode === 'patrol') && nrt.waypoints?.length >= 2) {
+              [tx, tz] = nrt.waypoints[nrt.wpIndex];
+              if (Math.hypot(tx - nrt.x, tz - nrt.z) < 0.85) {
+                if (nrt.mode === 'loop') {
+                  nrt.wpIndex = (nrt.wpIndex + 1) % nrt.waypoints.length;
+                } else {
+                  nrt.wpIndex += nrt.wpDir;
+                  if (nrt.wpIndex >= nrt.waypoints.length || nrt.wpIndex < 0) {
+                    nrt.wpDir = -nrt.wpDir;
+                    nrt.wpIndex = Math.max(0, Math.min(nrt.waypoints.length - 1, nrt.wpIndex + nrt.wpDir * 2));
+                  }
+                }
+                [tx, tz] = nrt.waypoints[nrt.wpIndex];
+              }
+            } else if (nrt.mode === 'wander') {
+              [tx, tz] = nrt.wanderTarget;
+              if (Math.hypot(tx - nrt.x, tz - nrt.z) < 0.9) {
+                const ang = Math.random() * Math.PI * 2;
+                const rad = 1.5 + Math.random() * (nrt.wanderRadius - 1.5);
+                nrt.wanderTarget = [nrt.homeX + Math.cos(ang) * rad, nrt.homeZ + Math.sin(ang) * rad];
+                nrt.pauseTimer = 1.0 + Math.random() * 1.6;
+              }
+            }
+            const dx = tx - nrt.x;
+            const dz = tz - nrt.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist > 0.1) {
+              const step = Math.min(dist, nrt.speed * dt);
+              nrt.x += (dx / dist) * step;
+              nrt.z += (dz / dist) * step;
+              const targetYaw = Math.atan2(-dx, -dz);
+              const diff = targetYaw - nrt.yaw;
+              nrt.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 7);
+              nrt.curSpeed = nrt.speed;
+            }
+          }
+        } else {
+          nrt.curSpeed = 0;
+        }
+        nrt.y = nrt.kind === 'boat' ? WATER_LEVEL + 0.16 : terrainWalkHeight(nrt.x, nrt.z, this.terrainStamps);
+        nrt.node.position.set(nrt.x - nrt.originX, nrt.y, nrt.z - nrt.originZ);
+        nrt.node.rotation.y = nrt.yaw;
+        if (nrt.poseFn) nrt.poseFn(dt, nrt.curSpeed, 0, false);
+        for (const w of nrt.wheels || []) w.rotation.x -= nrt.curSpeed * dt * 2.2;
+
+        if (!this.activeVehicle && p && nrt.behaviorId) {
+          const d = Math.hypot(p.x - nrt.x, p.z - nrt.z);
+          if (d <= 4.2 && d < nearestDist) {
+            nearestDist = d;
+            nearest = {
+              kind: 'npc',
+              entry,
+              buildId: nrt.build.id,
+              behaviorId: nrt.behaviorId,
+              title: nrt.name,
+              label: `Talk to ${nrt.name}`,
+            };
+          }
+        }
+      }
+
+      // Nearby drivable vehicles interact prompt
+      if (!this.activeVehicle && p) {
+        for (const vrt of entry.vehicleRuntimes || []) {
+          const d = Math.hypot(p.x - vrt.x, p.z - vrt.z);
+          if (d <= 4.2 && d < nearestDist) {
+            nearestDist = d;
+            nearest = {
+              kind: 'vehicle',
+              entry,
+              buildId: vrt.build.id,
+              vehicleId: vrt.id,
+              title: vrt.build.title,
+              label: vrt.label,
+            };
+          }
+        }
+      }
+
+      // Sandboxed scripts (timer, proximity, interact)
+      for (const srt of entry.scriptRuntimes || []) {
+        if (srt.spec.on === 'timer') {
+          srt.timerAcc += dt;
+          if (srt.timerAcc >= srt.interval) {
+            srt.timerAcc = 0;
+            this._executeScript(entry, srt, this.elapsed);
+          }
+        }
+        if (!p || this.activeVehicle) continue;
+        const d = Math.hypot(p.x - srt.worldPos[0], p.z - srt.worldPos[2]);
+        if (d <= srt.radius) {
+          if (srt.spec.on === 'proximity') {
+            this._executeScript(entry, srt, this.elapsed);
+          } else if (srt.spec.on === 'interact' && d < nearestDist) {
+            nearestDist = d;
+            nearest = {
+              kind: 'script',
+              entry,
+              srt,
+              buildId: srt.build.id,
+              behaviorId: srt.spec.id,
+              title: srt.build.title,
+              label: srt.spec.label || `Run ${srt.spec.id}`,
+            };
+          }
+        }
+      }
+
+      for (const rt of entry.behaviorRuntimes || []) {
         // Collectible respawn
         if (rt.collected && this.elapsed >= rt.respawnAt) {
           rt.collected = false;
@@ -1526,11 +2153,19 @@ export class SharedCubeWorld {
 
     if (this._solidsDirty) this._refreshSolids();
 
-    const nextKey = nearest ? `${nearest.buildId}:${nearest.behaviorId}:${nearest.label}` : '';
+    const nextKey = this.activeVehicle
+      ? `vehicle:exit:${this.activeVehicle.rt.id}`
+      : nearest
+        ? `${nearest.kind || 'beh'}:${nearest.buildId}:${nearest.behaviorId || nearest.vehicleId}:${nearest.label}`
+        : '';
     this.activeInteract = nearest;
     if (nextKey !== this._lastInteractKey) {
       this._lastInteractKey = nextKey;
-      this.onInteractPrompt(nearest ? { buildId: nearest.buildId, behaviorId: nearest.behaviorId, label: nearest.label, title: nearest.title } : null);
+      if (this.activeVehicle) {
+        this.onInteractPrompt({ buildId: this.activeVehicle.rt.build.id, label: `Exit ${this.activeVehicle.rt.label}` });
+      } else {
+        this.onInteractPrompt(nearest ? { buildId: nearest.buildId, behaviorId: nearest.behaviorId || nearest.vehicleId, label: nearest.label, title: nearest.title } : null);
+      }
     }
   }
 
@@ -1716,7 +2351,10 @@ export class SharedCubeWorld {
       stamps: this.terrainStamps,
       timeMode: this.timeMode,
       timeOfDay: this.timeOfDay,
-      score: this.playerScore,
+      score: this.stateStore ? this.stateStore.score : this.playerScore,
+      coins: this.stateStore ? this.stateStore.coins : 0,
+      driving: Boolean(this.activeVehicle),
+      physics: this.physics.getStats(),
     };
   }
 
@@ -1760,6 +2398,8 @@ export class SharedCubeWorld {
           if (!inner || typeof inner !== 'object') return;
           if (inner.kind === 'avatar' && inner.id && inner.id !== this.playerId) {
             this._updateRemoteAvatar(inner);
+          } else if (inner.kind === 'vehicle_state' && inner.driverId !== this.playerId) {
+            this._applyRemoteVehicleState(inner);
           }
         },
       });
@@ -1811,6 +2451,47 @@ export class SharedCubeWorld {
       this.lastAvatarBroadcast=now;
       this.lastSentAvatarPos=serialized;
     }
+    if (this.activeVehicle && sub?.isOpen() && now - this.lastVehicleBroadcast >= 100) {
+      const vrt = this.activeVehicle.rt;
+      sub.send('broadcast', {
+        type: 'broadcast',
+        event: 'world',
+        payload: {
+          kind: 'vehicle_state',
+          driverId: this.playerId,
+          buildId: vrt.build.id,
+          vehicleId: vrt.id,
+          x: +vrt.x.toFixed(2),
+          y: +vrt.y.toFixed(2),
+          z: +vrt.z.toFixed(2),
+          yaw: +vrt.yaw.toFixed(3),
+          pitch: +vrt.pitch.toFixed(3),
+          speed: +vrt.speed.toFixed(2),
+          seq: now,
+        },
+      });
+      this.lastVehicleBroadcast = now;
+    }
+  }
+
+  _applyRemoteVehicleState(msg) {
+    if (!msg?.buildId || !msg?.vehicleId) return;
+    for (const entry of this.rendered.values()) {
+      if (!entry.full || entry.build?.id !== msg.buildId) continue;
+      for (const vrt of entry.vehicleRuntimes || []) {
+        if (vrt.id !== msg.vehicleId) continue;
+        if (this.activeVehicle?.rt === vrt) return;
+        vrt.x = clamp(msg.x, -19000, 19000, vrt.x);
+        vrt.y = clamp(msg.y, -20, 120, vrt.y);
+        vrt.z = clamp(msg.z, -19000, 19000, vrt.z);
+        vrt.yaw = clamp(msg.yaw, -Math.PI * 2, Math.PI * 2, vrt.yaw);
+        vrt.pitch = clamp(msg.pitch, -1, 1, vrt.pitch);
+        vrt.node.position.set(vrt.x - vrt.originX, vrt.y, vrt.z - vrt.originZ);
+        vrt.node.rotation.y = vrt.yaw;
+        vrt.node.rotation.x = vrt.pitch;
+        return;
+      }
+    }
   }
 
   _emitStats() {
@@ -1836,7 +2517,7 @@ export class SharedCubeWorld {
     if (key === 'e' && !ev.repeat) {
       if (this.triggerActiveInteraction()) ev.preventDefault();
     }
-    if (['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright','shift'].includes(key)) {
+    if (['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright','shift',' '].includes(key)) {
       this.keys.add(key);
       ev.preventDefault();
     }
@@ -1921,8 +2602,59 @@ export class SharedCubeWorld {
       const down=(a,b) => Number(this.keys.has(a) || this.keys.has(b));
       const right=down('d','arrowright') - down('a','arrowleft') + this.stick.x;
       const ahead=down('w','arrowup') - down('s','arrowdown') + this.stick.z;
-      this.player.move(dt, right, ahead, this.keys.has('shift'), this.solids, (gx, gz) => terrainWalkHeight(gx, gz, this.terrainStamps));
-      this.player.updateCamera(this.camera,dt,this.solids);
+
+      if (this.activeVehicle) {
+        const vrt = this.activeVehicle.rt;
+        const boost = this.keys.has('shift') || this.keys.has(' ');
+        const { vx, vz } = stepVehicleDrive(
+          vrt,
+          dt,
+          { throttle: ahead, steer: right, boost },
+          this.solids,
+          (gx, gz) => sampleTerrain(gx, gz, this.terrainStamps),
+        );
+        vrt.node.position.set(vrt.x - vrt.originX, vrt.y, vrt.z - vrt.originZ);
+        vrt.node.rotation.y = vrt.yaw;
+        vrt.node.rotation.x = vrt.pitch;
+        for (const w of vrt.wheels || []) w.rotation.x = -vrt.wheelSpin;
+
+        this.player.position.set(vrt.x, vrt.y, vrt.z);
+        this.player.yaw = vrt.yaw;
+        this.player.speed = Math.abs(vrt.speed);
+        this.physics.nudgeFromActor([vrt.x, vrt.y, vrt.z], [vx, 0, vz], vrt.radius + 0.35);
+
+        // Smooth dynamic chase camera behind vehicle
+        const camYaw = vrt.yaw;
+        const camDist = 7.4 + Math.min(2.4, Math.abs(vrt.speed) * 0.1);
+        const camX = vrt.x + Math.sin(camYaw) * camDist;
+        const camZ = vrt.z + Math.cos(camYaw) * camDist;
+        const camY = Math.max(terrainWalkHeight(camX, camZ, this.terrainStamps) + 1.6, vrt.y + 3.2);
+        this.camera.position.lerp(new this.THREE.Vector3(camX, camY, camZ), 1 - Math.exp(-8 * dt));
+        if (typeof this.camera.lookAt === 'function') {
+          this.camera.lookAt(vrt.x, vrt.y + 1.1, vrt.z);
+        }
+        this.onVehicleChange({
+          driving: true,
+          buildId: vrt.build.id,
+          vehicleId: vrt.id,
+          label: vrt.label,
+          kind: vrt.kind,
+          speed: Math.round(Math.abs(vrt.speed) * 3.6), // km/h
+        });
+      } else {
+        const px0 = this.player.position.x;
+        const pz0 = this.player.position.z;
+        this.player.move(dt, right, ahead, this.keys.has('shift'), this.solids, (gx, gz) => terrainWalkHeight(gx, gz, this.terrainStamps));
+        this.player.updateCamera(this.camera,dt,this.solids);
+        if (this.physics.bodies.size > 0) {
+          this.physics.nudgeFromActor(
+            this.player.position.toArray(),
+            [(this.player.position.x - px0) / Math.max(dt, 0.001), 0, (this.player.position.z - pz0) / Math.max(dt, 0.001)],
+            PLAYER.radius + 0.25,
+          );
+        }
+      }
+
       const nextGx = Math.round(this.player.position.x / PLOT_STRIDE);
       const nextGz = Math.round(this.player.position.z / PLOT_STRIDE);
       if (nextGx !== this.focusGx || nextGz !== this.focusGz) {
@@ -1938,6 +2670,9 @@ export class SharedCubeWorld {
         this.starField.position.set(this.player.position.x, 0, this.player.position.z);
       }
     }
+
+    // Step Rapier3D / fallback rigid-body physics
+    this.physics.step(dt, this.solids);
 
     // Living Day/Night atmosphere progression (1 full day = 12 minutes in auto mode)
     if (this.timeMode === 'auto') {

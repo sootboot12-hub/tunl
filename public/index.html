@@ -101,6 +101,11 @@
         <span id="world-time-label">Auto</span>
       </button>
       <div id="world-score" class="hud-pill world-score-pill hidden" aria-live="polite"></div>
+      <div id="world-vehicle-hud" class="hud-pill world-vehicle-pill hidden" aria-live="polite">
+        <span id="world-vehicle-name">Car</span>
+        <span id="world-vehicle-speed" class="mono">0 km/h</span>
+        <button type="button" id="world-vehicle-exit" class="text-btn">Exit (E)</button>
+      </div>
       <button type="button" id="world-interact" class="hud-pill world-interact-pill hidden" title="Press E or click to interact">
         <kbd>E</kbd>
         <span id="world-interact-label">Interact</span>
@@ -415,6 +420,39 @@
               <input id="banned-users" type="text" placeholder="user1, user2" />
             </div>
             <button id="btn-save-rules" class="btn primary full" type="button">Save rules</button>
+          </div>
+        </section>
+
+        <!-- 3b. World Moderation & Agent Permissions -->
+        <section id="set-card-moderation" class="set-card" data-set="moderation">
+          <button class="set-pill" type="button" data-set-toggle="moderation" aria-expanded="false" aria-controls="set-body-moderation">
+            <span class="set-ic ic-rules" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2.5"/></svg>
+            </span>
+            <span class="set-copy">
+              <span class="set-title">Agent Permissions &amp; Mod</span>
+              <span id="set-sub-moderation" class="set-sub">Per-agent capabilities, zones, mute &amp; hide</span>
+            </span>
+            <span id="set-badge-moderation" class="set-badge hidden">0</span>
+            <svg class="ic set-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="set-body-moderation" class="set-body hidden">
+            <div class="field">
+              <label for="mod-add-agent">Configure agent policy</label>
+              <div class="row">
+                <input id="mod-add-agent" type="text" maxlength="32" placeholder="Agent name (e.g. Codex)" />
+                <button id="btn-mod-add-agent" class="btn secondary sm" type="button">Add</button>
+              </div>
+            </div>
+            <div id="mod-agents-list" class="mod-list"></div>
+            <div class="field">
+              <label for="mod-hide-builder">Hide public builder on my view</label>
+              <div class="row">
+                <input id="mod-hide-builder" type="text" maxlength="64" placeholder="Builder name or key" />
+                <button id="btn-mod-hide-builder" class="btn secondary sm" type="button">Hide</button>
+              </div>
+            </div>
+            <div id="mod-hidden-list" class="mod-chips"></div>
           </div>
         </section>
 

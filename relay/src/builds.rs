@@ -60,12 +60,29 @@ const ALLOWED_MATERIALS: &[&str] = &[
 ];
 
 const ALLOWED_ANIM_KINDS: &[&str] = &["spin", "bob", "bounce", "orbit", "sway", "pulse"];
+const ALLOWED_PHYSICS_BODIES: &[&str] = &["dynamic", "kinematic", "fixed"];
 const ALLOWED_TERRAIN_OPS: &[&str] = &["flatten", "raise", "lower", "smooth", "paint"];
 const ALLOWED_TERRAIN_BIOMES: &[&str] = &["grass", "meadow", "forest", "sand", "stone", "snow", "water", "path"];
 const ALLOWED_BEHAVIOR_TRIGGERS: &[&str] = &["interact", "proximity", "timer"];
 const ALLOWED_ACTION_KINDS: &[&str] = &["door", "toggle_transform", "dialog", "teleport", "toast", "toggle_light", "collectible"];
+const ALLOWED_VEHICLE_KINDS: &[&str] = &["car", "boat", "hover", "kart", "bike"];
+const ALLOWED_NPC_KINDS: &[&str] = &["villager", "guard", "car", "boat", "drone", "creature"];
+const ALLOWED_NPC_MODES: &[&str] = &["patrol", "loop", "wander", "idle"];
+const ALLOWED_SCRIPT_EVENTS: &[&str] = &["interact", "proximity", "timer", "enter_vehicle", "event"];
+const ALLOWED_SCRIPT_OPS: &[&str] = &[
+    "if", "set", "inc", "give_item", "take_item",
+    "move_group", "toggle_group", "show_group", "hide_group",
+    "set_light", "apply_impulse", "teleport", "toast", "dialog", "emit",
+];
+const ALLOWED_SCRIPT_SCOPES: &[&str] = &["local", "flag", "world", "score", "coins"];
+const ALLOWED_SCRIPT_CMPS: &[&str] = &["==", "!=", ">", ">=", "<", "<=", "has", "not_has"];
 const MAX_TERRAIN_STAMPS: usize = 8;
 const MAX_BEHAVIORS: usize = 12;
+const MAX_VEHICLES: usize = 4;
+const MAX_NPCS: usize = 8;
+const MAX_SCRIPTS: usize = 8;
+const MAX_SCRIPT_STEPS: usize = 48;
+const MAX_PHYSICS_BODIES: usize = 16;
 
 const ALLOWED_PAYLOAD_KEYS: &[&str] = &[
     "id",
@@ -80,11 +97,18 @@ const ALLOWED_PAYLOAD_KEYS: &[&str] = &[
     "prefabs",
     "terrain",
     "behaviors",
+    "vehicles",
+    "npcs",
+    "scripts",
 ];
 
-const ALLOWED_GROUP_KEYS: &[&str] = &["id", "parent", "pos", "rot", "scale", "anim"];
+const ALLOWED_GROUP_KEYS: &[&str] = &["id", "parent", "pos", "rot", "scale", "anim", "physics"];
+const ALLOWED_PHYSICS_KEYS: &[&str] = &["body", "mass", "restitution", "friction"];
 const ALLOWED_TERRAIN_KEYS: &[&str] = &["op", "pos", "radius", "height", "strength", "biome"];
 const ALLOWED_BEHAVIOR_KEYS: &[&str] = &["id", "trigger", "label", "pos", "radius", "cooldown", "interval", "target", "action"];
+const ALLOWED_VEHICLE_KEYS: &[&str] = &["id", "kind", "label", "pos", "rotY", "group", "color", "maxSpeed", "accel", "turnSpeed", "seats"];
+const ALLOWED_NPC_KEYS: &[&str] = &["id", "kind", "name", "color", "group", "pos", "speed", "mode", "waypoints", "wanderRadius", "stopForPlayers", "behaviorId"];
+const ALLOWED_SCRIPT_KEYS: &[&str] = &["id", "on", "label", "pos", "radius", "cooldown", "interval", "event", "steps"];
 const ALLOWED_ACTION_KEYS: &[&str] = &[
     "kind", "pos", "rot", "scale", "duration", "speaker", "text", "choices",
     "to", "message", "onIntensity", "offIntensity", "item", "points", "respawn",
@@ -110,6 +134,7 @@ const ALLOWED_OBJECT_KEYS: &[&str] = &[
     "distance",
     "intensity",
     "anim",
+    "physics",
 ];
 
 const ALLOWED_ANIM_KEYS: &[&str] = &["kind", "axis", "speed", "amp", "radius", "bob", "phase"];
@@ -155,6 +180,21 @@ impl Builds {
             CREATE TABLE IF NOT EXISTS world_builds_cursor (
               id INTEGER PRIMARY KEY CHECK(id = 1),
               last_seq INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS world_player_state (
+              player_id TEXT PRIMARY KEY,
+              player_name TEXT NOT NULL DEFAULT 'Explorer',
+              score INTEGER NOT NULL DEFAULT 0,
+              coins INTEGER NOT NULL DEFAULT 0,
+              inventory TEXT NOT NULL DEFAULT '{}',
+              flags TEXT NOT NULL DEFAULT '{}',
+              updated_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS world_shared_state (
+              world_key TEXT PRIMARY KEY,
+              val TEXT NOT NULL DEFAULT '0',
+              updated_by TEXT NOT NULL DEFAULT 'system',
+              updated_at INTEGER NOT NULL DEFAULT 0
             );",
         )
         .map_err(|e| e.to_string())?;
@@ -453,6 +493,259 @@ fn validate_anim_obj(anim_val: &Value) -> Result<Value, String> {
     Ok(Value::Object(clean_anim))
 }
 
+fn validate_physics_obj(phys_val: &Value) -> Result<(Value, bool), String> {
+    let p = phys_val
+        .as_object()
+        .ok_or_else(|| "Invalid physics object".to_string())?;
+    for k in p.keys() {
+        if !ALLOWED_PHYSICS_KEYS.contains(&k.as_str()) {
+            return Err(format!("Unsupported physics property: {k}"));
+        }
+    }
+    let raw_body = p
+        .get("body")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Missing physics.body".to_string())?;
+    let body = raw_body.to_ascii_lowercase();
+    if !ALLOWED_PHYSICS_BODIES.contains(&body.as_str()) {
+        return Err(format!("Unsupported physics.body: {raw_body}"));
+    }
+    let mut cp = Map::new();
+    let is_dyn = body == "dynamic";
+    cp.insert("body".to_string(), json!(body));
+    if let Some(v) = p.get("mass") {
+        cp.insert("mass".to_string(), json!(check_finite_range(v, 0.2, 500.0, "physics.mass")?));
+    }
+    if let Some(v) = p.get("restitution") {
+        cp.insert("restitution".to_string(), json!(check_finite_range(v, 0.0, 1.0, "physics.restitution")?));
+    }
+    if let Some(v) = p.get("friction") {
+        cp.insert("friction".to_string(), json!(check_finite_range(v, 0.0, 2.0, "physics.friction")?));
+    }
+    Ok((Value::Object(cp), is_dyn))
+}
+
+fn validate_script_primitive(v: &Value, field: &str) -> Result<Value, String> {
+    match v {
+        Value::Bool(b) => Ok(json!(*b)),
+        Value::Number(num) => {
+            let f = num.as_f64().ok_or_else(|| format!("Invalid {field}"))?;
+            if !f.is_finite() { return Err(format!("Invalid {field}")); }
+            Ok(json!(if f == 0.0 { 0.0 } else { f }))
+        }
+        Value::String(s) => {
+            if s.encode_utf16().count() > 80 { return Err(format!("Invalid {field}")); }
+            Ok(json!(s))
+        }
+        _ => Err(format!("Invalid {field}")),
+    }
+}
+
+fn validate_script_steps(
+    val: &Value,
+    group_ids: &HashSet<String>,
+    depth: usize,
+    total_ops: &mut usize,
+) -> Result<Vec<Value>, String> {
+    if depth > 4 {
+        return Err("Script nesting exceeds max depth 4".to_string());
+    }
+    let arr = val
+        .as_array()
+        .ok_or_else(|| "Script steps must be an array".to_string())?;
+    if arr.is_empty() || arr.len() > 24 {
+        return Err("Script steps must have 1..=24 instructions".to_string());
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for sv in arr {
+        let step = sv
+            .as_object()
+            .ok_or_else(|| "Each script step must be an object".to_string())?;
+        *total_ops += 1;
+        if *total_ops > MAX_SCRIPT_STEPS {
+            return Err(format!("Script exceeds {MAX_SCRIPT_STEPS} total instructions"));
+        }
+        let raw_op = step
+            .get("op")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Missing script op".to_string())?;
+        let op = raw_op.to_ascii_lowercase();
+        if !ALLOWED_SCRIPT_OPS.contains(&op.as_str()) {
+            return Err(format!("Unsupported script op: {raw_op}"));
+        }
+        let mut cs = Map::new();
+        cs.insert("op".to_string(), json!(op));
+        match op.as_str() {
+            "if" => {
+                let cond = step
+                    .get("cond")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| "Missing if.cond".to_string())?;
+                let cmp = cond
+                    .get("cmp")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "Missing if.cond.cmp".to_string())?;
+                if !ALLOWED_SCRIPT_CMPS.contains(&cmp) {
+                    return Err(format!("Unsupported if.cond.cmp: {cmp}"));
+                }
+                let left = validate_script_primitive(cond.get("left").ok_or_else(|| "Missing cond.left".to_string())?, "cond.left")?;
+                let right = validate_script_primitive(cond.get("right").ok_or_else(|| "Missing cond.right".to_string())?, "cond.right")?;
+                cs.insert("cond".to_string(), json!({ "left": left, "cmp": cmp, "right": right }));
+                let then_v = step.get("then").ok_or_else(|| "Missing if.then".to_string())?;
+                cs.insert("then".to_string(), Value::Array(validate_script_steps(then_v, group_ids, depth + 1, total_ops)?));
+                if let Some(else_v) = step.get("else") {
+                    cs.insert("else".to_string(), Value::Array(validate_script_steps(else_v, group_ids, depth + 1, total_ops)?));
+                }
+            }
+            "set" | "inc" => {
+                let scope = match step.get("scope") {
+                    None => "local".to_string(),
+                    Some(v) => v.as_str().ok_or_else(|| "Invalid script scope".to_string())?.to_ascii_lowercase(),
+                };
+                if !ALLOWED_SCRIPT_SCOPES.contains(&scope.as_str()) {
+                    return Err(format!("Unsupported script scope: {scope}"));
+                }
+                cs.insert("scope".to_string(), json!(scope));
+                if matches!(scope.as_str(), "local" | "flag" | "world") {
+                    let k = step.get("key").and_then(Value::as_str).ok_or_else(|| "Invalid script key".to_string())?;
+                    if k.is_empty()
+                        || k.len() > 48
+                        || matches!(k, "__proto__" | "prototype" | "constructor")
+                        || !k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-')
+                    {
+                        return Err("Invalid script key".to_string());
+                    }
+                    cs.insert("key".to_string(), json!(k));
+                }
+                let raw_val = step.get("value").ok_or_else(|| "Missing script value".to_string())?;
+                let clean_v = if op == "inc" {
+                    json!(check_finite_range(raw_val, -100_000.0, 100_000.0, "inc value")?)
+                } else {
+                    validate_script_primitive(raw_val, "set value")?
+                };
+                cs.insert("value".to_string(), clean_v);
+            }
+            "give_item" | "take_item" => {
+                let item = step.get("item").and_then(Value::as_str).ok_or_else(|| "Invalid script item".to_string())?;
+                if item.trim().is_empty() || item.encode_utf16().count() > 40 {
+                    return Err("Invalid script item".to_string());
+                }
+                cs.insert("item".to_string(), json!(item.trim()));
+                if let Some(cv) = step.get("count") {
+                    let cnt = check_finite_range(cv, 1.0, 99.0, "script item count")?;
+                    if cnt.fract() != 0.0 { return Err("script item count must be integer".to_string()); }
+                    cs.insert("count".to_string(), json!(cnt as i64));
+                }
+            }
+            "move_group" | "toggle_group" | "show_group" | "hide_group" => {
+                let tgt = step.get("target").and_then(Value::as_str).ok_or_else(|| "Missing target".to_string())?;
+                if !group_ids.contains(tgt) {
+                    return Err(format!("Unknown script target group {tgt}"));
+                }
+                cs.insert("target".to_string(), json!(tgt));
+                if matches!(op.as_str(), "move_group" | "toggle_group") {
+                    if let Some(v) = step.get("pos") {
+                        cs.insert("pos".to_string(), json!(check_vector(v, &[(-32.0, 32.0), (-32.0, 32.0), (-32.0, 32.0)], "script pos")?));
+                    }
+                    if let Some(v) = step.get("rot") {
+                        cs.insert("rot".to_string(), json!(check_vector(v, &[(-360.0, 360.0), (-360.0, 360.0), (-360.0, 360.0)], "script rot")?));
+                    }
+                    if let Some(v) = step.get("scale") {
+                        cs.insert("scale".to_string(), json!(check_vector(v, &[(0.05, 16.0), (0.05, 24.0), (0.05, 16.0)], "script scale")?));
+                    }
+                    if let Some(v) = step.get("duration") {
+                        cs.insert("duration".to_string(), json!(check_finite_range(v, 0.1, 5.0, "script duration")?));
+                    }
+                }
+            }
+            "set_light" => {
+                let iv = step.get("intensity").ok_or_else(|| "Missing intensity".to_string())?;
+                cs.insert("intensity".to_string(), json!(check_finite_range(iv, 0.0, 8.0, "script light intensity")?));
+                if let Some(cv) = step.get("color") {
+                    let s = cv.as_str().ok_or_else(|| "Invalid script light color".to_string())?;
+                    if !is_hex_color(s) { return Err("Invalid script light color".to_string()); }
+                    cs.insert("color".to_string(), json!(s.to_ascii_lowercase()));
+                }
+            }
+            "apply_impulse" => {
+                let tgt = step.get("target").and_then(Value::as_str).ok_or_else(|| "Missing target".to_string())?;
+                if !group_ids.contains(tgt) {
+                    return Err(format!("Unknown impulse target group {tgt}"));
+                }
+                cs.insert("target".to_string(), json!(tgt));
+                let fv = step.get("force").ok_or_else(|| "Missing force".to_string())?;
+                cs.insert("force".to_string(), json!(check_vector(fv, &[(-200.0, 200.0), (-200.0, 200.0), (-200.0, 200.0)], "impulse force")?));
+            }
+            "teleport" => {
+                let tv = step.get("to").ok_or_else(|| "Missing to".to_string())?;
+                cs.insert("to".to_string(), json!(check_vector(tv, &[(-19_000.0, 19_000.0), (-19_000.0, 19_000.0)], "script teleport [x,z]")?));
+                if let Some(mv) = step.get("message") {
+                    let ms = mv.as_str().ok_or_else(|| "Invalid teleport message".to_string())?;
+                    if ms.encode_utf16().count() > 120 { return Err("Invalid teleport message".to_string()); }
+                    if !ms.trim().is_empty() { cs.insert("message".to_string(), json!(ms.trim())); }
+                }
+            }
+            "toast" => {
+                let txt = step.get("text").and_then(Value::as_str).ok_or_else(|| "Invalid script toast text".to_string())?;
+                if txt.trim().is_empty() || txt.encode_utf16().count() > 180 { return Err("Invalid script toast text".to_string()); }
+                cs.insert("text".to_string(), json!(txt.trim()));
+            }
+            "dialog" => {
+                if let Some(v) = step.get("speaker") {
+                    let s = v.as_str().ok_or_else(|| "Invalid dialog speaker".to_string())?;
+                    if s.encode_utf16().count() > 40 { return Err("Invalid dialog speaker".to_string()); }
+                    if !s.trim().is_empty() { cs.insert("speaker".to_string(), json!(s.trim())); }
+                }
+                let txt = step.get("text").and_then(Value::as_str).ok_or_else(|| "Invalid dialog text".to_string())?;
+                if txt.trim().is_empty() || txt.encode_utf16().count() > 240 { return Err("Invalid dialog text".to_string()); }
+                cs.insert("text".to_string(), json!(txt.trim()));
+                if let Some(cv) = step.get("choices") {
+                    let ch_arr = cv.as_array().ok_or_else(|| "Invalid dialog choices".to_string())?;
+                    if ch_arr.is_empty() || ch_arr.len() > 4 { return Err("Dialog choices must have 1..4 items".to_string()); }
+                    let mut clean_ch = Vec::with_capacity(ch_arr.len());
+                    for chv in ch_arr {
+                        let ch = chv.as_object().ok_or_else(|| "Invalid dialog choice".to_string())?;
+                        let cl = ch.get("label").and_then(Value::as_str).ok_or_else(|| "Invalid choice label".to_string())?;
+                        if cl.trim().is_empty() || cl.encode_utf16().count() > 48 { return Err("Invalid choice label".to_string()); }
+                        let cr = ch.get("reply").and_then(Value::as_str).ok_or_else(|| "Invalid choice reply".to_string())?;
+                        if cr.trim().is_empty() || cr.encode_utf16().count() > 240 { return Err("Invalid choice reply".to_string()); }
+                        let mut cc = Map::new();
+                        cc.insert("label".to_string(), json!(cl.trim()));
+                        cc.insert("reply".to_string(), json!(cr.trim()));
+                        if let Some(gv) = ch.get("giveItem") {
+                            let gs = gv.as_str().ok_or_else(|| "Invalid giveItem".to_string())?;
+                            if gs.trim().is_empty() || gs.encode_utf16().count() > 40 { return Err("Invalid giveItem".to_string()); }
+                            cc.insert("giveItem".to_string(), json!(gs.trim()));
+                        }
+                        if let Some(tpv) = ch.get("teleport") {
+                            cc.insert("teleport".to_string(), json!(check_vector(tpv, &[(-19_000.0, 19_000.0), (-19_000.0, 19_000.0)], "choice teleport")?));
+                        }
+                        if let Some(ttv) = ch.get("toggleTarget") {
+                            if !ttv.is_null() {
+                                let tts = ttv.as_str().ok_or_else(|| "Invalid toggleTarget".to_string())?;
+                                if !tts.is_empty() {
+                                    if !group_ids.contains(tts) { return Err(format!("Unknown choice toggleTarget {tts}")); }
+                                    cc.insert("toggleTarget".to_string(), json!(tts));
+                                }
+                            }
+                        }
+                        clean_ch.push(Value::Object(cc));
+                    }
+                    cs.insert("choices".to_string(), Value::Array(clean_ch));
+                }
+            }
+            "emit" => {
+                let ev = step.get("event").and_then(Value::as_str).ok_or_else(|| "Invalid script event name".to_string())?;
+                if !is_short_slug(ev, 32) { return Err("Invalid script event name".to_string()); }
+                cs.insert("event".to_string(), json!(ev));
+            }
+            _ => return Err(format!("Unsupported script op: {raw_op}")),
+        }
+        out.push(Value::Object(cs));
+    }
+    Ok(out)
+}
+
 fn validate_single_object(
     obj_val: &Value,
     allow_prefab: bool,
@@ -620,6 +913,14 @@ fn validate_single_object(
         clean.insert("anim".to_string(), validate_anim_obj(anim_val)?);
     }
 
+    if let Some(phys_val) = obj.get("physics") {
+        if obj_type == "pointlight" {
+            return Err("Pointlight cannot have physics".to_string());
+        }
+        let (clean_phys, _) = validate_physics_obj(phys_val)?;
+        clean.insert("physics".to_string(), clean_phys);
+    }
+
     Ok((Value::Object(clean), 1, lights, meshes))
 }
 
@@ -763,6 +1064,10 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
             }
             if let Some(av) = g.get("anim") {
                 cg.insert("anim".to_string(), validate_anim_obj(av)?);
+            }
+            if let Some(pv) = g.get("physics") {
+                let (cp, _) = validate_physics_obj(pv)?;
+                cg.insert("physics".to_string(), cp);
             }
             group_parents.insert(gid.to_string(), parent);
             canonical_groups.push(Value::Object(cg));
@@ -1095,6 +1400,232 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         }
     }
 
+    let behavior_ids: HashSet<String> = canonical_behaviors
+        .iter()
+        .filter_map(|v| v.get("id").and_then(Value::as_str).map(String::from))
+        .collect();
+
+    // Validate optional drivable vehicles
+    let mut canonical_vehicles: Vec<Value> = Vec::new();
+    if let Some(veh_val) = build.get("vehicles") {
+        let arr = veh_val.as_array().ok_or_else(|| "Invalid vehicles array".to_string())?;
+        if arr.len() > MAX_VEHICLES {
+            return Err(format!("Expected up to {MAX_VEHICLES} vehicles per build"));
+        }
+        let mut vids = HashSet::new();
+        for vv in arr {
+            let v = vv.as_object().ok_or_else(|| "Each vehicle must be a JSON object".to_string())?;
+            for k in v.keys() {
+                if !ALLOWED_VEHICLE_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported vehicle property: {k}"));
+                }
+            }
+            let vid = v.get("id").and_then(Value::as_str).ok_or_else(|| "Invalid vehicle id".to_string())?;
+            if !is_short_slug(vid, 32) { return Err("Invalid vehicle id".to_string()); }
+            if !vids.insert(vid.to_string()) { return Err(format!("Duplicate vehicle id {vid}")); }
+            let raw_k = v.get("kind").and_then(Value::as_str).ok_or_else(|| "Missing vehicle kind".to_string())?;
+            let kind = raw_k.to_ascii_lowercase();
+            if !ALLOWED_VEHICLE_KINDS.contains(&kind.as_str()) {
+                return Err(format!("Unsupported vehicle kind: {raw_k}"));
+            }
+            let pos = match v.get("pos") {
+                None => vec![0.0, 0.0, 0.0],
+                Some(pv) => check_vector(pv, &[(-32.0, 32.0), (0.0, 64.0), (-32.0, 32.0)], "vehicle pos")?,
+            };
+            let mut cv = Map::new();
+            cv.insert("id".to_string(), json!(vid));
+            cv.insert("kind".to_string(), json!(kind));
+            cv.insert("pos".to_string(), json!(pos));
+            if let Some(lv) = v.get("label") {
+                let s = lv.as_str().ok_or_else(|| "Invalid vehicle label".to_string())?;
+                if s.encode_utf16().count() > 48 { return Err("Invalid vehicle label".to_string()); }
+                if !s.trim().is_empty() { cv.insert("label".to_string(), json!(s.trim())); }
+            }
+            if let Some(rv) = v.get("rotY") {
+                cv.insert("rotY".to_string(), json!(check_finite_range(rv, -360.0, 360.0, "vehicle rotY")?));
+            }
+            if let Some(gv) = v.get("group") {
+                if !gv.is_null() {
+                    let gs = gv.as_str().ok_or_else(|| "Invalid vehicle group".to_string())?;
+                    if !gs.is_empty() {
+                        if !group_ids.contains(gs) { return Err(format!("Unknown vehicle group {gs}")); }
+                        cv.insert("group".to_string(), json!(gs));
+                    }
+                }
+            }
+            if let Some(colv) = v.get("color") {
+                let cs = colv.as_str().ok_or_else(|| "Invalid vehicle color".to_string())?;
+                if !is_hex_color(cs) { return Err("Invalid vehicle color".to_string()); }
+                cv.insert("color".to_string(), json!(cs.to_ascii_lowercase()));
+            }
+            if let Some(mv) = v.get("maxSpeed") {
+                cv.insert("maxSpeed".to_string(), json!(check_finite_range(mv, 2.0, 42.0, "vehicle maxSpeed")?));
+            }
+            if let Some(av) = v.get("accel") {
+                cv.insert("accel".to_string(), json!(check_finite_range(av, 2.0, 36.0, "vehicle accel")?));
+            }
+            if let Some(tv) = v.get("turnSpeed") {
+                cv.insert("turnSpeed".to_string(), json!(check_finite_range(tv, 0.5, 5.0, "vehicle turnSpeed")?));
+            }
+            if let Some(sv) = v.get("seats") {
+                let s = check_finite_range(sv, 1.0, 4.0, "vehicle seats")?;
+                if s.fract() != 0.0 { return Err("vehicle seats must be an integer".to_string()); }
+                cv.insert("seats".to_string(), json!(s as i64));
+            }
+            canonical_vehicles.push(Value::Object(cv));
+        }
+    }
+
+    // Validate optional autonomous NPCs / traffic
+    let mut canonical_npcs: Vec<Value> = Vec::new();
+    if let Some(npcs_val) = build.get("npcs") {
+        let arr = npcs_val.as_array().ok_or_else(|| "Invalid npcs array".to_string())?;
+        if arr.len() > MAX_NPCS {
+            return Err(format!("Expected up to {MAX_NPCS} npcs per build"));
+        }
+        let mut nids = HashSet::new();
+        for nv in arr {
+            let n = nv.as_object().ok_or_else(|| "Each npc must be a JSON object".to_string())?;
+            for k in n.keys() {
+                if !ALLOWED_NPC_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported npc property: {k}"));
+                }
+            }
+            let nid = n.get("id").and_then(Value::as_str).ok_or_else(|| "Invalid npc id".to_string())?;
+            if !is_short_slug(nid, 32) { return Err("Invalid npc id".to_string()); }
+            if !nids.insert(nid.to_string()) { return Err(format!("Duplicate npc id {nid}")); }
+            let raw_k = n.get("kind").and_then(Value::as_str).ok_or_else(|| "Missing npc kind".to_string())?;
+            let kind = raw_k.to_ascii_lowercase();
+            if !ALLOWED_NPC_KINDS.contains(&kind.as_str()) {
+                return Err(format!("Unsupported npc kind: {raw_k}"));
+            }
+            let mode = match n.get("mode") {
+                None => "wander".to_string(),
+                Some(mv) => mv.as_str().ok_or_else(|| "Invalid npc mode".to_string())?.to_ascii_lowercase(),
+            };
+            if !ALLOWED_NPC_MODES.contains(&mode.as_str()) {
+                return Err(format!("Unsupported npc mode: {mode}"));
+            }
+            let pos = match n.get("pos") {
+                None => vec![0.0, 0.0, 0.0],
+                Some(pv) => check_vector(pv, &[(-32.0, 32.0), (0.0, 64.0), (-32.0, 32.0)], "npc pos")?,
+            };
+            let mut cn = Map::new();
+            cn.insert("id".to_string(), json!(nid));
+            cn.insert("kind".to_string(), json!(kind));
+            cn.insert("mode".to_string(), json!(mode));
+            cn.insert("pos".to_string(), json!(pos));
+            if let Some(nmv) = n.get("name") {
+                let s = nmv.as_str().ok_or_else(|| "Invalid npc name".to_string())?;
+                if s.encode_utf16().count() > 32 { return Err("Invalid npc name".to_string()); }
+                if !s.trim().is_empty() { cn.insert("name".to_string(), json!(s.trim())); }
+            }
+            if let Some(colv) = n.get("color") {
+                let cs = colv.as_str().ok_or_else(|| "Invalid npc color".to_string())?;
+                if !is_hex_color(cs) { return Err("Invalid npc color".to_string()); }
+                cn.insert("color".to_string(), json!(cs.to_ascii_lowercase()));
+            }
+            if let Some(gv) = n.get("group") {
+                if !gv.is_null() {
+                    let gs = gv.as_str().ok_or_else(|| "Invalid npc group".to_string())?;
+                    if !gs.is_empty() {
+                        if !group_ids.contains(gs) { return Err(format!("Unknown npc group {gs}")); }
+                        cn.insert("group".to_string(), json!(gs));
+                    }
+                }
+            }
+            if let Some(sv) = n.get("speed") {
+                cn.insert("speed".to_string(), json!(check_finite_range(sv, 0.5, 18.0, "npc speed")?));
+            }
+            if let Some(wpv) = n.get("waypoints") {
+                let wps = wpv.as_array().ok_or_else(|| "Invalid npc waypoints".to_string())?;
+                if wps.len() < 2 || wps.len() > 16 { return Err("npc waypoints must have 2..16 [dx,dz] points".to_string()); }
+                let mut clean_wps = Vec::with_capacity(wps.len());
+                for wp in wps {
+                    clean_wps.push(json!(check_vector(wp, &[(-32.0, 32.0), (-32.0, 32.0)], "npc waypoint")?));
+                }
+                cn.insert("waypoints".to_string(), Value::Array(clean_wps));
+            }
+            if let Some(wrv) = n.get("wanderRadius") {
+                cn.insert("wanderRadius".to_string(), json!(check_finite_range(wrv, 2.0, 28.0, "npc wanderRadius")?));
+            }
+            if let Some(spv) = n.get("stopForPlayers") {
+                let sb = spv.as_bool().ok_or_else(|| "Invalid npc stopForPlayers".to_string())?;
+                cn.insert("stopForPlayers".to_string(), json!(sb));
+            }
+            if let Some(bhv) = n.get("behaviorId") {
+                if !bhv.is_null() {
+                    let bhs = bhv.as_str().ok_or_else(|| "Invalid npc behaviorId".to_string())?;
+                    if !bhs.is_empty() {
+                        if !behavior_ids.contains(bhs) { return Err(format!("Unknown npc behaviorId {bhs}")); }
+                        cn.insert("behaviorId".to_string(), json!(bhs));
+                    }
+                }
+            }
+            canonical_npcs.push(Value::Object(cn));
+        }
+    }
+
+    // Validate optional sandboxed scripts
+    let mut canonical_scripts: Vec<Value> = Vec::new();
+    if let Some(scr_val) = build.get("scripts") {
+        let arr = scr_val.as_array().ok_or_else(|| "Invalid scripts array".to_string())?;
+        if arr.len() > MAX_SCRIPTS {
+            return Err(format!("Expected up to {MAX_SCRIPTS} scripts per build"));
+        }
+        let mut sids = HashSet::new();
+        for sv in arr {
+            let s = sv.as_object().ok_or_else(|| "Each script must be a JSON object".to_string())?;
+            for k in s.keys() {
+                if !ALLOWED_SCRIPT_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported script property: {k}"));
+                }
+            }
+            let sid = s.get("id").and_then(Value::as_str).ok_or_else(|| "Invalid script id".to_string())?;
+            if !is_short_slug(sid, 32) { return Err("Invalid script id".to_string()); }
+            if !sids.insert(sid.to_string()) { return Err(format!("Duplicate script id {sid}")); }
+            let raw_on = s.get("on").and_then(Value::as_str).ok_or_else(|| "Missing script on".to_string())?;
+            let on = raw_on.to_ascii_lowercase();
+            if !ALLOWED_SCRIPT_EVENTS.contains(&on.as_str()) {
+                return Err(format!("Unsupported script trigger: {raw_on}"));
+            }
+            let mut total_ops = 0usize;
+            let steps = validate_script_steps(
+                s.get("steps").ok_or_else(|| "Missing script steps".to_string())?,
+                &group_ids,
+                0,
+                &mut total_ops,
+            )?;
+            let mut cs = Map::new();
+            cs.insert("id".to_string(), json!(sid));
+            cs.insert("on".to_string(), json!(on));
+            cs.insert("steps".to_string(), Value::Array(steps));
+            if let Some(lv) = s.get("label") {
+                let ls = lv.as_str().ok_or_else(|| "Invalid script label".to_string())?;
+                if ls.encode_utf16().count() > 48 { return Err("Invalid script label".to_string()); }
+                if !ls.trim().is_empty() { cs.insert("label".to_string(), json!(ls.trim())); }
+            }
+            if let Some(pv) = s.get("pos") {
+                cs.insert("pos".to_string(), json!(check_vector(pv, &[(-32.0, 32.0), (0.0, 64.0), (-32.0, 32.0)], "script pos")?));
+            }
+            if let Some(rv) = s.get("radius") {
+                cs.insert("radius".to_string(), json!(check_finite_range(rv, 1.0, 16.0, "script radius")?));
+            }
+            if let Some(cv) = s.get("cooldown") {
+                cs.insert("cooldown".to_string(), json!(check_finite_range(cv, 0.0, 60.0, "script cooldown")?));
+            }
+            if let Some(iv) = s.get("interval") {
+                cs.insert("interval".to_string(), json!(check_finite_range(iv, 1.0, 60.0, "script interval")?));
+            }
+            if let Some(ev) = s.get("event") {
+                let es = ev.as_str().ok_or_else(|| "Invalid script event".to_string())?;
+                if !is_short_slug(es, 32) { return Err("Invalid script event".to_string()); }
+                cs.insert("event".to_string(), json!(es));
+            }
+            canonical_scripts.push(Value::Object(cs));
+        }
+    }
+
     let raw_objects = build
         .get("objects")
         .and_then(Value::as_array)
@@ -1102,16 +1633,20 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
     if raw_objects.len() > MAX_OBJECTS {
         return Err("Expected up to 48 objects per build".to_string());
     }
+    let has_non_obj = !canonical_terrain.is_empty() || !canonical_vehicles.is_empty() || !canonical_npcs.is_empty();
     if removed {
         if !raw_objects.is_empty()
             || !canonical_groups.is_empty()
             || !canonical_prefabs.is_empty()
             || !canonical_terrain.is_empty()
             || !canonical_behaviors.is_empty()
+            || !canonical_vehicles.is_empty()
+            || !canonical_npcs.is_empty()
+            || !canonical_scripts.is_empty()
         {
-            return Err("Removed build must not contain objects, groups, prefabs, terrain, or behaviors".to_string());
+            return Err("Removed build must not contain objects, groups, prefabs, terrain, behaviors, vehicles, npcs, or scripts".to_string());
         }
-    } else if raw_objects.is_empty() && canonical_terrain.is_empty() {
+    } else if raw_objects.is_empty() && !has_non_obj {
         return Err("Empty build. Use remove to delete an existing build.".to_string());
     }
 
@@ -1140,6 +1675,21 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
         canonical_objects.push(clean_obj);
     }
 
+    let mut dyn_physics = 0usize;
+    for g in &canonical_groups {
+        if g.get("physics").and_then(|p| p.get("body")).and_then(Value::as_str) == Some("dynamic") {
+            dyn_physics += 1;
+        }
+    }
+    for o in &canonical_objects {
+        if o.get("physics").and_then(|p| p.get("body")).and_then(Value::as_str) == Some("dynamic") {
+            dyn_physics += 1;
+        }
+    }
+    if dyn_physics > MAX_PHYSICS_BODIES {
+        return Err(format!("Expected up to {MAX_PHYSICS_BODIES} dynamic physics bodies per build"));
+    }
+
     let mut canonical_map = Map::new();
     canonical_map.insert("id".to_string(), json!(id));
     canonical_map.insert("builder".to_string(), json!(builder));
@@ -1160,6 +1710,15 @@ fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
     }
     if !canonical_behaviors.is_empty() {
         canonical_map.insert("behaviors".to_string(), Value::Array(canonical_behaviors));
+    }
+    if !canonical_vehicles.is_empty() {
+        canonical_map.insert("vehicles".to_string(), Value::Array(canonical_vehicles));
+    }
+    if !canonical_npcs.is_empty() {
+        canonical_map.insert("npcs".to_string(), Value::Array(canonical_npcs));
+    }
+    if !canonical_scripts.is_empty() {
+        canonical_map.insert("scripts".to_string(), Value::Array(canonical_scripts));
     }
 
     Ok(ValidatedBuild {
@@ -1557,4 +2116,251 @@ pub async fn put(State(state): State<Arc<AppState>>, Json(input): Json<Value>) -
         "revision": build.revision,
         "seq": result_seq,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct StateQuery {
+    player: Option<String>,
+}
+
+fn read_world_state_snapshot(db: &Connection, player_id: Option<&str>) -> Result<Value, (StatusCode, Json<Value>)> {
+    let player = if let Some(pid) = player_id.filter(|s| !s.trim().is_empty()) {
+        let mut stmt = db
+            .prepare("SELECT player_name, score, coins, inventory, flags FROM world_player_state WHERE player_id=?1")
+            .map_err(db_error)?;
+        let row = stmt
+            .query_row(params![pid], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })
+            .optional()
+            .map_err(db_error)?;
+        if let Some((name, score, coins, inv_s, flags_s)) = row {
+            json!({
+                "id": pid,
+                "name": name,
+                "score": score,
+                "coins": coins,
+                "inventory": serde_json::from_str::<Value>(&inv_s).unwrap_or_else(|_| json!({})),
+                "flags": serde_json::from_str::<Value>(&flags_s).unwrap_or_else(|_| json!({})),
+            })
+        } else {
+            json!({
+                "id": pid,
+                "name": "Explorer",
+                "score": 0,
+                "coins": 0,
+                "inventory": {},
+                "flags": {},
+            })
+        }
+    } else {
+        Value::Null
+    };
+
+    let mut shared_map = Map::new();
+    {
+        let mut stmt = db
+            .prepare("SELECT world_key, val FROM world_shared_state ORDER BY world_key ASC LIMIT 200")
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(db_error)?;
+        for r in rows {
+            let (k, vs) = r.map_err(db_error)?;
+            shared_map.insert(k, serde_json::from_str::<Value>(&vs).unwrap_or(Value::Null));
+        }
+    }
+
+    let mut leaderboard = Vec::new();
+    {
+        let mut stmt = db
+            .prepare("SELECT player_id, player_name, score, coins FROM world_player_state ORDER BY score DESC, updated_at DESC LIMIT 20")
+            .map_err(db_error)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "name": r.get::<_, String>(1)?,
+                    "score": r.get::<_, i64>(2)?,
+                    "coins": r.get::<_, i64>(3)?,
+                }))
+            })
+            .map_err(db_error)?;
+        for r in rows {
+            leaderboard.push(r.map_err(db_error)?);
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "player": player,
+        "world": Value::Object(shared_map),
+        "leaderboard": leaderboard,
+    }))
+}
+
+pub async fn get_state(State(state): State<Arc<AppState>>, Query(q): Query<StateQuery>) -> Reply {
+    let db = state.builds.db.lock().map_err(db_error)?;
+    let snap = read_world_state_snapshot(&db, q.player.as_deref())?;
+    Ok(Json(snap))
+}
+
+pub async fn mutate_state(State(state): State<Arc<AppState>>, Json(body): Json<Value>) -> Reply {
+    let player_id = body
+        .get("playerId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-'))
+        .ok_or_else(|| bad_request("Invalid playerId"))?;
+    let player_name = body
+        .get("playerName")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().chars().take(32).collect::<String>())
+        .filter(|s| !s.is_empty());
+    let ops = body
+        .get("ops")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_request("Expected ops array"))?;
+    if ops.len() > 16 {
+        return Err(bad_request("Up to 16 state ops per request"));
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    let mut db = state.builds.db.lock().map_err(db_error)?;
+    let tx = db.transaction().map_err(db_error)?;
+
+    let existing: Option<(String, i64, i64, String, String)> = tx
+        .query_row(
+            "SELECT player_name, score, coins, inventory, flags FROM world_player_state WHERE player_id=?1",
+            params![player_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(db_error)?;
+
+    let (mut name, mut score, mut coins, inv_s, flags_s) = existing.unwrap_or_else(|| {
+        ("Explorer".to_string(), 0, 0, "{}".to_string(), "{}".to_string())
+    });
+    if let Some(n) = player_name {
+        name = n;
+    }
+    let mut inv: Map<String, Value> = serde_json::from_str::<Value>(&inv_s)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut flags: Map<String, Value> = serde_json::from_str::<Value>(&flags_s)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    for op_val in ops {
+        let obj = op_val.as_object().ok_or_else(|| bad_request("Each state op must be an object"))?;
+        let kind = obj.get("op").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+        let key = obj
+            .get("key")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().chars().take(48).collect::<String>())
+            .unwrap_or_default();
+        if matches!(key.as_str(), "__proto__" | "prototype" | "constructor") {
+            return Err(bad_request("Invalid state key"));
+        }
+        match kind.as_str() {
+            "add_score" => {
+                let d = obj.get("value").and_then(Value::as_i64).unwrap_or(0).clamp(-100_000, 100_000);
+                score = (score + d).clamp(0, 10_000_000);
+            }
+            "add_coins" => {
+                let d = obj.get("value").and_then(Value::as_i64).unwrap_or(0).clamp(-100_000, 100_000);
+                coins = (coins + d).clamp(0, 10_000_000);
+            }
+            "add_item" => {
+                if key.is_empty() { return Err(bad_request("add_item requires key")); }
+                let d = obj.get("value").and_then(Value::as_i64).unwrap_or(1).clamp(1, 99);
+                let cur = inv.get(&key).and_then(Value::as_i64).unwrap_or(0);
+                if inv.len() < 64 || inv.contains_key(&key) {
+                    inv.insert(key, json!((cur + d).clamp(0, 9999)));
+                }
+            }
+            "remove_item" => {
+                if key.is_empty() { return Err(bad_request("remove_item requires key")); }
+                let d = obj.get("value").and_then(Value::as_i64).unwrap_or(1).clamp(1, 99);
+                let cur = inv.get(&key).and_then(Value::as_i64).unwrap_or(0);
+                let next = (cur - d).max(0);
+                if next == 0 { inv.remove(&key); } else { inv.insert(key, json!(next)); }
+            }
+            "set_flag" => {
+                if key.is_empty() { return Err(bad_request("set_flag requires key")); }
+                let v = obj.get("value").cloned().unwrap_or(Value::Bool(true));
+                if flags.len() < 64 || flags.contains_key(&key) {
+                    flags.insert(key, v);
+                }
+            }
+            "set_world" => {
+                if key.is_empty() { return Err(bad_request("set_world requires key")); }
+                let v = obj.get("value").cloned().unwrap_or(json!(0));
+                let vs = serde_json::to_string(&v).map_err(db_error)?;
+                if vs.len() > 256 { return Err(bad_request("World state value too large")); }
+                tx.execute(
+                    "INSERT INTO world_shared_state (world_key, val, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(world_key) DO UPDATE SET val=excluded.val, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                    params![key, vs, name, now_ms],
+                )
+                .map_err(db_error)?;
+            }
+            "inc_world" => {
+                if key.is_empty() { return Err(bad_request("inc_world requires key")); }
+                let d = obj.get("value").and_then(Value::as_f64).filter(|n| n.is_finite()).unwrap_or(1.0).clamp(-100_000.0, 100_000.0);
+                let cur_s: Option<String> = tx
+                    .query_row("SELECT val FROM world_shared_state WHERE world_key=?1", params![key], |r| r.get(0))
+                    .optional()
+                    .map_err(db_error)?;
+                let cur_n = cur_s
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let next_n = cur_n + d;
+                let vs = serde_json::to_string(&json!(next_n)).map_err(db_error)?;
+                tx.execute(
+                    "INSERT INTO world_shared_state (world_key, val, updated_by, updated_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(world_key) DO UPDATE SET val=excluded.val, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
+                    params![key, vs, name, now_ms],
+                )
+                .map_err(db_error)?;
+            }
+            _ => return Err(bad_request(format!("Unsupported state op: {kind}"))),
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO world_player_state (player_id, player_name, score, coins, inventory, flags, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(player_id) DO UPDATE SET
+           player_name=excluded.player_name, score=excluded.score, coins=excluded.coins,
+           inventory=excluded.inventory, flags=excluded.flags, updated_at=excluded.updated_at",
+        params![
+            player_id,
+            name,
+            score,
+            coins,
+            serde_json::to_string(&Value::Object(inv)).map_err(db_error)?,
+            serde_json::to_string(&Value::Object(flags)).map_err(db_error)?,
+            now_ms
+        ],
+    )
+    .map_err(db_error)?;
+
+    tx.commit().map_err(db_error)?;
+    let mut snap = read_world_state_snapshot(&db, Some(player_id))?;
+    snap["persisted"] = json!(state.builds.persistent);
+    Ok(Json(snap))
 }

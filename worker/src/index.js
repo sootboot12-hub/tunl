@@ -258,8 +258,12 @@ async function handleCoordProxy(request, url, config, fetchImpl) {
   }
 
   const subPath = url.pathname.slice('/a2a'.length) || '/';
-  const isWorldBuilds = subPath === '/v1/world/builds' || subPath === '/v1/world/builds/';
-  const targetBase = isWorldBuilds && config.upstreamWorldUrl
+  const isWorldApi =
+    subPath === '/v1/world/builds' ||
+    subPath === '/v1/world/builds/' ||
+    subPath === '/v1/world/state' ||
+    subPath === '/v1/world/state/';
+  const targetBase = isWorldApi && config.upstreamWorldUrl
     ? config.upstreamWorldUrl
     : config.upstreamCoordUrl;
   const useCustomCoord = Boolean(targetBase);

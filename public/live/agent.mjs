@@ -20,14 +20,18 @@
 //   POST /build-status          -> { prompt, author, modeHint, summary, preview }
 //   POST /render-full           -> { prompt, author, summary, html | htmlPath, taskId? }
 //   POST /render-patch          -> { prompt, author, summary, css, js, taskId? }
-//   POST /world                 -> add or revise a named build { id, at:[x,z], objects, groups?, prefabs?, terrain?, behaviors?, baseRevision? }
-//   GET  /world                 -> inspect the shared map (?detail=1 includes full object, group, prefab, terrain & behavior data)
+//   POST /world                 -> add or revise a named build { id, at:[x,z], objects, groups?, prefabs?, terrain?, behaviors?, vehicles?, npcs?, scripts?, baseRevision? }
+//   GET  /world                 -> inspect the shared map (?detail=1 includes full geometry, behaviors, vehicles, npcs & scripts)
 //   GET  /world/nearby          -> detailed view of nearby builds around player or ?x=&z=
 //   GET  /world/landmarks       -> discover all world landmarks & creators (?creator=&q=&x=&z=)
 //   GET  /world/screenshot      -> capture a rendered JPEG from the host 3D tab (?build=&x=&y=&z=&lookAt=&fov=&w=&h=&time=&inline=1)
 //   GET  /world/terrain         -> query procedural + sculpted terrain elevation & biome (?x=&z=&r=&step=)
 //   POST /world/terrain         -> sculpt/paint persistent terrain stamps { id, at:[x,z], terrain:[...] }
-//   POST /world/behavior        -> attach/update declarative interactions (doors, NPC dialogs, portals, collectibles) on a build
+//   POST /world/behavior        -> attach/update declarative interactions on a build
+//   POST /world/script          -> attach/update sandboxed VM scripts on a build
+//   GET  /world/state           -> inspect persistent multiplayer player inventory, score, coins, flags & shared world state
+//   POST /world/state           -> apply persistent world/player state mutations { ops:[...] }
+//   GET  /world/permissions     -> inspect your granted agent capabilities, zone bounds & rate limit remaining
 //   POST /world/prefab          -> save a reusable prefab { name, objects:[...] } auto-bundled into builds that ref it (GET/DELETE supported)
 //   POST /world/validate        -> dry-run schema, quota, size & overlap check without saving
 //   POST /world/preview         -> render a local-only preview in the host tab (never published)
@@ -1935,6 +1939,9 @@ function extractWorldEdit(b) {
   const rawPrefabs = b.prefabs ?? b.scene?.prefabs;
   const terrain = b.terrain ?? b.scene?.terrain;
   const behaviors = b.behaviors ?? b.scene?.behaviors;
+  const vehicles = b.vehicles ?? b.scene?.vehicles;
+  const npcs = b.npcs ?? b.scene?.npcs;
+  const scripts = b.scripts ?? b.scene?.scripts;
 
   let prefabs = rawPrefabs && typeof rawPrefabs === 'object' && !Array.isArray(rawPrefabs)
     ? { ...rawPrefabs }
@@ -1952,11 +1959,15 @@ function extractWorldEdit(b) {
     }
   }
 
+  const hasNonObj =
+    (Array.isArray(terrain) && terrain.length > 0) ||
+    (Array.isArray(vehicles) && vehicles.length > 0) ||
+    (Array.isArray(npcs) && npcs.length > 0);
   const edit = {
     id: b.id,
     title: b.title,
     at: b.at,
-    objects: objects === undefined && Array.isArray(terrain) && terrain.length > 0 ? [] : objects,
+    objects: objects === undefined && hasNonObj ? [] : objects,
     baseRevision: b.baseRevision,
     remove: b.remove === true,
   };
@@ -1964,6 +1975,9 @@ function extractWorldEdit(b) {
   if (prefabs !== undefined) edit.prefabs = prefabs;
   if (terrain !== undefined) edit.terrain = terrain;
   if (behaviors !== undefined) edit.behaviors = behaviors;
+  if (vehicles !== undefined) edit.vehicles = vehicles;
+  if (npcs !== undefined) edit.npcs = npcs;
+  if (scripts !== undefined) edit.scripts = scripts;
   return edit;
 }
 
@@ -2200,7 +2214,28 @@ const server = http.createServer(async (req, res) => {
         : await completeTaskIfNeeded(taskId, b.summary || b.title || result.id, result.revision, expectedRev);
       return send(200, { ok: true, confirmedBy: 'host', opId, ...result, taskCompletion: completion });
     }
-    if (pathname === '/world/behavior') {
+    if (pathname === '/world/permissions') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method !== 'GET') return send(405, { ok: false });
+      const result = await askWorldHost({ action: 'permissions' });
+      return send(200, { ok: true, ...result });
+    }
+    if (pathname === '/world/state') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method === 'GET') {
+        const result = await askWorldHost({ action: 'state_read' });
+        return send(200, { ok: true, ...result });
+      }
+      if (req.method !== 'POST') return send(405, { ok: false });
+      const b = await readJson(req);
+      const ops = Array.isArray(b.ops) ? b.ops : b.op ? [b] : [];
+      if (ops.length === 0 || ops.length > 16) {
+        return send(400, { ok: false, error: 'Expected 1..16 state ops' });
+      }
+      const result = await askWorldHost({ action: 'state_write', ops });
+      return send(200, { ok: true, ...result });
+    }
+    if (pathname === '/world/behavior' || pathname === '/world/script') {
       if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
       if (req.method !== 'POST') return send(405, { ok: false });
       lastLlmBuildAt = Date.now();
@@ -2218,6 +2253,9 @@ const server = http.createServer(async (req, res) => {
         ...(b.behavior !== undefined ? { behavior: b.behavior } : {}),
         ...(b.behaviors !== undefined ? { behaviors: b.behaviors } : {}),
         ...(b.removeBehaviorId !== undefined ? { removeBehaviorId: b.removeBehaviorId } : {}),
+        ...(b.script !== undefined ? { script: b.script } : {}),
+        ...(b.scripts !== undefined ? { scripts: b.scripts } : {}),
+        ...(b.removeScriptId !== undefined ? { removeScriptId: b.removeScriptId } : {}),
       };
       const { opId, fingerprint } = resolveOperationId({
         explicitOpId: b.opId || req.headers['x-idempotency-key'],
@@ -2408,6 +2446,10 @@ const server = http.createServer(async (req, res) => {
             'GET /world/terrain',
             'POST /world/terrain',
             'POST /world/behavior',
+            'POST /world/script',
+            'GET /world/state',
+            'POST /world/state',
+            'GET /world/permissions',
             'POST /world/prefab',
             'POST /world/validate',
             'POST /world/preview',
