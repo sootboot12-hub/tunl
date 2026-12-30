@@ -44,6 +44,7 @@ function getConfig(env) {
   const upstreamWsUrl = String(env?.UPSTREAM_WS_URL || '').trim();
   const upstreamGateUrl = String(env?.UPSTREAM_GATE_URL || '').trim().replace(/\/+$/, '');
   const upstreamCoordUrl = String(env?.UPSTREAM_COORD_URL || '').trim().replace(/\/+$/, '');
+  const upstreamWorldUrl = String(env?.UPSTREAM_WORLD_URL || '').trim().replace(/\/+$/, '');
   return {
     relayMode,
     supabaseHost,
@@ -52,6 +53,7 @@ function getConfig(env) {
     upstreamWsUrl,
     upstreamGateUrl,
     upstreamCoordUrl,
+    upstreamWorldUrl,
   };
 }
 
@@ -161,6 +163,7 @@ function buildHealthPayload(url, config) {
     vps_active: vpsActive,
     ws_url: buildPublicWsUrl(url, config.customWsUrl),
     ...(coordUrl ? { coord_url: coordUrl, snapshot_url: snapshotUrl } : {}),
+    ...(config.upstreamWorldUrl ? { world_url: config.upstreamWorldUrl } : {}),
   };
 }
 
@@ -255,16 +258,21 @@ async function handleCoordProxy(request, url, config, fetchImpl) {
   }
 
   const subPath = url.pathname.slice('/a2a'.length) || '/';
-  const useCustomCoord = Boolean(config.upstreamCoordUrl);
+  const isWorldBuilds = subPath === '/v1/world/builds' || subPath === '/v1/world/builds/';
+  const targetBase = isWorldBuilds && config.upstreamWorldUrl
+    ? config.upstreamWorldUrl
+    : config.upstreamCoordUrl;
+  const useCustomCoord = Boolean(targetBase);
+  const isSupabaseTarget = !useCustomCoord || targetBase.includes('.supabase.co');
   const upstream = useCustomCoord
-    ? new URL(`${config.upstreamCoordUrl}${subPath}${url.search}`)
+    ? new URL(`${targetBase}${subPath}${url.search}`)
     : new URL(`https://${config.supabaseHost}/functions/v1/a2a-relay${subPath}${url.search}`);
 
   const upstreamHeaders = buildUpstreamHeaders(request.headers, {
     isWebSocket: false,
-    apiKey: useCustomCoord ? '' : config.supabaseAnonKey,
+    apiKey: isSupabaseTarget ? config.supabaseAnonKey : '',
   });
-  if (!useCustomCoord && config.supabaseAnonKey) {
+  if (isSupabaseTarget && config.supabaseAnonKey) {
     upstreamHeaders.set('authorization', `Bearer ${config.supabaseAnonKey}`);
   }
 

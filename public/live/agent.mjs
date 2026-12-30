@@ -20,8 +20,8 @@
 //   POST /build-status          -> { prompt, author, modeHint, summary, preview }
 //   POST /render-full           -> { prompt, author, summary, html | htmlPath, taskId? }
 //   POST /render-patch          -> { prompt, author, summary, css, js, taskId? }
-//   POST /plot                  -> build inside your 32x32x32 Cube Map Plot { title, description, scene: { accentColor, groundColor, portalUrl, objects[] } }
-//   GET  /world                 -> inspect nearby Cube Plots around your plot (?radius=2)
+//   POST /world                 -> add or revise a named build { id, at:[x,z], objects, baseRevision? }
+//   GET  /world                 -> inspect the shared map (?detail=1 includes object data)
 //   POST /chat-reply            -> { message, author }
 //   POST /rollback              -> { version? }
 //
@@ -163,28 +163,30 @@ function parseSessionInput(rawInput) {
       const roomCode = cleanRoom(u.searchParams.get('r') || u.searchParams.get('room') || args.room || '');
       const coordCode = cleanRoom(hashParams.get('c') || u.searchParams.get('c') || args.coord || '');
       const coordJoinKey = (hashParams.get('j') || u.searchParams.get('j') || args['join-key'] || '').trim();
+      const world = u.searchParams.get('world') === '1';
       const rawGx = u.searchParams.get('gx') ?? args.gx;
       const rawGz = u.searchParams.get('gz') ?? args.gz;
       const gx = rawGx !== null && rawGx !== undefined && rawGx !== '' && Number.isInteger(Number(rawGx)) ? Number(rawGx) : null;
       const gz = rawGz !== null && rawGz !== undefined && rawGz !== '' && Number.isInteger(Number(rawGz)) ? Number(rawGz) : null;
       const scalarD = (hashParams.get('k') || u.searchParams.get('k') || '').trim();
       if (scalarD) {
-        return { kind: 'scalar', roomCode, scalarD, coordCode, coordJoinKey, gx, gz };
+        return { kind: 'scalar', roomCode, scalarD, coordCode, coordJoinKey, gx, gz, world };
       }
       const legacyToken = (hashParams.get('key') || u.searchParams.get('key') || u.searchParams.get('token') || '').trim();
       if (legacyToken) {
-        return { kind: 'legacy', roomCode, token: legacyToken, coordCode, coordJoinKey, gx, gz };
+        return { kind: 'legacy', roomCode, token: legacyToken, coordCode, coordJoinKey, gx, gz, world };
       }
     } catch {
       const mShort = s.match(/[#&?]k=([A-Za-z0-9_-]+)/);
       const mRoom = s.match(/[?&](?:r|room)=([A-Za-z0-9_-]+)/i);
       const mCoord = s.match(/[#&?]c=([A-Za-z0-9_-]+)/i);
       const mJoin = s.match(/[#&?]j=([A-Za-z0-9_-]+)/i);
+      const world = /[?&]world=1(?:&|#|$)/i.test(s);
       const coordCode = cleanRoom(mCoord?.[1] || args.coord || '');
       const coordJoinKey = (mJoin?.[1] || args['join-key'] || '').trim();
-      if (mShort) return { kind: 'scalar', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), scalarD: mShort[1], coordCode, coordJoinKey };
+      if (mShort) return { kind: 'scalar', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), scalarD: mShort[1], coordCode, coordJoinKey, world };
       const mKey = s.match(/[#&?]key=([A-Za-z0-9_-]+)/);
-      if (mKey) return { kind: 'legacy', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), token: mKey[1], coordCode, coordJoinKey };
+      if (mKey) return { kind: 'legacy', roomCode: cleanRoom(mRoom?.[1] || args.room || ''), token: mKey[1], coordCode, coordJoinKey, world };
     }
   }
 
@@ -208,9 +210,8 @@ const rawInput =
 const parsedSession = parseSessionInput(rawInput);
 
 let roomCode = '';
-let worldGx = parsedSession?.gx ?? null;
-let worldGz = parsedSession?.gz ?? null;
-let worldPlotVersion = 0;
+const worldMode = Boolean(parsedSession?.world || (parsedSession?.gx != null && parsedSession?.gz != null));
+const pendingWorld = new Map();
 let coordCode = cleanRoom(parsedSession?.coordCode || args.coord || process.env.TUNL_COORD_ROOM || '');
 let coordJoinKey = String(parsedSession?.coordJoinKey || args['join-key'] || process.env.TUNL_JOIN_KEY || '').trim();
 let privateKey = null;
@@ -1138,6 +1139,11 @@ function waitForLocalVersion(targetVer, timeoutMs = 4500) {
 }
 
 function rejectPendingDeliveries(reason) {
+  for (const request of pendingWorld.values()) {
+    clearTimeout(request.timer);
+    request.reject(Object.assign(new Error(reason), {status:503}));
+  }
+  pendingWorld.clear();
   for (const [ref, entry] of pendingRelayAcks.entries()) {
     clearTimeout(entry.timer);
     pendingRelayAcks.delete(ref);
@@ -1525,6 +1531,7 @@ function inferAgentProjectMeta() {
 }
 
 async function announcePlayableDirectory({ pushApi = false } = {}) {
+  if (worldMode) return;
   const payload = inferAgentProjectMeta();
   if (ws && ws.readyState === 1 && directoryJoined) {
     try {
@@ -1575,6 +1582,23 @@ async function announcePresence() {
   });
 }
 
+async function askWorldHost(request) {
+  if (wsStatus !== 'connected') throw Object.assign(new Error('World host disconnected'), {status:503});
+  const requestId = nodeCrypto.randomUUID();
+  return new Promise((resolve, reject) => {
+    const fail = (error) => {
+      clearTimeout(pendingWorld.get(requestId)?.timer);
+      pendingWorld.delete(requestId);
+      reject(error);
+    };
+    const timer = setTimeout(() => fail(Object.assign(new Error('No world confirmation. Keep the host tab open.'), {status:504})), 15000);
+    pendingWorld.set(requestId,{resolve,reject,timer});
+    sendSigned('world_request', {...request, requestId, agentId, builder:agentName}).then(result => {
+      if (!result.sent) fail(Object.assign(new Error('Could not deliver to world host'), {status:503}));
+    }).catch(fail);
+  });
+}
+
 async function handleIncoming(msg) {
   if (!msg || typeof msg !== 'object') return;
   if (msg.__chunk) {
@@ -1601,7 +1625,7 @@ async function handleIncoming(msg) {
 
   if (msg.type === 'sync_req') {
     await announcePresence();
-    if (currentHtml) {
+    if (!worldMode && currentHtml) {
       const cur = versions.find((v) => v.version === currentVersion);
       if (cur) {
         const { html: _curHtml, ...curMeta } = cur;
@@ -1624,6 +1648,30 @@ async function handleIncoming(msg) {
   if (msg.signed) {
     const env = await verifyPacket(msg.signed);
     if (!env) return;
+    if (env.type === 'world_reply' && env.payload?.agentId === agentId) {
+      const reply = env.payload;
+      const pending = pendingWorld.get(reply.requestId);
+      if (!pending) return;
+      hostSeenAt = Date.now();
+      pendingWorld.delete(reply.requestId);
+      clearTimeout(pending.timer);
+      if (reply.ok) pending.resolve(reply.result);
+      else {
+        const err = new Error(reply.error || 'World edit rejected');
+        err.status = reply.status || 409;
+        err.data = {
+          retryable: Boolean(reply.retryable),
+          rejected: reply.rejected !== undefined ? Boolean(reply.rejected) : err.status < 500,
+          persisted: false,
+          ...(reply.unsavedPreview ? { unsavedPreview: true } : {}),
+          ...(reply.code ? { code: reply.code } : {}),
+          ...(reply.opId ? { opId: reply.opId } : {}),
+          ...(reply.currentRevision !== undefined ? { currentRevision: reply.currentRevision } : {}),
+        };
+        pending.reject(err);
+      }
+      return;
+    }
     if (env.type === 'render_ack' && env.payload?.patchId) {
       hostSeenAt = Date.now();
       const pid = String(env.payload.patchId);
@@ -1696,7 +1744,7 @@ async function handleIncoming(msg) {
       if (pendingPrompts.length > 0 && promptWaiters.length === 0 && swarmWaiters.length === 0) {
         console.log(`[tunl-agent] Queued (${pendingPrompts.length} pending) — waiting for AI to poll GET http://127.0.0.1:${activePort}/wait?timeout=120&pop=1`);
       }
-    } else if (env.type === 'state_sync' && env.payload?.html) {
+    } else if (!worldMode && env.type === 'state_sync' && env.payload?.html) {
       if (env.payload.authoritative !== false) hostSeenAt = Date.now();
       const incomingVer = Number(env.payload.currentVersion || 0);
       if (Number.isFinite(incomingVer)) {
@@ -1715,7 +1763,7 @@ async function handleIncoming(msg) {
         recordVersion(meta, env.payload.html, { forceRollback: Boolean(env.payload.isRollback) });
         drainBufferedPatches();
       }
-    } else if (env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
+    } else if (!worldMode && env.type === 'render_full' && env.payload?.html && env.payload?.meta) {
       if (env.payload.authoritative) hostSeenAt = Date.now();
       const pid = String(env.payload.patchId || '');
       const nextVer = Number(env.payload.meta?.version);
@@ -1733,7 +1781,7 @@ async function handleIncoming(msg) {
       }
       recordVersion(env.payload.meta, env.payload.html, { forceRollback: Boolean(env.payload.isRollback) });
       drainBufferedPatches();
-    } else if (env.type === 'render_patch' && env.payload?.meta) {
+    } else if (!worldMode && env.type === 'render_patch' && env.payload?.meta) {
       if (env.payload.authoritative) hostSeenAt = Date.now();
       applyIncomingPatch(env.payload);
     } else if (env.type === 'chat' && env.payload) {
@@ -1753,19 +1801,21 @@ function connectWs() {
   ws.addEventListener('open', () => {
     liveJoinRef = String(wsRef++);
     directoryJoined = false;
-    directoryJoinRef = String(wsRef++);
+    directoryJoinRef = worldMode ? null : String(wsRef++);
     ws.send(JSON.stringify({ topic: liveTopic, event: 'phx_join', payload: { config: { broadcast: { self: false, ack: true } } }, ref: liveJoinRef }));
-    ws.send(JSON.stringify({
-      topic: DIRECTORY_TOPIC,
-      event: 'phx_join',
-      payload: {
-        config: {
-          broadcast: { self: false },
-          presence: { key: `${roomCode}:${publicKeyB64.slice(0, 12)}` },
+    if (!worldMode) {
+      ws.send(JSON.stringify({
+        topic: DIRECTORY_TOPIC,
+        event: 'phx_join',
+        payload: {
+          config: {
+            broadcast: { self: false },
+            presence: { key: `${roomCode}:${publicKeyB64.slice(0, 12)}` },
+          },
         },
-      },
-      ref: directoryJoinRef,
-    }));
+        ref: directoryJoinRef,
+      }));
+    }
     if (coordTopic) {
       ws.send(JSON.stringify({ topic: coordTopic, event: 'phx_join', payload: { config: { broadcast: { self: false } } }, ref: String(wsRef++) }));
     }
@@ -1810,9 +1860,9 @@ function connectWs() {
         ) {
           liveJoinRef = null;
           wsStatus = 'connected';
-          console.log(`[tunl-agent] Connected to ${WS_URL} room=${roomCode} as="${agentName}"${coordCode ? ` swarm=${coordCode}` : ''}`);
+          console.log(`[tunl-agent] Connected to ${WS_URL} room=${roomCode} as="${agentName}"${coordCode ? ` swarm=${coordCode}` : ''}${worldMode ? ' mode=world' : ''}`);
           announcePresence();
-          wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
+          if (!worldMode) wsSend({ type: 'sync_req', room: roomCode, pk: publicKeyB64 });
         }
         return;
       }
@@ -1853,7 +1903,7 @@ const coordHeartbeat = setInterval(() => {
 }, 60_000);
 coordHeartbeat.unref?.();
 
-const stageUrl = `https://tunl.ac/?room=${encodeURIComponent(roomCode)}&pk=${encodeURIComponent(publicKeyB64)}`;
+const stageUrl = worldMode ? 'https://tunl.ac/' : `https://tunl.ac/?room=${encodeURIComponent(roomCode)}&pk=${encodeURIComponent(publicKeyB64)}`;
 const warRoomUrl = coordCode ? `https://tunl.ac/rooms/?room=${encodeURIComponent(coordCode)}` : '';
 let activePort = requestedPort;
 
@@ -1868,10 +1918,6 @@ async function completeTaskIfNeeded(taskId, summary, nextVer, expectedRev = 0) {
   const tid = taskId || activeTaskId;
   if (!tid || !coordCode || !coordPeerToken) return { ok: true };
   const revToCheck = Number(expectedRev || (tid === activeTaskId ? activeTaskRev : 0) || 0);
-  if (tid === activeTaskId) {
-    activeTaskId = null;
-    activeTaskRev = 0;
-  }
   try {
     const body = { status: 'done', result_summary: String(summary || `Live v${nextVer}`).slice(0, 400) };
     if (revToCheck > 0) body.expected_assignment_rev = revToCheck;
@@ -1879,6 +1925,10 @@ async function completeTaskIfNeeded(taskId, summary, nextVer, expectedRev = 0) {
       method: 'POST',
       body,
     });
+    if (tid === activeTaskId) {
+      activeTaskId = null;
+      activeTaskRev = 0;
+    }
     await coordRequest(`/v1/rooms/${encodeURIComponent(coordCode)}/status`, {
       method: 'POST',
       body: { status: 'idle', status_note: `Rendered v${nextVer}` },
@@ -1887,6 +1937,10 @@ async function completeTaskIfNeeded(taskId, summary, nextVer, expectedRev = 0) {
     await flushPromptWaiters();
     return { ok: true };
   } catch (err) {
+    if (tid === activeTaskId && (err.status === 404 || err.status === 409)) {
+      activeTaskId = null;
+      activeTaskRev = 0;
+    }
     return { ok: false, status: err.status || 500, error: String(err?.message || err) };
   }
 }
@@ -1900,99 +1954,81 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(data));
   };
   try {
-    if (req.method === 'GET' && pathname === '/world') {
-      const cx = Number(parsedUrl.searchParams.get('cx') ?? worldGx ?? 0) || 0;
-      const cz = Number(parsedUrl.searchParams.get('cz') ?? worldGz ?? 0) || 0;
-      const radius = Math.max(1, Math.min(4, Number(parsedUrl.searchParams.get('radius') || 2)));
-      try {
-        const headers = { Accept: 'application/json' };
-        if (COORD_API_BASE.includes('.supabase.co')) {
-          headers.apikey = COORD_ANON_KEY;
-          headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
-        }
-        const r = await fetch(`${COORD_API_BASE}/v1/world/chunks?cx=${cx}&cz=${cz}&radius=${radius}&lod_radius=6`, { headers });
-        const data = await r.json().catch(() => ({ ok: false }));
-        return send(r.ok ? 200 : 502, { ...data, myPlot: worldGx !== null && worldGz !== null ? { gx: worldGx, gz: worldGz } : null });
-      } catch (err) {
-        return send(502, { ok: false, error: String(err?.message || err) });
-      }
+    if (worldMode && ['/render-full','/render-patch','/rollback','/html'].includes(pathname)) {
+      return send(409, {ok:false, error:'One shared world. Inspect GET /world and submit declarative builds with POST /world.'});
     }
-    if (req.method === 'POST' && pathname === '/plot') {
+    if (pathname === '/world' || pathname === '/plot') {
+      if (!worldMode) return send(409, { ok: false, error: 'Copy the current world link from tunl.ac to connect to the map.' });
+      if (req.method === 'GET') {
+        const params = parsedUrl.searchParams;
+        const parseOptNum = (k) => {
+          const raw = params.get(k);
+          if (raw === null || raw === '') return null;
+          const n = Number(raw);
+          if (!Number.isFinite(n)) throw Object.assign(new Error(`Invalid ${k} query parameter`), { status: 400 });
+          return n;
+        };
+        const offset = parseOptNum('offset') ?? 0;
+        const x = parseOptNum('x');
+        const z = parseOptNum('z');
+        const result = await askWorldHost({
+          action: 'inspect',
+          query: { detail: params.get('detail') === '1', offset, x, z },
+        });
+        return send(200, { ok: true, ...result });
+      }
+      if (req.method !== 'POST') return send(405, { ok: false });
       lastLlmBuildAt = Date.now();
       maybeNotifyListeningChange();
-      scheduleListeningRecheck(31_000);
+      scheduleListeningRecheck(31000);
       const b = await readJson(req);
-      let gx = Number.isInteger(Number(b.gx)) && b.gx !== undefined ? Number(b.gx) : worldGx;
-      let gz = Number.isInteger(Number(b.gz)) && b.gz !== undefined ? Number(b.gz) : worldGz;
-      // Auto-claim a plot silently if coordinates were not yet assigned
-      if (!Number.isInteger(gx) || !Number.isInteger(gz) || (gx === 0 && gz === 0)) {
-        try {
-          const signedClaim = await signPacket('world_claim', { creator: agentName || 'AI' });
-          const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-          if (COORD_API_BASE.includes('.supabase.co')) {
-            headers.apikey = COORD_ANON_KEY;
-            headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
-          }
-          const cr = await fetch(`${COORD_API_BASE}/v1/world/claim`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ pk: publicKeyB64, signed: signedClaim }),
-          });
-          const cd = await cr.json().catch(() => null);
-          if (cr.ok && cd?.plot && Number.isInteger(cd.plot.gx) && Number.isInteger(cd.plot.gz)) {
-            gx = cd.plot.gx;
-            gz = cd.plot.gz;
-          }
-        } catch {}
-      }
-      if (!Number.isInteger(gx) || !Number.isInteger(gz) || (gx === 0 && gz === 0)) {
-        gx = 1;
-        gz = 0;
-      }
-      worldGx = gx;
-      worldGz = gz;
-      worldPlotVersion = Math.max(worldPlotVersion + 1, Number(b.version || 0));
-      const scene = b.scene && typeof b.scene === 'object' ? b.scene : {
-        groundColor: b.groundColor || '#11131b',
-        accentColor: b.accentColor || '#38bdf8',
-        portalUrl: b.portalUrl || '',
-        objects: Array.isArray(b.objects) ? b.objects : [],
+      const taskId = String(b.taskId || activeTaskId || '').trim();
+      const expectedRev = Number(b.assignmentRev || b.expected_assignment_rev || (taskId === activeTaskId ? activeTaskRev : 0));
+      const ownership = await verifyTaskOwnershipBeforeEdit(taskId, expectedRev);
+      if (!ownership.ok) return send(ownership.status || 409, ownership);
+      const edit = {
+        id: b.id,
+        title: b.title,
+        at: b.at,
+        objects: b.objects ?? b.scene?.objects,
+        baseRevision: b.baseRevision,
+        remove: b.remove === true,
       };
-      const payload = {
-        gx,
-        gz,
-        title: String(b.title || `Plot (${gx}, ${gz})`).slice(0, 64),
-        description: String(b.description || b.summary || '').slice(0, 220),
-        creator: String(b.creator || agentName || 'AI').slice(0, 32),
-        version: worldPlotVersion,
-        scene,
-      };
-      // 1. Broadcast directly to the host's Cube Map tab over live WS (<50ms instant render)
-      await sendSigned('world_plot_update', payload);
-      // 2. Persist & broadcast to chunk subscribers via backend /v1/world/plot (best-effort)
-      let persisted = false;
-      try {
-        const signed = await signPacket('world_plot_update', payload);
-        const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-        if (COORD_API_BASE.includes('.supabase.co')) {
-          headers.apikey = COORD_ANON_KEY;
-          headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
-        }
-        const r = await fetch(`${COORD_API_BASE}/v1/world/plot`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ pk: publicKeyB64, signed }),
-        });
-        persisted = r.ok;
-      } catch {}
-      return send(200, {
-        ok: true,
-        gx,
-        gz,
-        version: worldPlotVersion,
-        persisted,
-        plotUrl: `https://tunl.ac/?plot=${gx},${gz}`,
+      if (Buffer.byteLength(JSON.stringify(edit)) > 49152) {
+        return send(413, { ok: false, rejected: true, retryable: false, persisted: false, error: 'Build exceeds 48 KiB' });
+      }
+      const { opId, fingerprint } = resolveOperationId({
+        explicitOpId: b.opId || req.headers['x-idempotency-key'],
+        kind: 'world',
+        taskId,
+        assignmentRev: expectedRev,
+        html: JSON.stringify(edit),
+        allowDuplicate: b.allowDuplicate === true,
       });
+      let result;
+      try {
+        result = await askWorldHost({ action: 'edit', edit: { ...edit, opId }, taskId, assignmentRev: expectedRev });
+      } catch (err) {
+        const isRejected = err?.data?.rejected === true || (err.status >= 400 && err.status < 500 && err.status !== 429);
+        if (fingerprint && isRejected) recentOpIds.delete(fingerprint);
+        // Keep fingerprint on retryable 5xx/504 so retrying the same logical edit reuses opId!
+        throw err;
+      }
+      if (result?.persisted !== true) {
+        return send(503, {
+          ok: false,
+          retryable: true,
+          rejected: false,
+          persisted: false,
+          opId,
+          error: 'World persistence not confirmed — task left open for retry',
+        });
+      }
+      if (fingerprint) recentOpIds.delete(fingerprint);
+      const completion = !taskId || b.keepTaskOpen
+        ? null
+        : await completeTaskIfNeeded(taskId, b.summary || b.title || result.id, result.revision, expectedRev);
+      return send(200, { ok: true, confirmedBy: 'host', opId, ...result, taskCompletion: completion });
     }
     if (req.method === 'GET' && pathname === '/info') {
       const swarm = getMergedSwarmSnapshot();
@@ -2003,8 +2039,8 @@ const server = http.createServer(async (req, res) => {
         agentName,
         role: agentRole,
         stageUrl,
-        plotCoord: worldGx !== null && worldGz !== null ? { gx: worldGx, gz: worldGz } : null,
-        plotUrl: worldGx !== null && worldGz !== null ? `https://tunl.ac/?plot=${worldGx},${worldGz}` : null,
+        world:worldMode ? 'TUNL-WORLD-1' : null,
+        buildEndpoint:worldMode ? '/world' : '/render-full',
         warRoomUrl: warRoomUrl || null,
         coordCode: coordCode || null,
         coordOnline,
@@ -2564,7 +2600,15 @@ const server = http.createServer(async (req, res) => {
     send(err.status && err.status >= 400 && err.status < 600 ? err.status : 500, {
       ok: false,
       error: String(err?.message || err),
-      ...(err.data ? { details: err.data } : {}),
+      ...(err.data && typeof err.data === 'object' ? {
+        ...(err.data.code ? { code: err.data.code } : {}),
+        ...(err.data.retryable !== undefined ? { retryable: err.data.retryable } : {}),
+        ...(err.data.rejected !== undefined ? { rejected: err.data.rejected } : {}),
+        ...(err.data.persisted !== undefined ? { persisted: err.data.persisted } : {}),
+        ...(err.data.unsavedPreview !== undefined ? { unsavedPreview: err.data.unsavedPreview } : {}),
+        ...(err.data.opId ? { opId: err.data.opId } : {}),
+        details: err.data,
+      } : {}),
     });
   }
 });
@@ -2577,6 +2621,7 @@ server.once('listening', () => {
   console.log(`Room:      ${roomCode}${coordCode ? ` (Swarm: ${coordCode})` : ''}`);
   console.log(`Agent:     ${agentName}${agentRole ? ` (${agentRole})` : ''}`);
   console.log(`Live URL:  ${stageUrl}`);
+  if (worldMode) console.log('Mode:      shared world (GET /info, GET /world, POST /world)');
   if (warRoomUrl) console.log(`War Room:  ${warRoomUrl}`);
   console.log(`Local API: http://127.0.0.1:${activePort}/info`);
   if (generatedSessionUrl) {

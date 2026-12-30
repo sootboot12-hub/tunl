@@ -1,0 +1,1048 @@
+// One map for every session. Store original signed packets so late joiners
+// verify the same data as live clients, with strict schema validation,
+// atomic consecutive revision checks, idempotent content-hash retries,
+// and a monotonic change cursor covering updates, moves, and deletions.
+use crate::{live_cache::verify_p256_packet, playable::is_valid_p256_pk, AppState};
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    Json,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+const MAX_SIGNED_BODY_BYTES: usize = 49_152;
+const MAX_OBJECTS: usize = 48;
+const MAX_SCULTA_MESHES: usize = 8;
+const MAX_POINT_LIGHTS: usize = 1;
+const MAX_SCULTA_PIPE_LEN: usize = 8_000;
+
+const ALLOWED_TYPES: &[&str] = &[
+    "box",
+    "roundedbox",
+    "sphere",
+    "cylinder",
+    "cone",
+    "torus",
+    "torusknot",
+    "octahedron",
+    "icosahedron",
+    "dodecahedron",
+    "capsule",
+    "plane",
+    "ring",
+    "sculta",
+    "pointlight",
+];
+
+const ALLOWED_MATERIALS: &[&str] = &[
+    "moss_stone",
+    "stone",
+    "wood",
+    "metal",
+    "sand",
+    "concrete",
+    "lava",
+    "water",
+];
+
+const ALLOWED_ANIM_KINDS: &[&str] = &["spin", "bob", "bounce", "orbit", "sway", "pulse"];
+
+const ALLOWED_PAYLOAD_KEYS: &[&str] = &[
+    "id",
+    "builder",
+    "at",
+    "revision",
+    "opId",
+    "title",
+    "objects",
+    "removed",
+];
+
+const ALLOWED_OBJECT_KEYS: &[&str] = &[
+    "type",
+    "pos",
+    "rot",
+    "scale",
+    "pipe",
+    "color",
+    "emissive",
+    "material",
+    "emissiveIntensity",
+    "metalness",
+    "roughness",
+    "opacity",
+    "wireframe",
+    "distance",
+    "intensity",
+    "anim",
+];
+
+const ALLOWED_ANIM_KEYS: &[&str] = &["kind", "axis", "speed", "amp", "radius", "bob"];
+
+pub struct Builds {
+    db: Mutex<Connection>,
+    persistent: bool,
+}
+
+impl Builds {
+    pub fn new(path: Option<PathBuf>) -> Result<Self, String> {
+        let persistent = path.is_some();
+        let mut db = if let Some(mut path) = path {
+            if path.extension().is_some_and(|ext| ext == "json") {
+                path.set_extension("db");
+            }
+            Connection::open(path)
+        } else {
+            Connection::open_in_memory()
+        }
+        .map_err(|e| e.to_string())?;
+
+        db.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS world_builds (
+              seq INTEGER PRIMARY KEY AUTOINCREMENT,
+              pk TEXT NOT NULL,
+              builder TEXT NOT NULL,
+              build_id TEXT NOT NULL,
+              revision INTEGER NOT NULL,
+              op TEXT NOT NULL,
+              content_hash TEXT NOT NULL DEFAULT '',
+              at_x REAL NOT NULL DEFAULT 0,
+              at_z REAL NOT NULL DEFAULT 0,
+              prev_at_x REAL NOT NULL DEFAULT 0,
+              prev_at_z REAL NOT NULL DEFAULT 0,
+              removed INTEGER NOT NULL DEFAULT 0,
+              title TEXT NOT NULL DEFAULT '',
+              packet TEXT NOT NULL,
+              UNIQUE(pk, builder, build_id)
+            );
+            CREATE TABLE IF NOT EXISTS world_builds_cursor (
+              id INTEGER PRIMARY KEY CHECK(id = 1),
+              last_seq INTEGER NOT NULL
+            );",
+        )
+        .map_err(|e| e.to_string())?;
+
+        migrate_existing_schema(&mut db)?;
+
+        db.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_world_builds_at ON world_builds(at_x, at_z);
+             CREATE INDEX IF NOT EXISTS idx_world_builds_prev_at ON world_builds(prev_at_x, prev_at_z);",
+        )
+        .map_err(|e| e.to_string())?;
+
+        Ok(Self {
+            db: Mutex::new(db),
+            persistent,
+        })
+    }
+}
+
+fn migrate_existing_schema(db: &mut Connection) -> Result<(), String> {
+    let mut existing_cols = Vec::new();
+    {
+        let mut stmt = db
+            .prepare("PRAGMA table_info(world_builds)")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?;
+        for r in rows {
+            existing_cols.push(r.map_err(|e| e.to_string())?);
+        }
+    }
+
+    let additions = [
+        ("content_hash", "TEXT NOT NULL DEFAULT ''"),
+        ("at_x", "REAL NOT NULL DEFAULT 0"),
+        ("at_z", "REAL NOT NULL DEFAULT 0"),
+        ("prev_at_x", "REAL NOT NULL DEFAULT 0"),
+        ("prev_at_z", "REAL NOT NULL DEFAULT 0"),
+        ("removed", "INTEGER NOT NULL DEFAULT 0"),
+        ("title", "TEXT NOT NULL DEFAULT ''"),
+    ];
+    for (col, def) in additions {
+        if !existing_cols.iter().any(|c| c == col) {
+            db.execute(
+                &format!("ALTER TABLE world_builds ADD COLUMN {col} {def}"),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+
+    // Backfill content_hash / spatial coordinates for any rows written before schema upgrade.
+    let rows_to_backfill: Vec<(String, String, String, String)> = {
+        let mut stmt = db
+            .prepare("SELECT pk, builder, build_id, packet FROM world_builds WHERE content_hash = ''")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        out
+    };
+
+    if !rows_to_backfill.is_empty() {
+        let tx = db.transaction().map_err(|e| e.to_string())?;
+        for (pk, builder, build_id, packet) in rows_to_backfill {
+            if let Ok(pkt) = serde_json::from_str::<Value>(&packet) {
+                if let Some(body) = pkt["signed"]["body"].as_str() {
+                    if let Ok(env) = serde_json::from_str::<Value>(body) {
+                        if let Ok(parsed) = validate_build_envelope(&env) {
+                            tx.execute(
+                                "UPDATE world_builds SET content_hash=?1, at_x=?2, at_z=?3, prev_at_x=?2, prev_at_z=?3, removed=?4, title=?5 WHERE pk=?6 AND builder=?7 AND build_id=?8",
+                                params![
+                                    parsed.content_hash,
+                                    parsed.at_x,
+                                    parsed.at_z,
+                                    if parsed.removed { 1i64 } else { 0i64 },
+                                    parsed.title,
+                                    pk,
+                                    builder,
+                                    build_id
+                                ],
+                            )
+                            .map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+
+    // Initialize or synchronize monotonic change cursor.
+    let max_seq: i64 = db
+        .query_row("SELECT COALESCE(MAX(seq), 0) FROM world_builds", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO world_builds_cursor (id, last_seq) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET last_seq = MAX(last_seq, excluded.last_seq)",
+        params![max_seq],
+    )
+    .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+type Reply = Result<Json<Value>, (StatusCode, Json<Value>)>;
+
+fn db_error<E>(_: E) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"ok": false, "error": "World storage unavailable"})),
+    )
+}
+
+fn bad_request(msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"ok": false, "error": msg.into()})),
+    )
+}
+
+fn conflict(code: &str, msg: &str, current_revision: Option<i64>) -> (StatusCode, Json<Value>) {
+    let mut body = json!({
+        "ok": false,
+        "code": code,
+        "error": msg,
+    });
+    if let Some(rev) = current_revision {
+        body["currentRevision"] = json!(rev);
+    }
+    (StatusCode::CONFLICT, Json(body))
+}
+
+fn is_hex_color(s: &str) -> bool {
+    s.len() == 7
+        && s.as_bytes()[0] == b'#'
+        && s.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn check_finite_range(v: &Value, lo: f64, hi: f64, field: &str) -> Result<f64, String> {
+    let n = v
+        .as_f64()
+        .ok_or_else(|| format!("Invalid {field}: expected finite number"))?;
+    if !n.is_finite() || n < lo || n > hi {
+        return Err(format!("Invalid {field}: out of bounds [{lo}, {hi}]"));
+    }
+    Ok(if n == 0.0 { 0.0 } else { n })
+}
+
+fn check_vector(v: &Value, bounds: &[(f64, f64)], field: &str) -> Result<Vec<f64>, String> {
+    let arr = v
+        .as_array()
+        .ok_or_else(|| format!("Invalid {field}: expected array"))?;
+    if arr.len() != bounds.len() {
+        return Err(format!("Invalid {field}: expected length {}", bounds.len()));
+    }
+    let mut out = Vec::with_capacity(bounds.len());
+    for (item, &(lo, hi)) in arr.iter().zip(bounds.iter()) {
+        out.push(check_finite_range(item, lo, hi, field)?);
+    }
+    Ok(out)
+}
+
+fn canonicalize_number(n: f64) -> String {
+    if n == 0.0 {
+        return "0".to_string();
+    }
+    if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 {
+        return (n as i64).to_string();
+    }
+    serde_json::to_string(&n).unwrap_or_else(|_| "0".to_string())
+}
+
+fn write_canonical_json(val: &Value, out: &mut String) {
+    match val {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(num) => {
+            if let Some(i) = num.as_i64() {
+                out.push_str(&i.to_string());
+            } else if let Some(u) = num.as_u64() {
+                out.push_str(&u.to_string());
+            } else if let Some(f) = num.as_f64() {
+                out.push_str(&canonicalize_number(f));
+            } else {
+                out.push_str("0");
+            }
+        }
+        Value::String(s) => {
+            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
+        }
+        Value::Array(arr) => {
+            out.push('[');
+            for (i, item) in arr.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            let sorted: BTreeMap<&String, &Value> = map.iter().collect();
+            out.push('{');
+            for (i, (k, v)) in sorted.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(k).unwrap_or_else(|_| "\"\"".to_string()));
+                out.push(':');
+                write_canonical_json(v, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+fn sha256_canonical_json(val: &Value) -> String {
+    let mut s = String::new();
+    write_canonical_json(val, &mut s);
+    let mut hasher = Sha256::new();
+    hasher.update(s.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+struct ValidatedBuild {
+    id: String,
+    builder: String,
+    revision: i64,
+    op_id: String,
+    at_x: f64,
+    at_z: f64,
+    removed: bool,
+    title: String,
+    content_hash: String,
+}
+
+fn validate_build_envelope(env: &Value) -> Result<ValidatedBuild, String> {
+    if env.get("type").and_then(Value::as_str) != Some("world_build_v1") {
+        return Err("Expected world_build_v1 envelope".to_string());
+    }
+    let build = env
+        .get("payload")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "Missing build payload".to_string())?;
+
+    for k in build.keys() {
+        if !ALLOWED_PAYLOAD_KEYS.contains(&k.as_str()) {
+            return Err(format!("Unsupported build field: {k}"));
+        }
+    }
+
+    let id = build
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Invalid build id".to_string())?;
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    {
+        return Err("Use a short build id with letters, numbers, _ or -".to_string());
+    }
+
+    let builder = build
+        .get("builder")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Invalid builder".to_string())?;
+    if builder.trim().is_empty() || builder.encode_utf16().count() > 32 {
+        return Err("Invalid builder".to_string());
+    }
+
+    let op_id = build
+        .get("opId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Invalid operation id".to_string())?;
+    if op_id.is_empty()
+        || op_id.len() > 96
+        || !op_id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || c == b'-')
+    {
+        return Err("Invalid operation id".to_string());
+    }
+
+    let rev_val = build
+        .get("revision")
+        .ok_or_else(|| "Invalid revision".to_string())?;
+    let revision = rev_val
+        .as_i64()
+        .filter(|&r| (1..=9_007_199_254_740_991).contains(&r))
+        .ok_or_else(|| "Invalid revision".to_string())?;
+
+    let at_vec = check_vector(
+        build.get("at").ok_or_else(|| "Missing map anchor".to_string())?,
+        &[(-19_000.0, 19_000.0), (-19_000.0, 19_000.0)],
+        "map anchor [x,z]",
+    )?;
+
+    let removed = match build.get("removed") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        _ => return Err("Invalid removed flag".to_string()),
+    };
+
+    let title = match build.get("title") {
+        None => id.to_string(),
+        Some(Value::String(s)) => {
+            if s.encode_utf16().count() > 64 {
+                return Err("Title exceeds 64 characters".to_string());
+            }
+            s.clone()
+        }
+        _ => return Err("Invalid title".to_string()),
+    };
+
+    let raw_objects = build
+        .get("objects")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Expected objects array".to_string())?;
+    if raw_objects.len() > MAX_OBJECTS {
+        return Err("Expected up to 48 objects per build".to_string());
+    }
+    if removed {
+        if !raw_objects.is_empty() {
+            return Err("Removed build must not contain objects".to_string());
+        }
+    } else if raw_objects.is_empty() {
+        return Err("Empty build. Use remove to delete an existing build.".to_string());
+    }
+
+    let mut lights = 0usize;
+    let mut meshes = 0usize;
+    let mut canonical_objects = Vec::with_capacity(raw_objects.len());
+
+    for obj_val in raw_objects {
+        let obj = obj_val
+            .as_object()
+            .ok_or_else(|| "Each build object must be a JSON object".to_string())?;
+        for k in obj.keys() {
+            if !ALLOWED_OBJECT_KEYS.contains(&k.as_str()) {
+                return Err(format!("Unsupported object property: {k}"));
+            }
+        }
+
+        let raw_type = obj
+            .get("type")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Missing object type".to_string())?;
+        let obj_type = raw_type.to_ascii_lowercase();
+        if !ALLOWED_TYPES.contains(&obj_type.as_str()) {
+            return Err(format!("Unsupported world object {raw_type}"));
+        }
+
+        let pos = check_vector(
+            obj.get("pos").ok_or_else(|| "Missing object position".to_string())?,
+            &[(-32.0, 32.0), (0.0, 64.0), (-32.0, 32.0)],
+            "position",
+        )?;
+
+        let mut clean = Map::new();
+        clean.insert("type".to_string(), json!(obj_type));
+        clean.insert("pos".to_string(), json!(pos));
+
+        if let Some(rot_val) = obj.get("rot") {
+            let rot = check_vector(
+                rot_val,
+                &[(-360.0, 360.0), (-360.0, 360.0), (-360.0, 360.0)],
+                "rotation",
+            )?;
+            clean.insert("rot".to_string(), json!(rot));
+        }
+
+        if let Some(scale_val) = obj.get("scale") {
+            let scale = check_vector(
+                scale_val,
+                &[(0.05, 16.0), (0.05, 24.0), (0.05, 16.0)],
+                "scale",
+            )?;
+            clean.insert("scale".to_string(), json!(scale));
+        }
+
+        if obj_type == "pointlight" {
+            lights += 1;
+            if lights > MAX_POINT_LIGHTS {
+                return Err("One light per build".to_string());
+            }
+        }
+
+        if obj_type == "sculta" {
+            meshes += 1;
+            if meshes > MAX_SCULTA_MESHES {
+                return Err("Up to 8 Sculta meshes per build".to_string());
+            }
+            let pipe = obj
+                .get("pipe")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Sculta mesh requires pipe string".to_string())?;
+            let pipe_len = pipe.encode_utf16().count();
+            if pipe.trim().is_empty() || pipe_len > MAX_SCULTA_PIPE_LEN {
+                return Err("Invalid Sculta mesh or quota".to_string());
+            }
+            clean.insert("pipe".to_string(), json!(pipe));
+        } else if obj.contains_key("pipe") {
+            return Err("Only sculta objects may include pipe".to_string());
+        }
+
+        for color_key in ["color", "emissive"] {
+            if let Some(v) = obj.get(color_key) {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| format!("Invalid {color_key}"))?;
+                if !is_hex_color(s) {
+                    return Err(format!("Invalid {color_key}: expected #rrggbb"));
+                }
+                clean.insert(color_key.to_string(), json!(s.to_ascii_lowercase()));
+            }
+        }
+
+        if let Some(mat_val) = obj.get("material") {
+            let s = mat_val
+                .as_str()
+                .ok_or_else(|| "Invalid material".to_string())?;
+            let lower = s.to_ascii_lowercase();
+            if !ALLOWED_MATERIALS.contains(&lower.as_str()) {
+                return Err(format!("Unsupported material: {s}"));
+            }
+            clean.insert("material".to_string(), json!(lower));
+        }
+
+        let numeric_bounds = [
+            ("emissiveIntensity", 0.0, 4.0),
+            ("metalness", 0.0, 1.0),
+            ("roughness", 0.0, 1.0),
+            ("opacity", 0.1, 1.0),
+            ("intensity", 0.1, 8.0),
+            ("distance", 2.0, 24.0),
+        ];
+        for (field, lo, hi) in numeric_bounds {
+            if let Some(v) = obj.get(field) {
+                let n = check_finite_range(v, lo, hi, field)?;
+                clean.insert(field.to_string(), json!(n));
+            }
+        }
+
+        if let Some(wf) = obj.get("wireframe") {
+            let b = wf
+                .as_bool()
+                .ok_or_else(|| "Invalid wireframe flag".to_string())?;
+            if b {
+                clean.insert("wireframe".to_string(), json!(true));
+            }
+        }
+
+        if let Some(anim_val) = obj.get("anim") {
+            let anim = anim_val
+                .as_object()
+                .ok_or_else(|| "Invalid anim object".to_string())?;
+            for k in anim.keys() {
+                if !ALLOWED_ANIM_KEYS.contains(&k.as_str()) {
+                    return Err(format!("Unsupported anim property: {k}"));
+                }
+            }
+            let raw_kind = anim
+                .get("kind")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Missing anim.kind".to_string())?;
+            let kind = raw_kind.to_ascii_lowercase();
+            if !ALLOWED_ANIM_KINDS.contains(&kind.as_str()) {
+                return Err(format!("Unsupported anim.kind: {raw_kind}"));
+            }
+            let mut clean_anim = Map::new();
+            clean_anim.insert("kind".to_string(), json!(kind));
+
+            let axis = match anim.get("axis") {
+                None => "y".to_string(),
+                Some(Value::String(s)) => {
+                    let lower = s.to_ascii_lowercase();
+                    if !matches!(lower.as_str(), "x" | "y" | "z") {
+                        return Err("Invalid anim.axis: expected x, y, or z".to_string());
+                    }
+                    lower
+                }
+                _ => return Err("Invalid anim.axis".to_string()),
+            };
+            clean_anim.insert("axis".to_string(), json!(axis));
+
+            let anim_bounds = [
+                ("speed", -6.0, 6.0),
+                ("amp", 0.0, 4.0),
+                ("radius", 0.5, 12.0),
+                ("bob", 0.0, 3.0),
+            ];
+            for (field, lo, hi) in anim_bounds {
+                if let Some(v) = anim.get(field) {
+                    let n = check_finite_range(v, lo, hi, &format!("anim.{field}"))?;
+                    clean_anim.insert(field.to_string(), json!(n));
+                }
+            }
+            clean.insert("anim".to_string(), Value::Object(clean_anim));
+        }
+
+        canonical_objects.push(Value::Object(clean));
+    }
+
+    let canonical_payload = json!({
+        "id": id,
+        "builder": builder,
+        "at": [at_vec[0], at_vec[1]],
+        "revision": revision,
+        "opId": op_id,
+        "title": title,
+        "objects": canonical_objects,
+        "removed": removed,
+    });
+
+    Ok(ValidatedBuild {
+        id: id.to_string(),
+        builder: builder.to_string(),
+        revision,
+        op_id: op_id.to_string(),
+        at_x: at_vec[0],
+        at_z: at_vec[1],
+        removed,
+        title,
+        content_hash: sha256_canonical_json(&canonical_payload),
+    })
+}
+
+#[derive(Deserialize)]
+pub struct Page {
+    after: Option<i64>,
+    limit: Option<usize>,
+    x: Option<f64>,
+    z: Option<f64>,
+    radius: Option<f64>,
+    summary: Option<u8>,
+    pk: Option<String>,
+    builder: Option<String>,
+    id: Option<String>,
+}
+
+pub async fn list(State(state): State<Arc<AppState>>, Query(q): Query<Page>) -> Reply {
+    let after = q.after.unwrap_or(0);
+    if after < 0 {
+        return Err(bad_request("Invalid cursor"));
+    }
+    let limit = q.limit.unwrap_or(50).clamp(1, 100);
+    let query_limit = (limit + 1) as i64;
+
+    if q.x.is_some() != q.z.is_some() {
+        return Err(bad_request("Both x and z are required for spatial queries"));
+    }
+    let spatial = if let (Some(x), Some(z)) = (q.x, q.z) {
+        if !x.is_finite() || !z.is_finite() || x.abs() > 19_000.0 || z.abs() > 19_000.0 {
+            return Err(bad_request("Invalid spatial coordinates"));
+        }
+        let r = q.radius.unwrap_or(300.0);
+        if !r.is_finite() || r <= 0.0 || r > 2000.0 {
+            return Err(bad_request("Invalid spatial radius"));
+        }
+        Some((x - r, x + r, z - r, z + r))
+    } else {
+        None
+    };
+
+    let db = state.builds.db.lock().map_err(db_error)?;
+    let latest_seq: i64 = db
+        .query_row("SELECT last_seq FROM world_builds_cursor WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or(0);
+
+    // Single-key fetch for reconciling an already-known build moved outside the spatial radius.
+    if let (Some(pk), Some(builder), Some(id)) = (q.pk.as_deref(), q.builder.as_deref(), q.id.as_deref()) {
+        let found: Option<(i64, String)> = db
+            .query_row(
+                "SELECT seq, packet FROM world_builds WHERE pk=?1 AND builder=?2 AND build_id=?3",
+                params![pk, builder, id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let mut items = Vec::new();
+        if let Some((seq, packet)) = found {
+            let mut val = serde_json::from_str::<Value>(&packet).map_err(db_error)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("seq".to_string(), json!(seq));
+            }
+            items.push(val);
+        }
+        return Ok(Json(json!({
+            "ok": true,
+            "items": items,
+            "next": Value::Null,
+            "cursor": latest_seq,
+            "latestSeq": latest_seq,
+        })));
+    }
+
+    // Lightweight metadata summary for Map -> Visit directory without downloading objects.
+    if q.summary == Some(1) {
+        let mut stmt = db
+            .prepare(
+                "SELECT seq, pk, builder, build_id, title, at_x, at_z, revision, removed
+                 FROM world_builds
+                 WHERE seq > ?1
+                 ORDER BY seq ASC
+                 LIMIT ?2",
+            )
+            .map_err(db_error)?;
+        let mut rows = stmt.query(params![after, query_limit]).map_err(db_error)?;
+        let mut items = Vec::new();
+        let mut last_seq = after;
+        let mut has_more = false;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            if items.len() >= limit {
+                has_more = true;
+                break;
+            }
+            last_seq = row.get(0).map_err(db_error)?;
+            let pk: String = row.get(1).map_err(db_error)?;
+            let builder: String = row.get(2).map_err(db_error)?;
+            let id: String = row.get(3).map_err(db_error)?;
+            let title: String = row.get(4).map_err(db_error)?;
+            let at_x: f64 = row.get(5).map_err(db_error)?;
+            let at_z: f64 = row.get(6).map_err(db_error)?;
+            let revision: i64 = row.get(7).map_err(db_error)?;
+            let removed: i64 = row.get(8).map_err(db_error)?;
+            items.push(json!({
+                "seq": last_seq,
+                "pk": pk,
+                "builder": builder,
+                "id": id,
+                "title": title,
+                "at": [at_x, at_z],
+                "revision": revision,
+                "removed": removed != 0,
+            }));
+        }
+        let next = has_more.then_some(last_seq);
+        let cursor = if has_more { last_seq } else { latest_seq };
+        return Ok(Json(json!({
+            "ok": true,
+            "summary": true,
+            "items": items,
+            "next": next,
+            "cursor": cursor,
+            "latestSeq": latest_seq,
+        })));
+    }
+
+    let mut items = Vec::new();
+    let mut last_seq = after;
+    let mut has_more = false;
+    let mut other_changed = Vec::new();
+
+    if let Some((min_x, max_x, min_z, max_z)) = spatial {
+        let mut stmt = db
+            .prepare(
+                "SELECT seq, packet FROM world_builds
+                 WHERE seq > ?1
+                   AND ((at_x BETWEEN ?2 AND ?3 AND at_z BETWEEN ?4 AND ?5)
+                        OR (prev_at_x BETWEEN ?2 AND ?3 AND prev_at_z BETWEEN ?4 AND ?5))
+                 ORDER BY seq ASC
+                 LIMIT ?6",
+            )
+            .map_err(db_error)?;
+        let mut rows = stmt
+            .query(params![after, min_x, max_x, min_z, max_z, query_limit])
+            .map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            if items.len() >= limit {
+                has_more = true;
+                break;
+            }
+            last_seq = row.get(0).map_err(db_error)?;
+            let packet: String = row.get(1).map_err(db_error)?;
+            let mut val = serde_json::from_str::<Value>(&packet).map_err(db_error)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("seq".to_string(), json!(last_seq));
+            }
+            items.push(val);
+        }
+
+        // On incremental spatial syncs, surface compact keys for out-of-box changes so
+        // clients can reconcile any already-loaded builds that moved multiple hops away.
+        if after > 0 && !has_more {
+            let mut ostmt = db
+                .prepare(
+                    "SELECT seq, pk, builder, build_id FROM world_builds
+                     WHERE seq > ?1
+                       AND NOT ((at_x BETWEEN ?2 AND ?3 AND at_z BETWEEN ?4 AND ?5)
+                                OR (prev_at_x BETWEEN ?2 AND ?3 AND prev_at_z BETWEEN ?4 AND ?5))
+                     ORDER BY seq ASC
+                     LIMIT 50",
+                )
+                .map_err(db_error)?;
+            let mut orows = ostmt
+                .query(params![after, min_x, max_x, min_z, max_z])
+                .map_err(db_error)?;
+            while let Some(row) = orows.next().map_err(db_error)? {
+                let seq: i64 = row.get(0).map_err(db_error)?;
+                let pk: String = row.get(1).map_err(db_error)?;
+                let builder: String = row.get(2).map_err(db_error)?;
+                let id: String = row.get(3).map_err(db_error)?;
+                other_changed.push(json!({"seq": seq, "pk": pk, "builder": builder, "id": id}));
+            }
+        }
+    } else {
+        let mut stmt = db
+            .prepare("SELECT seq, packet FROM world_builds WHERE seq > ?1 ORDER BY seq ASC LIMIT ?2")
+            .map_err(db_error)?;
+        let mut rows = stmt.query(params![after, query_limit]).map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            if items.len() >= limit {
+                has_more = true;
+                break;
+            }
+            last_seq = row.get(0).map_err(db_error)?;
+            let packet: String = row.get(1).map_err(db_error)?;
+            let mut val = serde_json::from_str::<Value>(&packet).map_err(db_error)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("seq".to_string(), json!(last_seq));
+            }
+            items.push(val);
+        }
+    }
+
+    let next = has_more.then_some(last_seq);
+    let cursor = if has_more { last_seq } else { latest_seq };
+    let mut resp = json!({
+        "ok": true,
+        "items": items,
+        "next": next,
+        "cursor": cursor,
+        "latestSeq": latest_seq,
+    });
+    if !other_changed.is_empty() {
+        resp["otherChanged"] = Value::Array(other_changed);
+    }
+    Ok(Json(resp))
+}
+
+pub async fn put(State(state): State<Arc<AppState>>, Json(input): Json<Value>) -> Reply {
+    let pk = input["pk"].as_str().unwrap_or("");
+    let body = input["signed"]["body"].as_str().unwrap_or("");
+    let sig = input["signed"]["sig"].as_str().unwrap_or("");
+
+    if body.len() > MAX_SIGNED_BODY_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({"ok": false, "error": "Build exceeds 48 KiB"})),
+        ));
+    }
+    if !is_valid_p256_pk(pk) || !verify_p256_packet(pk, body, sig) {
+        return Err(bad_request("Invalid signed build"));
+    }
+
+    let env: Value = serde_json::from_str(body).map_err(|_| bad_request("Invalid build JSON"))?;
+    let build = validate_build_envelope(&env).map_err(bad_request)?;
+    let packet = json!({"pk": pk, "signed": {"body": body, "sig": sig}}).to_string();
+
+    let mut db = state.builds.db.lock().map_err(db_error)?;
+    let tx = db
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(db_error)?;
+
+    let existing: Option<(i64, i64, String, String, f64, f64)> = tx
+        .query_row(
+            "SELECT seq, revision, op, content_hash, at_x, at_z
+             FROM world_builds
+             WHERE pk=?1 AND builder=?2 AND build_id=?3",
+            params![pk, build.builder, build.id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_error)?;
+
+    let (duplicate, result_seq) = match existing {
+        None => {
+            if build.revision != 1 {
+                return Err(conflict(
+                    "initial_revision_required",
+                    "Initial build must start at revision 1",
+                    Some(0),
+                ));
+            }
+            if build.removed {
+                return Err((
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"ok": false, "code": "unknown_build", "error": "Unknown build"})),
+                ));
+            }
+            tx.execute(
+                "UPDATE world_builds_cursor SET last_seq = last_seq + 1 WHERE id = 1",
+                [],
+            )
+            .map_err(db_error)?;
+            let next_seq: i64 = tx
+                .query_row("SELECT last_seq FROM world_builds_cursor WHERE id = 1", [], |r| r.get(0))
+                .map_err(db_error)?;
+            tx.execute(
+                "INSERT INTO world_builds
+                  (seq, pk, builder, build_id, revision, op, content_hash, at_x, at_z, prev_at_x, prev_at_z, removed, title, packet)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    next_seq,
+                    pk,
+                    build.builder,
+                    build.id,
+                    build.revision,
+                    build.op_id,
+                    build.content_hash,
+                    build.at_x,
+                    build.at_z,
+                    if build.removed { 1i64 } else { 0i64 },
+                    build.title,
+                    packet
+                ],
+            )
+            .map_err(db_error)?;
+            (false, next_seq)
+        }
+        Some((cur_seq, cur_rev, cur_op, cur_hash, cur_x, cur_z)) => {
+            if build.revision == cur_rev && build.op_id == cur_op {
+                if cur_hash == build.content_hash {
+                    (true, cur_seq)
+                } else {
+                    return Err(conflict(
+                        "op_reuse_conflict",
+                        "Operation id reused with different content",
+                        Some(cur_rev),
+                    ));
+                }
+            } else if build.revision == cur_rev + 1 {
+                if build.op_id == cur_op {
+                    return Err(conflict(
+                        "op_reuse_conflict",
+                        "Operation id already used",
+                        Some(cur_rev),
+                    ));
+                }
+                tx.execute(
+                    "UPDATE world_builds_cursor SET last_seq = last_seq + 1 WHERE id = 1",
+                    [],
+                )
+                .map_err(db_error)?;
+                let next_seq: i64 = tx
+                    .query_row("SELECT last_seq FROM world_builds_cursor WHERE id = 1", [], |r| r.get(0))
+                    .map_err(db_error)?;
+                let changed = tx
+                    .execute(
+                        "UPDATE world_builds
+                         SET seq=?1, revision=?2, op=?3, content_hash=?4,
+                             at_x=?5, at_z=?6, prev_at_x=?7, prev_at_z=?8,
+                             removed=?9, title=?10, packet=?11
+                         WHERE pk=?12 AND builder=?13 AND build_id=?14 AND revision=?15",
+                        params![
+                            next_seq,
+                            build.revision,
+                            build.op_id,
+                            build.content_hash,
+                            build.at_x,
+                            build.at_z,
+                            cur_x,
+                            cur_z,
+                            if build.removed { 1i64 } else { 0i64 },
+                            build.title,
+                            packet,
+                            pk,
+                            build.builder,
+                            build.id,
+                            cur_rev
+                        ],
+                    )
+                    .map_err(db_error)?;
+                if changed != 1 {
+                    return Err(conflict(
+                        "revision_conflict",
+                        "Superseded revision",
+                        Some(cur_rev),
+                    ));
+                }
+                (false, next_seq)
+            } else {
+                return Err(conflict(
+                    "revision_conflict",
+                    "Competing or stale revision",
+                    Some(cur_rev),
+                ));
+            }
+        }
+    };
+
+    tx.commit().map_err(db_error)?;
+
+    Ok(Json(json!({
+        "ok": true,
+        "persisted": state.builds.persistent,
+        "duplicate": duplicate,
+        "revision": build.revision,
+        "seq": result_seq,
+    })))
+}

@@ -1,58 +1,16 @@
-// tunl.ac — Shared Infinite 3D Cube Map World Engine
-// Real big-map browser architecture:
-//   - 32x32x32m Cube Plots on an infinite grid (stride 38m); (0,0) = Central Hub Plaza
-//   - 3-tier chunk LOD streaming: Full 3D (radius <= 2), 1-draw-call LOD proxies (3..6), Unloaded (> 6)
-//   - ONE shared Three.js WebGLRenderer, sky IBL, key shadow light, and geometry/material cache
-//   - Strict client-side bounding-box clamping & object/light quotas (100% anti-griefing)
-//   - Off-thread Sculta WASM CAD compilation + declarative PBR primitives + safe animations + 3D Portals
-//   - 3x3 spatial WebSocket chunk sharding (`realtime:world:chunk:{cx}:{cz}`) at 10 Hz + live `realtime:world:INDEX`
-//   - P-256 ECDSA cryptographic ownership verification on all plot updates
-
+// One continuous map. Grid coordinates are only used for streaming and camera motion.
 import { acquirePhoenixMux, buildRoomWsUrl } from './ws-mux.js';
-import { getRuntimeConfig, isSupabaseUrl } from './runtime-config.js';
-import {
-  THREE_VENDOR_URL,
-  TUNL_WS_URL,
-  importHostPublicKey,
-  signHostPacket,
-  verifyHostPacket,
-} from './shared.js';
-import { COORD_ANON_KEY, isValidP256PublicKey } from './playable-directory.js';
-
-export const PLOT_SIZE = 32;
-export const PLOT_GAP = 6;
-export const PLOT_STRIDE = PLOT_SIZE + PLOT_GAP; // 38m
-export const CHUNK_PLOTS = 4; // 4x4 plots per WS spatial chunk
-const FULL_RADIUS = 2;        // 5x5 full-detail active ring (max 25 plots)
-const LOD_RADIUS = 6;         // 13x13 outer LOD proxy ring
-const PLOT_HALF = 15.5;
-const PLOT_MAX_Y = 31.0;
-const MAX_OBJECTS = 48;
-const WORLD_INDEX_TOPIC = 'realtime:world:INDEX';
-const MY_PLOT_CACHE_KEY = 'tunl_world_my_plot_v1';
-
-const AVATAR_COLORS = ['#22d3ee', '#a78bfa', '#34d399', '#f59e0b', '#f472b6', '#60a5fa', '#fb7185', '#facc15'];
-
-export function plotKey(gx, gz) {
-  return `${gx},${gz}`;
-}
-
+import { getRuntimeConfig } from './runtime-config.js';
+import { THREE_VENDOR_URL, TUNL_WS_URL } from './shared.js';
+import { PLAYER, WorldPlayer, playerProfile, createRig } from './world-player.js';
+const PLOT_STRIDE = 38;
+const CHUNK_PLOTS = 4;
+const FULL_RADIUS = 2;
+const LOD_RADIUS = 6;
+const PLOT_HALF = 32;
+const PLOT_MAX_Y = 64;
 export function plotToChunk(gx, gz) {
   return [Math.floor(gx / CHUNK_PLOTS), Math.floor(gz / CHUNK_PLOTS)];
-}
-
-export function spiralPlotCoord(index) {
-  const n = index + 2;
-  const k = Math.ceil((Math.sqrt(n) - 1) / 2);
-  let t = 2 * k + 1;
-  let m = t * t;
-  t -= 1;
-  if (n >= m - t) return [k - (m - n), -k];
-  m -= t;
-  if (n >= m - t) return [-k, -k + (m - n)];
-  m -= t;
-  if (n >= m - t) return [-k + (m - n), k];
-  return [k, k - (m - n - t)];
 }
 
 function clamp(v, min, max, fb = 0) {
@@ -64,13 +22,6 @@ function clamp(v, min, max, fb = 0) {
 function cleanHex(raw, fb = '#38bdf8') {
   const s = String(raw || '').trim().toLowerCase();
   return /^#[0-9a-f]{6}$/.test(s) ? s : fb;
-}
-
-function pickAvatarColor(seed) {
-  let h = 0;
-  const s = String(seed || 'p');
-  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
-  return AVATAR_COLORS[Math.abs(h) % AVATAR_COLORS.length];
 }
 
 // Lazy load Three.js r188 vendor bundle onto parent window
@@ -95,172 +46,70 @@ export function loadThreeVendor() {
   return threeLoadPromise;
 }
 
-// ---------- Persistent World HTTP API (Rust tunl-relay & Supabase a2a-relay) ----------
-
-async function worldApiFetch(path, { method = 'GET', body = null, timeoutMs = 4500 } = {}) {
-  const base = (getRuntimeConfig().coordApiBase || '').replace(/\/+$/, '');
-  if (!base) return { ok: false, status: 0, data: null };
-  const headers = { Accept: 'application/json' };
-  if (isSupabaseUrl(base)) {
-    headers.apikey = COORD_ANON_KEY;
-    headers.Authorization = `Bearer ${COORD_ANON_KEY}`;
-  }
-  if (body !== null) headers['Content-Type'] = 'application/json';
-  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
-  try {
-    const res = await fetch(`${base}${path}`, {
-      method,
-      headers,
-      body: body !== null ? JSON.stringify(body) : undefined,
-      cache: 'no-store',
-      ...(ctrl ? { signal: ctrl.signal } : {}),
-    });
-    const data = await res.json().catch(() => null);
-    return { ok: res.ok, status: res.status, data };
-  } catch {
-    return { ok: false, status: 0, data: null };
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-export async function claimWorldPlot({ identity, requested = null, creator = 'Builder' }) {
-  if (!identity?.privateKey || !identity?.publicKeyB64) return null;
-  const payload = {
-    creator: String(creator || 'Builder').slice(0, 32),
-    ...(requested ? { gx: requested[0], gz: requested[1] } : {}),
-  };
-  const signed = await signHostPacket(identity.privateKey, 'world_claim', payload);
-  const res = await worldApiFetch('/v1/world/claim', {
-    method: 'POST',
-    body: { pk: identity.publicKeyB64, signed },
-  });
-  if (res.ok && res.data?.ok && res.data.plot) return res.data.plot;
-  return null;
-}
-
-export async function pushSignedWorldPlot({ identity, gx, gz, title, description, creator, version, scene }) {
-  if (!identity?.privateKey || !identity?.publicKeyB64) return { ok: false };
-  const payload = {
-    gx,
-    gz,
-    title: String(title || `Plot (${gx}, ${gz})`).slice(0, 64),
-    description: String(description || '').slice(0, 220),
-    creator: String(creator || 'AI').slice(0, 32),
-    version: Math.max(1, Number(version || 1)),
-    scene,
-  };
-  const signed = await signHostPacket(identity.privateKey, 'world_plot_update', payload);
-  const res = await worldApiFetch('/v1/world/plot', {
-    method: 'POST',
-    body: { pk: identity.publicKeyB64, signed },
-  });
-  return {
-    ok: Boolean(res.ok && res.data?.ok),
-    plot: res.data?.plot || null,
-    signed,
-    payload,
-  };
-}
-
-export async function fetchWorldChunks(cx, cz, radius = FULL_RADIUS, lodRadius = LOD_RADIUS) {
-  const qs = `cx=${encodeURIComponent(cx)}&cz=${encodeURIComponent(cz)}&radius=${radius}&lod_radius=${lodRadius}`;
-  const res = await worldApiFetch(`/v1/world/chunks?${qs}`, { method: 'GET' });
-  if (res.ok && res.data?.ok) return res.data;
-  return null;
-}
-
-export function loadCachedMyPlot() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(MY_PLOT_CACHE_KEY) || 'null');
-    if (raw && Number.isInteger(raw.gx) && Number.isInteger(raw.gz)) return raw;
-  } catch {}
-  return null;
-}
-
-export function saveCachedMyPlot(plot) {
-  if (!plot || !Number.isInteger(plot.gx) || !Number.isInteger(plot.gz)) return;
-  try {
-    localStorage.setItem(MY_PLOT_CACHE_KEY, JSON.stringify(plot));
-  } catch {}
-}
-
-// ---------- Shared 3D Cube Map World Engine ----------
-
 export class SharedCubeWorld {
   constructor({
     container,
-    identity,
-    myPlotCoord = [1, 0],
     initialFocus = null,
     playerName = 'Builder',
     compileScultaGlb = null,
     onStats = () => {},
-    onSelectPlot = () => {},
-    onPortal = () => {},
+    onSelectBuild = () => {},
     onFocusChange = () => {},
-    onStatus = () => {},
   }) {
     this.container = container;
-    this.identity = identity;
-    this.myGx = myPlotCoord[0];
-    this.myGz = myPlotCoord[1];
-    this.focusGx = initialFocus ? initialFocus[0] : this.myGx;
-    this.focusGz = initialFocus ? initialFocus[1] : this.myGz;
+    this.focusGx = initialFocus?.[0] ?? 0;
+    this.focusGz = initialFocus?.[1] ?? 0;
     this.playerName = String(playerName || 'Builder').slice(0, 24);
-    this.playerId = `w_${(identity?.publicKeyB64 || Math.random().toString(36)).slice(0, 10)}`;
-    this.playerColor = pickAvatarColor(this.playerId);
+    this.profile = playerProfile();
+    this.playerId = this.profile.id;
+    this.rigAssets = new Map();
+    this.solids = [];
+    this.stick = {x:0,z:0};
     this.compileScultaGlb = compileScultaGlb;
 
     this.onStats = onStats;
-    this.onSelectPlot = onSelectPlot;
-    this.onPortal = onPortal;
+    this.onSelectBuild = onSelectBuild;
     this.onFocusChange = onFocusChange;
-    this.onStatus = onStatus;
 
     this.THREE = null;
     this.scene = null;
     this.camera = null;
     this.renderer = null;
-    this.controls = null;
+    this.player = null;
     this.gltfLoader = null;
 
-    this.plotsData = new Map();     // "gx,gz" -> WorldPlot data (full or lod)
-    this.renderedPlots = new Map(); // "gx,gz" -> { tier: 'full'|'lod'|'empty', group, anims[], portals[], version, accent }
+    this.builds = new Map();
+    this.rendered = new Map();
     this.geoCache = new Map();
     this.matCache = new Map();
-    this.pubKeyCache = new Map();
 
     // Spatial networking
-    this.indexSub = null;
     this.chunkSubs = new Map(); // "cx,cz" -> sub
     this.avatars = new Map();   // peerId -> { id, name, color, group, targetPos, curPos, lastSeen }
     this.lastAvatarBroadcast = 0;
     this.lastSentAvatarPos = null;
-    this.wsStatus = 'connecting';
-    this.totalStoredPlots = 1;
 
-    // Camera glide + WASD navigation
     this.keys = new Set();
-    this.glideTarget = null; // { target: Vector3, camOffset: Vector3 }
-    this.pointerDownPos = null;
+    this.lookPointer = null;
+    this.walkPointer = null;
     this.rafId = null;
     this.clock = null;
     this.elapsed = 0;
     this.disposed = false;
-    this.userInteracted = false;
+    this.input = new AbortController();
 
     this._onResize = this._onResize.bind(this);
     this._onKeyDown = this._onKeyDown.bind(this);
     this._onKeyUp = this._onKeyUp.bind(this);
     this._onPointerDown = this._onPointerDown.bind(this);
     this._onPointerUp = this._onPointerUp.bind(this);
+    this._onPointerMove = this._onPointerMove.bind(this);
     this._animate = this._animate.bind(this);
   }
 
   async init() {
     this.THREE = await loadThreeVendor();
+    if (this.disposed) return;
     const THREE = this.THREE;
     if (THREE.GLTFLoader) this.gltfLoader = new THREE.GLTFLoader();
 
@@ -271,7 +120,7 @@ export class SharedCubeWorld {
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    const camera = new THREE.PerspectiveCamera(48, w / h, 0.2, 420);
+    const camera = new THREE.PerspectiveCamera(63, w / h, 0.045, 420);
     this.camera = camera;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -333,64 +182,19 @@ export class SharedCubeWorld {
     scene.add(grid);
     this.worldGrid = grid;
 
-    // OrbitControls centered cleanly on the user's Cube Plot
-    const controls = new THREE.OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.065;
-    controls.maxPolarAngle = Math.PI * 0.485;
-    controls.minDistance = 7;
-    controls.maxDistance = 120;
-    controls.autoRotate = true;
-    controls.autoRotateSpeed = 0.55;
-    controls.addEventListener('start', () => {
-      this.userInteracted = true;
-      controls.autoRotate = false;
-      this.glideTarget = null;
-    });
-    this.controls = controls;
-
-    // Position camera directly in front of the focus Cube (matches exact hero cube framing!)
-    const fx = this.focusGx * PLOT_STRIDE;
-    const fz = this.focusGz * PLOT_STRIDE;
-    controls.target.set(fx, 2.4, fz);
-    camera.position.set(fx, 6.6, fz + 15.8);
-    controls.update();
-
-    // Load cached user space if already built (no cluttering hub monolith or empty gray boxes!)
-    const cachedMine = loadCachedMyPlot();
-    if (cachedMine && cachedMine.gx === this.myGx && cachedMine.gz === this.myGz) {
-      this.plotsData.set(plotKey(this.myGx, this.myGz), cachedMine);
-    }
-
+    this.player = new WorldPlayer(THREE, this.profile, this.rigAssets);
+    this.player.position.set(this.focusGx*PLOT_STRIDE,0,this.focusGz*PLOT_STRIDE+7);
+    scene.add(this.player.rig.group);
+    this._bindPlayerInput(renderer.domElement);
     this._syncRenderedRing();
-    this._connectWorldNetwork();
-    this._fetchChunksAroundFocus();
+    this._syncChunkSubscriptions();
 
     window.addEventListener('resize', this._onResize);
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
-    renderer.domElement.addEventListener('pointerdown', this._onPointerDown);
-    renderer.domElement.addEventListener('pointerup', this._onPointerUp);
 
     this.clock = new THREE.Clock();
     this._animate();
-    this._emitStats();
-  }
-
-  setMyPlotCoord(gx, gz, plotData = null) {
-    const moved = this.myGx !== gx || this.myGz !== gz;
-    this.myGx = gx;
-    this.myGz = gz;
-    if (plotData) {
-      this.plotsData.set(plotKey(gx, gz), plotData);
-      saveCachedMyPlot(plotData);
-    }
-    if (moved && !this.userInteracted) {
-      this.focusPlot(gx, gz, { instant: true });
-    } else {
-      this._syncRenderedRing(true);
-    }
-    this._announceMyPlotOnIndex();
     this._emitStats();
   }
 
@@ -398,68 +202,63 @@ export class SharedCubeWorld {
     this.playerName = String(name || 'Builder').slice(0, 24) || 'Builder';
   }
 
-  applyPlotData(plot, { focusIfMine = false } = {}) {
-    if (!plot || !Number.isInteger(plot.gx) || !Number.isInteger(plot.gz)) return;
-    const k = plotKey(plot.gx, plot.gz);
-    const prev = this.plotsData.get(k);
-    if (prev && !plot.scene && prev.scene && Number(plot.version || 0) <= Number(prev.version || 0)) {
-      return;
-    }
-    const merged = prev && !plot.scene ? { ...prev, ...plot, scene: prev.scene } : plot;
-    this.plotsData.set(k, merged);
-    if (plot.gx === this.myGx && plot.gz === this.myGz && plot.scene) {
-      saveCachedMyPlot(merged);
-    }
-    this._syncRenderedRing(true);
+  applyBuild(key, build) {
+    if (build.removed) this.builds.delete(key);
+    else this.builds.set(key, build);
+    this._syncRenderedRing();
     this._emitStats();
-    if (focusIfMine && plot.gx === this.myGx && plot.gz === this.myGz) {
-      this.focusPlot(plot.gx, plot.gz);
-    }
   }
 
-  focusPlot(gx, gz, { instant = false } = {}) {
-    const tx = gx * PLOT_STRIDE;
-    const tz = gz * PLOT_STRIDE;
-    const prevFx = this.focusGx;
-    const prevFz = this.focusGz;
-    this.focusGx = gx;
-    this.focusGz = gz;
-
-    const THREE = this.THREE;
-    if (instant || !THREE) {
-      this.controls?.target.set(tx, 2.8, tz);
-      this.camera?.position.set(tx, 7.6, tz + 18.5);
-      this.controls?.update();
-      this.glideTarget = null;
-    } else {
-      this.glideTarget = {
-        target: new THREE.Vector3(tx, 2.8, tz),
-        camPos: new THREE.Vector3(tx, 9.2, tz + 21),
-      };
-    }
-
-    if (prevFx !== gx || prevFz !== gz) {
-      this._syncRenderedRing();
-      this._syncChunkSubscriptions();
-      this._fetchChunksAroundFocus();
-      this.onFocusChange(gx, gz);
-    }
+  focusBuild([x,z]) {
+    if (!this.player) return;
+    this.player.position.set(x,0,z+8);
+    this.player.yaw = 0;
+    this.player.pitch = 0;
+    this._resetInput();
   }
 
-  getKnownPlots() {
-    const list = [];
-    for (const p of this.plotsData.values()) {
-      if (p.gx === 0 && p.gz === 0) continue;
-      list.push(p);
-    }
-    list.sort((a, b) => Number(b.updated_at_ms || 0) - Number(a.updated_at_ms || 0));
-    return list;
+  _bindPlayerInput(canvas) {
+    const options = {signal:this.input.signal};
+    this.viewButton = document.getElementById('world-view');
+    this.joystick = document.getElementById('world-joystick');
+    this.viewButton?.classList.remove('hidden');
+    this._viewLabel();
+    this.viewButton?.addEventListener('click', () => this.toggleView(), options);
+    window.addEventListener('blur', () => this._resetInput(), options);
+    document.addEventListener('visibilitychange', () => this._resetInput(), options);
+    canvas.addEventListener('pointerdown', this._onPointerDown, options);
+    canvas.addEventListener('pointermove', this._onPointerMove, options);
+    canvas.addEventListener('pointerup', this._onPointerUp, options);
+    canvas.addEventListener('pointercancel', this._onPointerUp, options);
+    canvas.addEventListener('lostpointercapture', this._onPointerUp, options);
+    canvas.addEventListener('wheel', (ev) => {
+      if (!this.player.first) this.player.distance=clamp(this.player.distance + ev.deltaY*0.01,2.4,22);
+    }, options);
+  }
+
+  _viewLabel() {
+    if (!this.viewButton) return;
+    const label=this.player.first ? 'First person' : 'Third person';
+    this.viewButton.querySelector('span').textContent=label;
+    this.viewButton.setAttribute('aria-label',label + '. Switch camera (V)');
+    this.viewButton.setAttribute('aria-pressed',String(this.player.first));
+  }
+
+  toggleView() {
+    this.player.toggle();
+    this._viewLabel();
+  }
+
+  _resetInput() {
+    this.keys.clear();
+    this.lookPointer = this.walkPointer = null;
+    this.stick.x = this.stick.z = 0;
+    this.joystick?.classList.add('hidden');
   }
 
   reconnectNetwork() {
     this._disconnectWorldNetwork();
-    this._connectWorldNetwork();
-    this._fetchChunksAroundFocus();
+    if (this.scene) this._syncChunkSubscriptions();
   }
 
   dispose() {
@@ -469,53 +268,11 @@ export class SharedCubeWorld {
     window.removeEventListener('resize', this._onResize);
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
-    if (this.renderer?.domElement) {
-      this.renderer.domElement.removeEventListener('pointerdown', this._onPointerDown);
-      this.renderer.domElement.removeEventListener('pointerup', this._onPointerUp);
-    }
-    this.controls?.dispose();
+    this.input.abort();
+    for (const resource of this.rigAssets.values()) resource.dispose();
+    for (const resource of [...this.geoCache.values(), ...this.matCache.values()]) resource.dispose();
     this.renderer?.dispose();
   }
-
-  // ---------- Central Hub Plaza (0, 0) ----------
-
-  _seedHubPlaza() {
-    this.plotsData.set('0,0', {
-      gx: 0,
-      gz: 0,
-      pk: 'HUB',
-      title: 'tunl Central Plaza',
-      description: 'Origin landmark of the shared 3D Cube Map. Fly around or explore live playable games.',
-      creator: 'tunl.ac',
-      accent_color: '#9147ff',
-      approx_height: 12,
-      portal_url: './play/',
-      version: 1,
-      updated_at_ms: Date.now(),
-      scene: {
-        groundColor: '#12101f',
-        accentColor: '#9147ff',
-        portalUrl: './play/',
-        objects: [
-          { type: 'cylinder', pos: [0, 0.35, 0], scale: [9.5, 0.7, 9.5], color: '#1b182d', metalness: 0.55, roughness: 0.35 },
-          { type: 'torus', pos: [0, 0.75, 0], rot: [1.5708, 0, 0], scale: [6.8, 6.8, 1.4], color: '#9147ff', emissive: '#9147ff', emissiveIntensity: 1.1 },
-          { type: 'octahedron', pos: [0, 6.2, 0], scale: [2.4, 3.2, 2.4], color: '#e2e8f0', metalness: 0.85, roughness: 0.14, anim: { kind: 'spin', speed: 0.55, bob: 0.45 } },
-          { type: 'torus', pos: [0, 6.2, 0], rot: [1.05, 0.3, 0], scale: [4.2, 4.2, 1.0], color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.2, anim: { kind: 'spin', axis: 'z', speed: -0.7 } },
-          { type: 'torus', pos: [0, 6.2, 0], rot: [-0.95, 0.4, 0], scale: [5.3, 5.3, 0.8], color: '#a855f7', emissive: '#7c3aed', emissiveIntensity: 1.0, anim: { kind: 'spin', axis: 'y', speed: 0.45 } },
-          { type: 'box', pos: [-9, 3.2, -9], scale: [1.2, 6.4, 1.2], color: '#242038', metalness: 0.7, roughness: 0.3 },
-          { type: 'box', pos: [9, 3.2, -9], scale: [1.2, 6.4, 1.2], color: '#242038', metalness: 0.7, roughness: 0.3 },
-          { type: 'box', pos: [-9, 3.2, 9], scale: [1.2, 6.4, 1.2], color: '#242038', metalness: 0.7, roughness: 0.3 },
-          { type: 'box', pos: [9, 3.2, 9], scale: [1.2, 6.4, 1.2], color: '#242038', metalness: 0.7, roughness: 0.3 },
-          { type: 'sphere', pos: [-9, 7.0, -9], scale: [0.55, 0.55, 0.55], color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.8, anim: { kind: 'bob', amp: 0.25, speed: 1.8 } },
-          { type: 'sphere', pos: [9, 7.0, -9], scale: [0.55, 0.55, 0.55], color: '#a855f7', emissive: '#a855f7', emissiveIntensity: 1.8, anim: { kind: 'bob', amp: 0.25, speed: 1.9 } },
-          { type: 'sphere', pos: [-9, 7.0, 9], scale: [0.55, 0.55, 0.55], color: '#a855f7', emissive: '#a855f7', emissiveIntensity: 1.8, anim: { kind: 'bob', amp: 0.25, speed: 2.0 } },
-          { type: 'sphere', pos: [9, 7.0, 9], scale: [0.55, 0.55, 0.55], color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.8, anim: { kind: 'bob', amp: 0.25, speed: 1.7 } },
-        ],
-      },
-    });
-  }
-
-  // ---------- Cached Geometries & Materials ----------
 
   _getGeo(type) {
     const THREE = this.THREE;
@@ -581,119 +338,83 @@ export class SharedCubeWorld {
 
   // ---------- 3-Tier Chunk LOD Renderer ----------
 
-  _syncRenderedRing(forceRebuildDirty = false) {
+  _syncRenderedRing() {
     if (!this.scene) return;
-    const needed = new Map(); // key -> 'full' | 'lod' | 'empty'
-
-    // 1. All actual built neighbor plots within LOD_RADIUS
-    for (const [k, p] of this.plotsData.entries()) {
-      const dist = Math.max(Math.abs(p.gx - this.focusGx), Math.abs(p.gz - this.focusGz));
-      if (dist <= FULL_RADIUS) needed.set(k, 'full');
-      else if (dist <= LOD_RADIUS) needed.set(k, 'lod');
+    const needed = new Map();
+    const distance = ({at:[x,z]}) => Math.max(Math.abs(x/PLOT_STRIDE - this.focusGx), Math.abs(z/PLOT_STRIDE - this.focusGz));
+    const visible = [...this.builds].filter(([,b]) => distance(b) <= LOD_RADIUS)
+      .sort(([a,x],[b,y]) => distance(x) - distance(y) || a.localeCompare(b));
+    let budget = 1200;
+    for (const [key,b] of visible.slice(0,256)) {
+      const full = distance(b) <= FULL_RADIUS && b.objects.length <= budget;
+      if (full) budget -= b.objects.length;
+      needed.set(key,{build:b, full});
     }
-
-    // 2. Always render the user's own Cube center stage when within range — leave empty cells as clean dark grid!
-    const myDist = Math.max(Math.abs(this.myGx - this.focusGx), Math.abs(this.myGz - this.focusGz));
-    if (myDist <= FULL_RADIUS) {
-      needed.set(plotKey(this.myGx, this.myGz), 'full');
+    if (!this.builds.size && Math.max(Math.abs(this.focusGx), Math.abs(this.focusGz)) <= FULL_RADIUS) {
+      needed.set('starter',{build:null, full:true});
     }
-
-    // Unload plots outside active ring
-    for (const [k, entry] of this.renderedPlots.entries()) {
-      if (!needed.has(k)) {
-        this.scene.remove(entry.group);
-        this.renderedPlots.delete(k);
+    for (const [key,entry] of this.rendered) {
+      const next = needed.get(key);
+      if (next && entry.build === next.build && entry.full === next.full) continue;
+      this.scene.remove(entry.group);
+      this.rendered.delete(key);
+    }
+    for (const [key, {build,full}] of needed) {
+      if (this.rendered.has(key)) continue;
+      const [x,z] = build?.at ?? [0,0];
+      const group = full ? this._buildGroup(x,z,build) : this._buildLod(x,z,build);
+      group.group.userData.buildKey = key;
+      group.group.name = build?.title || 'World origin';
+      this.scene.add(group.group);
+      this.rendered.set(key,{...group,build,full});
+    }
+    this.solids = [];
+    for (const {group,full} of this.rendered.values()) {
+      if (!full) continue;
+      group.updateMatrixWorld();
+      for (const obj of group.children) {
+        if (!obj.userData.solid) continue;
+        if (!obj.userData.bounds) obj.userData.bounds=new this.THREE.Box3().setFromObject(obj);
+        this.solids.push(obj.userData.bounds);
       }
     }
-
-    // Build / upgrade / downgrade plots as needed
-    for (const [k, tier] of needed.entries()) {
-      const [gx, gz] = k.split(',').map(Number);
-      const data = this.plotsData.get(k) || null;
-      const ver = Number(data?.version || 0);
-      const objLen = Array.isArray(data?.scene?.objects) ? data.scene.objects.length : 0;
-      const sig = `${tier}|${ver}|${objLen}|${data?.accent_color || ''}|${data?.portal_url || ''}|${gx === this.myGx && gz === this.myGz ? 1 : 0}`;
-      const existing = this.renderedPlots.get(k);
-      if (existing && existing.sig === sig && !forceRebuildDirty) continue;
-      if (existing) this.scene.remove(existing.group);
-
-      let built;
-      if (tier === 'full') built = this._buildFullPlot(gx, gz, data);
-      else if (tier === 'lod') built = this._buildLodPlot(gx, gz, data);
-      else built = this._buildEmptySlot(gx, gz);
-
-      built.sig = sig;
-      built.tier = tier;
-      this.scene.add(built.group);
-      this.renderedPlots.set(k, built);
-    }
   }
 
-  _buildEmptySlot(gx, gz) {
+  _buildLod(x, z, data) {
     const THREE = this.THREE;
     const group = new THREE.Group();
-    group.position.set(gx * PLOT_STRIDE, 0, gz * PLOT_STRIDE);
+    group.position.set(x, 0, z);
 
-    const pad = new THREE.Mesh(
-      this._getGeo('box'),
-      this._getMat({ color: '#0e0f15', roughness: 0.9, metalness: 0.1 }),
-    );
-    pad.scale.set(PLOT_SIZE, 0.12, PLOT_SIZE);
-    pad.position.y = 0.02;
-    pad.receiveShadow = true;
-    pad.userData = { plotCoord: [gx, gz] };
-    group.add(pad);
-
-    const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(PLOT_SIZE, 0.16, PLOT_SIZE));
-    const line = new THREE.LineSegments(
-      edges,
-      new THREE.LineBasicMaterial({ color: 0x262938, transparent: true, opacity: 0.48 }),
-    );
-    line.position.y = 0.08;
-    group.add(line);
-
-    return { group, anims: [], portals: [] };
-  }
-
-  _buildLodPlot(gx, gz, data) {
-    const THREE = this.THREE;
-    const group = new THREE.Group();
-    group.position.set(gx * PLOT_STRIDE, 0, gz * PLOT_STRIDE);
-
-    const accent = cleanHex(data?.accent_color || data?.scene?.accentColor, '#38bdf8');
-    const h = clamp(data?.approx_height, 2.4, PLOT_MAX_Y, 4.5);
+    const accent = cleanHex(data.objects[0]?.color, '#38bdf8');
+    const h = Math.max(2, ...data.objects.map(o => o.pos[1] + (o.scale?.[1] || 1)/2));
 
     const silhouette = new THREE.Mesh(
       this._getGeo('box'),
       this._getMat({ color: '#1b1d2b', emissive: accent, emissiveIntensity: 0.22, metalness: 0.5, roughness: 0.45, opacity: 0.86 }),
     );
-    silhouette.scale.set(PLOT_SIZE * 0.72, h, PLOT_SIZE * 0.72);
+    silhouette.scale.set(4, h, 4);
     silhouette.position.y = h * 0.5;
-    silhouette.userData = { plotCoord: [gx, gz] };
     group.add(silhouette);
 
     const cap = new THREE.Mesh(
       this._getGeo('box'),
       this._getMat({ color: accent, emissive: accent, emissiveIntensity: 0.85, roughness: 0.2 }),
     );
-    cap.scale.set(PLOT_SIZE * 0.74, 0.22, PLOT_SIZE * 0.74);
+    cap.scale.set(4, 0.22, 4);
     cap.position.y = h + 0.12;
     group.add(cap);
 
-    return { group, anims: [], portals: [] };
+    return { group, anims: [] };
   }
 
-  _buildFullPlot(gx, gz, data) {
+  _buildGroup(x, z, data) {
     const THREE = this.THREE;
     const group = new THREE.Group();
-    group.position.set(gx * PLOT_STRIDE, 0, gz * PLOT_STRIDE);
+    group.position.set(x, 0, z);
 
-    const isMine = gx === this.myGx && gz === this.myGz;
-    const scene = data?.scene || {};
-    const accent = cleanHex(scene.accentColor || data?.accent_color, isMine ? '#38bdf8' : '#9147ff');
-    const objs = Array.isArray(scene.objects) ? scene.objects.slice(0, MAX_OBJECTS) : [];
+    const accent = data?.unsaved ? '#f59e0b' : '#38bdf8';
+    const objs = data?.objects || [];
     const anims = [];
-    const portals = [];
 
     // Empty starter space -> pure floating sculptural rotating 3D Cube + glowing cyan ring (no distracting box border!)
     if (objs.length === 0) {
@@ -705,7 +426,6 @@ export class SharedCubeWorld {
       core.position.y = 2.6;
       core.castShadow = true;
       core.receiveShadow = true;
-      core.userData = { plotCoord: [gx, gz] };
       group.add(core);
 
       const ring = new THREE.Mesh(
@@ -725,27 +445,6 @@ export class SharedCubeWorld {
         ring.position.y = core.position.y;
       });
     } else {
-      const groundColor = cleanHex(scene.groundColor, '#101118');
-      const pad = new THREE.Mesh(
-        this._getGeo('box'),
-        this._getMat({ color: groundColor, roughness: 0.78, metalness: 0.18 }),
-      );
-      pad.scale.set(PLOT_SIZE, 0.14, PLOT_SIZE);
-      pad.position.y = 0.03;
-      pad.receiveShadow = true;
-      pad.userData = { plotCoord: [gx, gz] };
-      group.add(pad);
-
-      const borderMat = new THREE.LineBasicMaterial({
-        color: new THREE.Color(accent),
-        transparent: true,
-        opacity: isMine ? 0.45 : 0.25,
-      });
-      const borderEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(PLOT_SIZE + 0.05, 0.18, PLOT_SIZE + 0.05));
-      const border = new THREE.LineSegments(borderEdges, borderMat);
-      border.position.y = 0.08;
-      group.add(border);
-
       let lightCount = 0;
       let scultaCount = 0;
 
@@ -791,7 +490,6 @@ export class SharedCubeWorld {
                   if (n.isMesh) {
                     n.castShadow = true;
                     n.receiveShadow = true;
-                    n.userData = { plotCoord: [gx, gz] };
                   }
                 });
                 holder.add(root);
@@ -803,50 +501,27 @@ export class SharedCubeWorld {
           continue;
         }
 
-        const mesh = new THREE.Mesh(this._getGeo(kind), this._getMat(spec));
+        const matSpec = data?.unsaved
+          ? { ...spec, opacity: Math.min(spec.opacity ?? 1, 0.72), emissive: spec.emissive || '#f59e0b', emissiveIntensity: Math.max(spec.emissiveIntensity ?? 0, 0.35) }
+          : spec;
+        const mesh = new THREE.Mesh(this._getGeo(kind), this._getMat(matSpec));
         mesh.position.set(px, py, pz);
         if (Array.isArray(spec.rot)) {
           mesh.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0);
         }
         const sc = Array.isArray(spec.scale) ? spec.scale : [1, 1, 1];
         mesh.scale.set(clamp(sc[0], 0.05, 16, 1), clamp(sc[1], 0.05, 24, 1), clamp(sc[2], 0.05, 16, 1));
-        mesh.castShadow = true;
+        mesh.castShadow = !data?.unsaved;
         mesh.receiveShadow = true;
-        mesh.userData = { plotCoord: [gx, gz] };
+        mesh.userData.solid = !data?.unsaved && !spec.anim && !spec.wireframe && (spec.opacity ?? 1) >= 0.8 &&
+          ['box','roundedbox','cylinder'].includes(kind);
         group.add(mesh);
 
         this._attachSafeAnim(mesh, spec.anim, anims, [px, py, pz]);
       }
     }
 
-    // Optional glowing 3D Portal Arch (jumps to standalone ?mode=play game or /play/)
-    const portalUrl = String(scene.portalUrl || data?.portal_url || '').trim();
-    if (portalUrl) {
-      const portalGroup = new THREE.Group();
-      portalGroup.position.set(0, 2.7, -11.5);
-      const arch = new THREE.Mesh(
-        this._getGeo('torus'),
-        this._getMat({ color: accent, emissive: accent, emissiveIntensity: 1.5, roughness: 0.15 }),
-      );
-      arch.scale.set(4.8, 5.2, 1.3);
-      arch.userData = { plotCoord: [gx, gz], portalUrl };
-      const disc = new THREE.Mesh(
-        this._getGeo('cylinder'),
-        this._getMat({ color: '#9147ff', emissive: accent, emissiveIntensity: 1.1, opacity: 0.42 }),
-      );
-      disc.rotation.x = Math.PI / 2;
-      disc.scale.set(4.1, 0.12, 4.5);
-      disc.userData = { plotCoord: [gx, gz], portalUrl };
-      portalGroup.add(arch, disc);
-      group.add(portalGroup);
-      portals.push(portalUrl);
-      anims.push((dt, t) => {
-        arch.rotation.z += dt * 0.5;
-        disc.scale.setScalar(4.1 + Math.sin(t * 3) * 0.12);
-      });
-    }
-
-    return { group, anims, portals };
+    return { group, anims };
   }
 
   _attachSafeAnim(obj, anim, anims, basePos) {
@@ -890,130 +565,11 @@ export class SharedCubeWorld {
 
   // ---------- Spatial WebSocket Chunk Sharding + World Index ----------
 
-  _connectWorldNetwork() {
-    const baseWs = getRuntimeConfig().wsUrl || TUNL_WS_URL;
-    const indexWs = buildRoomWsUrl(baseWs, 'world:INDEX');
-    const mux = acquirePhoenixMux(indexWs);
-    this.indexSub = mux.subscribe(WORLD_INDEX_TOPIC, {
-      joinPayload: {
-        config: {
-          broadcast: { self: false },
-          presence: { key: `${this.myGx},${this.myGz}:${this.playerId}` },
-        },
-      },
-      onStatus: (st) => {
-        this.wsStatus = st;
-        this.onStatus(st);
-      },
-      onFrame: (frame) => {
-        if (this.disposed || frame.topic !== WORLD_INDEX_TOPIC) return;
-        if (frame.event === 'phx_reply' && frame.payload?.status === 'ok') {
-          this._announceMyPlotOnIndex();
-          return;
-        }
-        if (frame.event === 'presence_state') {
-          this._ingestIndexPresence(frame.payload || {});
-          return;
-        }
-        if (frame.event === 'presence_diff') {
-          this._ingestIndexPresence(frame.payload?.joins || {});
-          return;
-        }
-        if (frame.event === 'broadcast') {
-          const inner = frame.payload?.payload;
-          if (inner?.kind === 'plot_lod' && inner.plot) {
-            this.applyPlotData(inner.plot);
-          } else if (inner?.signed && inner?.pk) {
-            this._verifyAndApplySignedPlot(inner.pk, inner.signed);
-          }
-        }
-      },
-    });
-    this._syncChunkSubscriptions();
-  }
-
   _disconnectWorldNetwork() {
-    if (this.indexSub) {
-      try { this.indexSub.unsubscribe(); } catch {}
-      this.indexSub = null;
-    }
     for (const sub of this.chunkSubs.values()) {
       try { sub.unsubscribe(); } catch {}
     }
     this.chunkSubs.clear();
-  }
-
-  async _announceMyPlotOnIndex() {
-    if (!this.indexSub || !this.indexSub.isOpen() || !this.identity?.privateKey) return;
-    const mine = this.plotsData.get(plotKey(this.myGx, this.myGz));
-    const payload = {
-      gx: this.myGx,
-      gz: this.myGz,
-      title: mine?.title || `Plot (${this.myGx}, ${this.myGz})`,
-      description: mine?.description || '',
-      creator: mine?.creator || this.playerName,
-      version: Number(mine?.version || 0),
-      scene: mine?.scene || { groundColor: '#11131b', accentColor: '#38bdf8', objects: [] },
-    };
-    const rawSize = JSON.stringify(payload).length;
-    if (rawSize > 18_000) {
-      payload.scene = {
-        groundColor: payload.scene.groundColor || '#11131b',
-        accentColor: payload.scene.accentColor || '#38bdf8',
-        approxHeight: payload.scene.approxHeight || 4,
-        portalUrl: payload.scene.portalUrl || '',
-        objects: [],
-      };
-    }
-    try {
-      const signed = await signHostPacket(this.identity.privateKey, 'world_plot_update', payload);
-      this.indexSub.send('presence', {
-        type: 'presence',
-        event: 'track',
-        payload: { pk: this.identity.publicKeyB64, signed },
-      });
-    } catch {}
-  }
-
-  async _ingestIndexPresence(map) {
-    for (const entry of Object.values(map || {})) {
-      const meta = entry?.metas?.[0];
-      if (meta?.pk && meta?.signed) {
-        await this._verifyAndApplySignedPlot(meta.pk, meta.signed);
-      }
-    }
-  }
-
-  async _verifyAndApplySignedPlot(pk, signed) {
-    if (!isValidP256PublicKey(pk) || !signed?.body || !signed?.sig) return;
-    try {
-      let pubKey = this.pubKeyCache.get(pk);
-      if (!pubKey) {
-        pubKey = await importHostPublicKey(pk);
-        this.pubKeyCache.set(pk, pubKey);
-        if (this.pubKeyCache.size > 300) this.pubKeyCache.delete(this.pubKeyCache.keys().next().value);
-      }
-      const env = await verifyHostPacket(pubKey, signed);
-      if (!env || env.type !== 'world_plot_update' || !env.payload) return;
-      const p = env.payload;
-      if (!Number.isInteger(p.gx) || !Number.isInteger(p.gz) || (p.gx === 0 && p.gz === 0)) return;
-      const existing = this.plotsData.get(plotKey(p.gx, p.gz));
-      if (existing && existing.pk && existing.pk !== pk) return;
-      this.applyPlotData({
-        gx: p.gx,
-        gz: p.gz,
-        pk,
-        title: String(p.title || `Plot (${p.gx}, ${p.gz})`).slice(0, 64),
-        description: String(p.description || '').slice(0, 220),
-        creator: String(p.creator || 'AI').slice(0, 32),
-        accent_color: cleanHex(p.scene?.accentColor, '#38bdf8'),
-        approx_height: clamp(p.scene?.approxHeight, 2, PLOT_MAX_Y, 4),
-        portal_url: String(p.scene?.portalUrl || ''),
-        version: Number(p.version || 1),
-        scene: p.scene || { objects: [] },
-        updated_at_ms: Number(env.ts || Date.now()),
-      });
-    } catch {}
   }
 
   _syncChunkSubscriptions() {
@@ -1037,7 +593,7 @@ export class SharedCubeWorld {
       if (this.chunkSubs.has(key)) continue;
       const [cx, cz] = key.split(',').map(Number);
       const topic = `realtime:world:chunk:${cx}:${cz}`;
-      const wsUrl = buildRoomWsUrl(baseWs, `world:chunk:${cx}:${cz}`);
+      const wsUrl = buildRoomWsUrl(baseWs, 'world:avatars');
       const mux = acquirePhoenixMux(wsUrl);
       const sub = mux.subscribe(topic, {
         joinPayload: { config: { broadcast: { self: false } } },
@@ -1045,11 +601,7 @@ export class SharedCubeWorld {
           if (this.disposed || frame.topic !== topic || frame.event !== 'broadcast') return;
           const inner = frame.payload?.payload;
           if (!inner || typeof inner !== 'object') return;
-          if (inner.kind === 'plot_update' && inner.plot) {
-            this.applyPlotData(inner.plot);
-          } else if (inner.signed && inner.pk) {
-            this._verifyAndApplySignedPlot(inner.pk, inner.signed);
-          } else if (inner.kind === 'avatar' && inner.id && inner.id !== this.playerId) {
+          if (inner.kind === 'avatar' && inner.id && inner.id !== this.playerId) {
             this._updateRemoteAvatar(inner);
           }
         },
@@ -1058,110 +610,54 @@ export class SharedCubeWorld {
     }
   }
 
-  async broadcastMySignedPlot(signed) {
-    if (!signed || !this.identity?.publicKeyB64) return;
-    const [cx, cz] = plotToChunk(this.myGx, this.myGz);
-    const sub = this.chunkSubs.get(`${cx},${cz}`);
-    const pkt = { pk: this.identity.publicKeyB64, signed };
-    if (sub && sub.isOpen()) {
-      sub.send('broadcast', { type: 'broadcast', event: 'world', payload: pkt });
-    }
-    this._announceMyPlotOnIndex();
-  }
-
-  async _fetchChunksAroundFocus() {
-    const data = await fetchWorldChunks(this.focusGx, this.focusGz, FULL_RADIUS, LOD_RADIUS);
-    if (!data || this.disposed) return;
-    this.totalStoredPlots = Math.max(this.totalStoredPlots, Number(data.total_plots || 0));
-    for (const p of data.plots || []) this.applyPlotData(p);
-    for (const lp of data.lod_plots || []) this.applyPlotData(lp);
-    this._emitStats();
-  }
-
   // ---------- 10 Hz Multiplayer Avatars ----------
 
   _updateRemoteAvatar(msg) {
     const THREE = this.THREE;
     if (!THREE || !this.scene) return;
-    const id = String(msg.id).slice(0, 32);
-    let av = this.avatars.get(id);
-    const x = clamp(msg.x, -20000, 20000, 0);
-    const y = clamp(msg.y, 0.5, 80, 3);
-    const z = clamp(msg.z, -20000, 20000, 0);
+    if (msg.model !== PLAYER.model || typeof msg.id !== 'string') return;
+    const id=msg.id.slice(0,32);
+    if (!Number.isSafeInteger(msg.seq)) return;
+    let av=this.avatars.get(id);
+    const x=clamp(msg.x,-19000,19000), z=clamp(msg.z,-19000,19000);
     if (!av) {
-      const color = cleanHex(msg.color, pickAvatarColor(id));
-      const g = new THREE.Group();
-      const orb = new THREE.Mesh(
-        this._getGeo('sphere'),
-        this._getMat({ color, emissive: color, emissiveIntensity: 1.2, roughness: 0.2 }),
-      );
-      orb.scale.set(0.95, 0.95, 0.95);
-      const halo = new THREE.Mesh(
-        this._getGeo('torus'),
-        this._getMat({ color: '#ffffff', emissive: color, emissiveIntensity: 1.4 }),
-      );
-      halo.rotation.x = Math.PI / 2;
-      halo.scale.set(1.6, 1.6, 0.9);
-      g.add(orb, halo);
-      g.position.set(x, y, z);
-      this.scene.add(g);
-      av = {
-        id,
-        name: String(msg.name || 'Explorer').slice(0, 24),
-        color,
-        group: g,
-        targetPos: new THREE.Vector3(x, y, z),
-        lastSeen: Date.now(),
-      };
-      this.avatars.set(id, av);
+      if (this.avatars.size >= 48) return;
+      const rig=createRig(THREE,cleanHex(msg.color),this.rigAssets);
+      rig.group.position.set(x,0,z);
+      this.scene.add(rig.group);
+      av={...rig, id, targetPos:new THREE.Vector3(), seq:-1};
+      this.avatars.set(id,av);
       this._emitStats();
-    } else {
-      av.targetPos.set(x, y, z);
-      av.lastSeen = Date.now();
     }
+    if (!Number.isSafeInteger(msg.seq) || msg.seq <= av.seq) return;
+    av.seq=msg.seq;
+    av.name=String(msg.name || 'Explorer').slice(0,24);
+    av.targetPos.set(x,0,z);
+    if (av.group.position.distanceTo(av.targetPos)>15) av.group.position.copy(av.targetPos);
+    av.yaw=clamp(msg.yaw,-Math.PI,Math.PI);
+    av.pitch=clamp(msg.pitch,-1.2,1.14);
+    av.speed=clamp(msg.speed,0,PLAYER.run);
+    av.lastSeen=Date.now();
   }
 
   _maybeBroadcastAvatar(now) {
-    if (now - this.lastAvatarBroadcast < 100 || !this.controls) return; // 10 Hz max
-    const t = this.controls.target;
-    if (
-      this.lastSentAvatarPos &&
-      Math.abs(this.lastSentAvatarPos.x - t.x) < 0.08 &&
-      Math.abs(this.lastSentAvatarPos.z - t.z) < 0.08
-    ) {
-      return;
-    }
-    this.lastAvatarBroadcast = now;
-    this.lastSentAvatarPos = { x: t.x, z: t.z };
-    const [cx, cz] = plotToChunk(this.focusGx, this.focusGz);
-    const sub = this.chunkSubs.get(`${cx},${cz}`);
-    if (sub && sub.isOpen()) {
-      sub.send('broadcast', {
-        type: 'broadcast',
-        event: 'world',
-        payload: {
-          kind: 'avatar',
-          id: this.playerId,
-          name: this.playerName,
-          color: this.playerColor,
-          x: Number(t.x.toFixed(2)),
-          y: Number(Math.max(2.2, t.y).toFixed(2)),
-          z: Number(t.z.toFixed(2)),
-        },
-      });
+    if (now - this.lastAvatarBroadcast < 100 || !this.player) return;
+    const p=this.player;
+    const state={kind:'avatar',model:PLAYER.model,id:this.playerId,name:this.playerName,color:this.profile.color,
+      x:+p.position.x.toFixed(2),z:+p.position.z.toFixed(2),yaw:+p.yaw.toFixed(3),pitch:+p.pitch.toFixed(3),speed:+p.speed.toFixed(2)};
+    const serialized=JSON.stringify(state);
+    if (now-this.lastAvatarBroadcast<3000 && serialized===this.lastSentAvatarPos) return;
+    const [cx,cz]=plotToChunk(this.focusGx,this.focusGz);
+    const sub=this.chunkSubs.get(cx+','+cz);
+    if (sub?.isOpen() && sub.send('broadcast',{type:'broadcast',event:'world',payload:{...state,seq:now}})) {
+      this.lastAvatarBroadcast=now;
+      this.lastSentAvatarPos=serialized;
     }
   }
 
   _emitStats() {
-    const plotCount = Math.max(this.totalStoredPlots, this.plotsData.size);
-    this.onStats({
-      plots: plotCount,
-      players: 1 + this.avatars.size,
-      myGx: this.myGx,
-      myGz: this.myGz,
-      focusGx: this.focusGx,
-      focusGz: this.focusGz,
-    });
+    this.onStats({ builds:this.builds.size, players:1 + this.avatars.size,
+      focusGx:this.focusGx, focusGz:this.focusGz });
   }
 
   // ---------- Input & Animation Loop ----------
@@ -1176,13 +672,12 @@ export class SharedCubeWorld {
   }
 
   _onKeyDown(ev) {
-    if (ev.target?.matches?.('input, textarea, select')) return;
-    const k = ev.key.toLowerCase();
-    if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
-      this.keys.add(k);
-      this.userInteracted = true;
-      if (this.controls) this.controls.autoRotate = false;
-      this.glideTarget = null;
+    if (ev.target?.matches?.('input, textarea, select, [contenteditable]') || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+    const key=ev.key.toLowerCase();
+    if (key === 'v' && !ev.repeat) this.toggleView();
+    if (['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright','shift'].includes(key)) {
+      this.keys.add(key);
+      ev.preventDefault();
     }
   }
 
@@ -1191,16 +686,45 @@ export class SharedCubeWorld {
   }
 
   _onPointerDown(ev) {
-    this.pointerDownPos = { x: ev.clientX, y: ev.clientY, t: Date.now() };
+    const point = {id:ev.pointerId, x:ev.clientX, y:ev.clientY, time:Date.now(), distance:0};
+    if (ev.pointerType === 'touch' && ev.clientX < window.innerWidth*0.45 && !this.walkPointer) {
+      this.walkPointer=point;
+      if (this.joystick) {
+        this.joystick.style.left=point.x+'px';
+        this.joystick.style.top=point.y+'px';
+        this.joystick.firstElementChild.style.transform='translate(0,0)';
+        this.joystick.classList.remove('hidden');
+      }
+    } else if (!this.lookPointer) this.lookPointer=point;
+    else return;
+    try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch {}
+  }
+
+  _onPointerMove(ev) {
+    const p=this.walkPointer?.id===ev.pointerId ? this.walkPointer : this.lookPointer;
+    if (!p || p.id!==ev.pointerId) return;
+    const dx=ev.clientX-p.x, dy=ev.clientY-p.y;
+    p.distance+=Math.hypot(dx,dy);
+    if (p===this.walkPointer) {
+      const r=Math.max(44,Math.hypot(dx,dy));
+      this.stick.x=dx/r;
+      this.stick.z=-dy/r;
+      if (this.joystick) this.joystick.firstElementChild.style.transform='translate('+(dx/r*30)+'px,'+(dy/r*30)+'px)';
+    } else {
+      p.x=ev.clientX; p.y=ev.clientY;
+      this.player.look(dx,dy);
+    }
   }
 
   _onPointerUp(ev) {
-    if (!this.pointerDownPos || !this.THREE || !this.camera) return;
-    const dx = ev.clientX - this.pointerDownPos.x;
-    const dy = ev.clientY - this.pointerDownPos.y;
-    const dt = Date.now() - this.pointerDownPos.t;
-    this.pointerDownPos = null;
-    if (Math.hypot(dx, dy) > 8 || dt > 360) return; // drag orbit, not click
+    const p=this.walkPointer?.id===ev.pointerId ? this.walkPointer : this.lookPointer;
+    if (!p || p.id!==ev.pointerId) return;
+    if (p===this.walkPointer) {
+      this.walkPointer=null;
+      this.stick.x=this.stick.z=0;
+      this.joystick?.classList.add('hidden');
+    } else this.lookPointer=null;
+    if (ev.type!=='pointerup' || p.distance>8 || Date.now()-p.time>360) return;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new this.THREE.Vector2(
@@ -1211,24 +735,11 @@ export class SharedCubeWorld {
     ray.setFromCamera(ndc, this.camera);
     const hits = ray.intersectObjects(this.scene.children, true);
     for (const h of hits) {
-      const ud = h.object?.userData;
-      if (ud?.portalUrl) {
-        this.onPortal(ud.portalUrl);
-        return;
-      }
-      if (Array.isArray(ud?.plotCoord)) {
-        const [gx, gz] = ud.plotCoord;
-        const plot = this.plotsData.get(plotKey(gx, gz)) || {
-          gx,
-          gz,
-          title: gx === this.myGx && gz === this.myGz ? `Your Plot (${gx}, ${gz})` : `Empty Plot (${gx}, ${gz})`,
-          creator: gx === this.myGx && gz === this.myGz ? this.playerName : 'Unclaimed',
-          version: 0,
-        };
-        if (gx !== this.focusGx || gz !== this.focusGz) {
-          this.focusPlot(gx, gz);
-        }
-        this.onSelectPlot(plot);
+      let node = h.object;
+      while (node && !node.userData?.buildKey) node = node.parent;
+      const build = this.builds.get(node?.userData?.buildKey);
+      if (build) {
+        this.onSelectBuild(build);
         return;
       }
     }
@@ -1239,47 +750,19 @@ export class SharedCubeWorld {
     this.rafId = requestAnimationFrame(this._animate);
     const dt = Math.min(this.clock.getDelta(), 0.05);
     this.elapsed += dt;
-    const THREE = this.THREE;
-
-    // WASD / Arrow smooth glide across the shared Cube Map
-    if (this.keys.size > 0 && this.controls && this.camera) {
-      const fwd = new THREE.Vector3();
-      this.camera.getWorldDirection(fwd);
-      fwd.y = 0;
-      if (fwd.lengthSq() > 0.0001) fwd.normalize();
-      const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
-      const move = new THREE.Vector3();
-      if (this.keys.has('w') || this.keys.has('arrowup')) move.add(fwd);
-      if (this.keys.has('s') || this.keys.has('arrowdown')) move.sub(fwd);
-      if (this.keys.has('d') || this.keys.has('arrowright')) move.add(right);
-      if (this.keys.has('a') || this.keys.has('arrowleft')) move.sub(right);
-      if (move.lengthSq() > 0) {
-        move.normalize().multiplyScalar(28 * dt);
-        this.controls.target.add(move);
-        this.camera.position.add(move);
-      }
-    }
-
-    // Smooth camera glide when clicking a neighboring plot or hitting Home
-    if (this.glideTarget && this.controls && this.camera) {
-      const k = 1 - Math.exp(-6.5 * dt);
-      this.controls.target.lerp(this.glideTarget.target, k);
-      this.camera.position.lerp(this.glideTarget.camPos, k);
-      if (this.controls.target.distanceTo(this.glideTarget.target) < 0.08) {
-        this.glideTarget = null;
-      }
-    }
-
-    // Update focus plot cell as user explores across the infinite map
-    if (this.controls) {
-      const nextGx = Math.round(this.controls.target.x / PLOT_STRIDE);
-      const nextGz = Math.round(this.controls.target.z / PLOT_STRIDE);
+    if (this.player) {
+      const down=(a,b) => Number(this.keys.has(a) || this.keys.has(b));
+      const right=down('d','arrowright') - down('a','arrowleft') + this.stick.x;
+      const ahead=down('w','arrowup') - down('s','arrowdown') + this.stick.z;
+      this.player.move(dt,right,ahead,this.keys.has('shift'),this.solids);
+      this.player.updateCamera(this.camera,dt,this.solids);
+      const nextGx = Math.round(this.player.position.x / PLOT_STRIDE);
+      const nextGz = Math.round(this.player.position.z / PLOT_STRIDE);
       if (nextGx !== this.focusGx || nextGz !== this.focusGz) {
         this.focusGx = nextGx;
         this.focusGz = nextGz;
         this._syncRenderedRing();
         this._syncChunkSubscriptions();
-        this._fetchChunksAroundFocus();
         this.onFocusChange(nextGx, nextGz);
         this._emitStats();
       }
@@ -1295,7 +778,7 @@ export class SharedCubeWorld {
     }
 
     // Safe declarative plot animations (only runs on active Full 3D plots!)
-    for (const entry of this.renderedPlots.values()) {
+    for (const entry of this.rendered.values()) {
       for (const fn of entry.anims) {
         try { fn(dt, this.elapsed); } catch {}
       }
@@ -1313,12 +796,13 @@ export class SharedCubeWorld {
         continue;
       }
       av.group.position.lerp(av.targetPos, lerpK);
-      av.group.rotation.y += dt * 1.4;
+      const delta=av.yaw-av.group.rotation.y;
+      av.group.rotation.y+=Math.atan2(Math.sin(delta),Math.cos(delta))*lerpK;
+      av.pose(dt,now-av.lastSeen > 450 ? 0 : av.speed,av.pitch);
     }
     if (pruned) this._emitStats();
 
     this._maybeBroadcastAvatar(now);
-    this.controls?.update();
     this.renderer.render(this.scene, this.camera);
   }
 }

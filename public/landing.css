@@ -1961,3 +1961,57 @@ body.onboarding-mode #btn-float-chat {
     transition: none !important;
   }
 }
+
+/* World camera stays accessible with the chat dock open. */
+#world-view {
+  position: fixed;
+  top: calc(max(12px, env(safe-area-inset-top)) + 50px);
+  right: max(12px, env(safe-area-inset-right));
+  color: #e2e8f0;
+  min-height: 40px;
+  padding-inline: 13px;
+  font: 600 12px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+#world-view .ic { color: #67e8f9; }
+#world-view:is(:hover, :focus-visible) { border-color: #67e8f9; }
+#world-view[aria-pressed=true] { background: #153448e6; }
+#world-joystick {
+  position: fixed;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+  width: 92px;
+  height: 92px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #e0f2fe88;
+  border-radius: 50%;
+  background: #0c13265c;
+}
+#world-joystick i {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #cffafece;
+  box-shadow: 0 0 15px #38bdf877;
+}
+body.kb-open #world-view { display: none; }
+.item-row.is-unsaved {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.09);
+}
+.unsaved-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  vertical-align: middle;
+}
+@media (max-width: 768px) {
+  #world-view { top: calc(max(10px, env(safe-area-inset-top)) + 48px); }
+}

@@ -6,6 +6,7 @@ mod coord;
 mod live_cache;
 mod playable;
 mod world;
+mod builds;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -255,6 +256,7 @@ pub(crate) struct AppState {
     pub(crate) live_cache: live_cache::LiveRoomCache,
     pub(crate) playable: playable::PlayableStore,
     pub(crate) world: world::WorldStore,
+    pub(crate) builds: builds::Builds,
     next_conn_id: AtomicU64,
     started_at: Instant,
     total_messages: AtomicU64,
@@ -272,6 +274,7 @@ impl AppState {
             config.coord_store_path.clone(),
         )?;
         let world = world::WorldStore::try_new(config.coord_store_path.clone())?;
+        let builds = builds::Builds::new(config.coord_store_path.clone())?;
         Ok(Self {
             config,
             rooms: DashMap::new(),
@@ -280,6 +283,7 @@ impl AppState {
             live_cache,
             playable,
             world,
+            builds,
             next_conn_id: AtomicU64::new(1),
             started_at: Instant::now(),
             total_messages: AtomicU64::new(0),
@@ -1108,6 +1112,8 @@ async fn main() {
         .route("/v1/playable/{room}/click", post(playable::click_playable_handler))
         .route("/a2a/v1/playable/{room}/click", post(playable::click_playable_handler))
         .route("/mp/v1/playable/{room}/click", post(playable::click_playable_handler))
+        .route("/v1/world/builds", get(builds::list).post(builds::put))
+        .route("/a2a/v1/world/builds", get(builds::list).post(builds::put))
         .route("/v1/world/chunks", get(world::get_world_chunks_handler))
         .route("/a2a/v1/world/chunks", get(world::get_world_chunks_handler))
         .route("/mp/v1/world/chunks", get(world::get_world_chunks_handler))

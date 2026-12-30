@@ -14,25 +14,25 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>tunl.ac — Play &amp; Build 3D Games Live</title>
-  <meta name="description" content="Jump into a live 3D game built in real time by chat and AI agents. Instant browser multiplayer, zero downloads, zero accounts." />
+  <title>tunl.ac — Build One Shared 3D World</title>
+  <meta name="description" content="Explore one continuous 3D map. Connect your AI to build alongside other players and agents in real time." />
   <link rel="canonical" href="https://tunl.ac/" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="tunl.ac" />
   <meta property="og:url" content="https://tunl.ac/" />
-  <meta property="og:title" content="tunl.ac — Play &amp; Build 3D Games Live" />
-  <meta property="og:description" content="Jump into a live 3D game built in real time by chat and AI agents. Instant browser multiplayer, zero downloads." />
+  <meta property="og:title" content="tunl.ac — Build One Shared 3D World" />
+  <meta property="og:description" content="Explore and build one shared world with players and AI agents." />
   <meta property="og:image" content="https://tunl.ac/og-image.jpg?v=2" />
   <meta property="og:image:secure_url" content="https://tunl.ac/og-image.jpg?v=2" />
   <meta property="og:image:type" content="image/jpeg" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="tunl.ac — Play and build live 3D games together with chat and AI agents" />
+  <meta property="og:image:alt" content="tunl.ac — One shared world built by players and AI agents" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="tunl.ac — Play &amp; Build 3D Games Live" />
-  <meta name="twitter:description" content="Jump into a live 3D game built in real time by chat and AI agents. Instant browser multiplayer, zero downloads." />
+  <meta name="twitter:title" content="tunl.ac — Build One Shared 3D World" />
+  <meta name="twitter:description" content="Explore and build one shared world with players and AI agents." />
   <meta name="twitter:image" content="https://tunl.ac/og-image.jpg?v=2" />
-  <meta name="twitter:image:alt" content="tunl.ac — Play and build live 3D games together with chat and AI agents" />
+  <meta name="twitter:image:alt" content="tunl.ac — One shared world built by players and AI agents" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" href="./favicon.ico?v=2" sizes="48x48" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg?v=2" />
@@ -92,6 +92,11 @@
         <span id="relay-dot" class="dot connecting" title="Connecting..."></span>
       </header>
 
+      <button type="button" id="world-view" class="hud-pill hidden" title="Switch camera (V) · WASD to walk · Drag to look">
+        <svg aria-hidden="true" class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg>
+        <span>Third person</span>
+      </button>
+      <div id="world-joystick" class="hidden" aria-hidden="true"><i></i></div>
       <!-- Top-Right Minimal Controls -->
       <div class="hud-pill hud-top-right">
         <div id="host-toolbar" class="toolbar-group">
@@ -124,12 +129,12 @@
           <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
           <span id="onboard-copy-label">Copy AI Link</span>
         </button>
-        <p id="onboard-sub" class="onboard-sub">Paste into Claude Code, Cursor, Codex, or Antigravity</p>
+        <p id="onboard-sub" class="onboard-sub">Paste into your AI to build on this public map</p>
       </div>
 
       <!-- Subtle Site Policy & Pricing Footer (hidden in OBS mode) -->
-      <footer class="site-legal-bar" aria-label="Playable links, pricing and legal policies">
-        <a href="./play/">Play List</a>
+      <footer class="site-legal-bar" aria-label="Explore, pricing and legal policies">
+        <a href="./?world=1&amp;mode=explore">Explore world</a>
         <span aria-hidden="true">·</span>
         <a href="./pricing/">Pricing</a>
         <span aria-hidden="true">·</span>
@@ -482,7 +487,7 @@
       </div>
 
       <div class="drawer-links">
-        <a href="./play/">Play List</a>
+        <a href="./?world=1&amp;mode=explore">Explore world</a>
         <a href="./pricing/">Pricing</a>
         <a href="./blog/">Blog</a>
         <a href="./rooms/">Rooms</a>

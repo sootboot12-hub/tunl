@@ -20,6 +20,8 @@ const targets = [
   'live/plugins.js',
   'live/playable-directory.js',
   'live/world-engine.js',
+  'live/world-project.js',
+  'live/world-player.js',
   'live/dodo.js',
   'live/sculta-worker.js',
   'play/play.js',

@@ -136,6 +136,206 @@ async function verifyP256Packet(pk: string, body: string, sig: string): Promise<
   }
 }
 
+const MAX_WORLD_SIGNED_BYTES = 49_152;
+const WORLD_ALLOWED_TYPES = new Set([
+  'box', 'roundedbox', 'sphere', 'cylinder', 'cone', 'torus', 'torusknot',
+  'octahedron', 'icosahedron', 'dodecahedron', 'capsule', 'plane', 'ring',
+  'sculta', 'pointlight',
+]);
+const WORLD_ALLOWED_MATERIALS = new Set([
+  'moss_stone', 'stone', 'wood', 'metal', 'sand', 'concrete', 'lava', 'water',
+]);
+const WORLD_ALLOWED_ANIMS = new Set(['spin', 'bob', 'bounce', 'orbit', 'sway', 'pulse']);
+const WORLD_PAYLOAD_KEYS = new Set(['id', 'builder', 'at', 'revision', 'opId', 'title', 'objects', 'removed']);
+const WORLD_OBJECT_KEYS = new Set([
+  'type', 'pos', 'rot', 'scale', 'pipe', 'color', 'emissive', 'material',
+  'emissiveIntensity', 'metalness', 'roughness', 'opacity', 'wireframe',
+  'distance', 'intensity', 'anim',
+]);
+const WORLD_ANIM_KEYS = new Set(['kind', 'axis', 'speed', 'amp', 'radius', 'bob']);
+
+function canonicalJson(val: unknown): string {
+  if (val === null) return 'null';
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
+  if (typeof val === 'number') return JSON.stringify(val === 0 ? 0 : val);
+  if (typeof val === 'string') return JSON.stringify(val);
+  if (Array.isArray(val)) return '[' + val.map(canonicalJson).join(',') + ']';
+  const obj = val as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(obj[k])).join(',') + '}';
+}
+
+function checkFiniteRange(v: unknown, lo: number, hi: number, field: string): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < lo || v > hi) {
+    throw new Error(`Invalid ${field}`);
+  }
+  return v === 0 ? 0 : v;
+}
+
+function checkWorldVector(v: unknown, bounds: [number, number][], field: string): number[] {
+  if (!Array.isArray(v) || v.length !== bounds.length) {
+    throw new Error(`Invalid ${field}`);
+  }
+  return v.map((n, i) => checkFiniteRange(n, bounds[i][0], bounds[i][1], field));
+}
+
+async function validateWorldBuildEnvelope(env: unknown) {
+  if (!env || typeof env !== 'object' || (env as Record<string, unknown>).type !== 'world_build_v1') {
+    throw new Error('Expected world_build_v1 envelope');
+  }
+  const b = (env as Record<string, unknown>).payload as Record<string, unknown>;
+  if (!b || typeof b !== 'object' || Array.isArray(b)) {
+    throw new Error('Missing build payload');
+  }
+  for (const k of Object.keys(b)) {
+    if (!WORLD_PAYLOAD_KEYS.has(k)) throw new Error(`Unsupported build field: ${k}`);
+  }
+  const id = b.id;
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+    throw new Error('Invalid build id');
+  }
+  const builder = b.builder;
+  if (typeof builder !== 'string' || !builder.trim() || builder.length > 32) {
+    throw new Error('Invalid builder');
+  }
+  const opId = b.opId;
+  if (typeof opId !== 'string' || !/^[a-zA-Z0-9_.-]{1,96}$/.test(opId)) {
+    throw new Error('Invalid operation id');
+  }
+  const revision = b.revision;
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) {
+    throw new Error('Invalid revision');
+  }
+  const at = checkWorldVector(b.at, [[-19000, 19000], [-19000, 19000]], 'map anchor [x,z]');
+  if (b.removed !== undefined && typeof b.removed !== 'boolean') {
+    throw new Error('Invalid removed flag');
+  }
+  const removed = b.removed === true;
+  if (b.title !== undefined && (typeof b.title !== 'string' || b.title.length > 64)) {
+    throw new Error('Invalid title');
+  }
+  const title = typeof b.title === 'string' ? b.title : id;
+  if (!Array.isArray(b.objects) || b.objects.length > 48) {
+    throw new Error('Expected up to 48 objects per build');
+  }
+  if (removed) {
+    if (b.objects.length !== 0) throw new Error('Removed build must not contain objects');
+  } else if (b.objects.length === 0) {
+    throw new Error('Empty build. Use remove to delete an existing build.');
+  }
+
+  let lights = 0;
+  let meshes = 0;
+  const canonicalObjects: Record<string, unknown>[] = [];
+  for (const rawObj of b.objects) {
+    if (!rawObj || typeof rawObj !== 'object' || Array.isArray(rawObj)) {
+      throw new Error('Each build object must be a JSON object');
+    }
+    const obj = rawObj as Record<string, unknown>;
+    for (const k of Object.keys(obj)) {
+      if (!WORLD_OBJECT_KEYS.has(k)) throw new Error(`Unsupported object property: ${k}`);
+    }
+    if (typeof obj.type !== 'string') throw new Error('Missing object type');
+    const type = obj.type.toLowerCase();
+    if (!WORLD_ALLOWED_TYPES.has(type)) throw new Error(`Unsupported world object ${obj.type}`);
+
+    const clean: Record<string, unknown> = {
+      type,
+      pos: checkWorldVector(obj.pos, [[-32, 32], [0, 64], [-32, 32]], 'position'),
+    };
+    if (obj.rot !== undefined) {
+      clean.rot = checkWorldVector(obj.rot, [[-360, 360], [-360, 360], [-360, 360]], 'rotation');
+    }
+    if (obj.scale !== undefined) {
+      clean.scale = checkWorldVector(obj.scale, [[0.05, 16], [0.05, 24], [0.05, 16]], 'scale');
+    }
+    if (type === 'pointlight' && ++lights > 1) throw new Error('One light per build');
+    if (type === 'sculta') {
+      if (++meshes > 8 || typeof obj.pipe !== 'string' || !obj.pipe.trim() || obj.pipe.length > 8000) {
+        throw new Error('Invalid Sculta mesh or quota');
+      }
+      clean.pipe = obj.pipe;
+    } else if (obj.pipe !== undefined) {
+      throw new Error('Only sculta objects may include pipe');
+    }
+
+    for (const ck of ['color', 'emissive']) {
+      if (obj[ck] !== undefined) {
+        if (typeof obj[ck] !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(obj[ck] as string)) {
+          throw new Error(`Invalid ${ck}: expected #rrggbb`);
+        }
+        clean[ck] = (obj[ck] as string).toLowerCase();
+      }
+    }
+    if (obj.material !== undefined) {
+      if (typeof obj.material !== 'string' || !WORLD_ALLOWED_MATERIALS.has(obj.material.toLowerCase())) {
+        throw new Error('Unsupported material');
+      }
+      clean.material = obj.material.toLowerCase();
+    }
+    const numBounds: [string, number, number][] = [
+      ['emissiveIntensity', 0, 4],
+      ['metalness', 0, 1],
+      ['roughness', 0, 1],
+      ['opacity', 0.1, 1],
+      ['intensity', 0.1, 8],
+      ['distance', 2, 24],
+    ];
+    for (const [k, lo, hi] of numBounds) {
+      if (obj[k] !== undefined) clean[k] = checkFiniteRange(obj[k], lo, hi, k);
+    }
+    if (obj.wireframe !== undefined) {
+      if (typeof obj.wireframe !== 'boolean') throw new Error('Invalid wireframe flag');
+      if (obj.wireframe) clean.wireframe = true;
+    }
+    if (obj.anim !== undefined) {
+      if (!obj.anim || typeof obj.anim !== 'object' || Array.isArray(obj.anim)) {
+        throw new Error('Invalid anim object');
+      }
+      const anim = obj.anim as Record<string, unknown>;
+      for (const k of Object.keys(anim)) {
+        if (!WORLD_ANIM_KEYS.has(k)) throw new Error(`Unsupported anim property: ${k}`);
+      }
+      if (typeof anim.kind !== 'string' || !WORLD_ALLOWED_ANIMS.has(anim.kind.toLowerCase())) {
+        throw new Error('Unsupported anim.kind');
+      }
+      const cleanAnim: Record<string, unknown> = { kind: anim.kind.toLowerCase() };
+      if (anim.axis !== undefined) {
+        if (typeof anim.axis !== 'string' || !['x', 'y', 'z'].includes(anim.axis.toLowerCase())) {
+          throw new Error('Invalid anim.axis');
+        }
+        cleanAnim.axis = anim.axis.toLowerCase();
+      } else {
+        cleanAnim.axis = 'y';
+      }
+      const animBounds: [string, number, number][] = [
+        ['speed', -6, 6],
+        ['amp', 0, 4],
+        ['radius', 0.5, 12],
+        ['bob', 0, 3],
+      ];
+      for (const [k, lo, hi] of animBounds) {
+        if (anim[k] !== undefined) cleanAnim[k] = checkFiniteRange(anim[k], lo, hi, `anim.${k}`);
+      }
+      clean.anim = cleanAnim;
+    }
+    canonicalObjects.push(clean);
+  }
+
+  const canonicalPayload = {
+    id,
+    builder,
+    at,
+    revision,
+    opId,
+    title,
+    objects: canonicalObjects,
+    removed,
+  };
+  const contentHash = await sha256Hex(canonicalJson(canonicalPayload));
+  return { id, builder, at, revision, opId, title, removed, contentHash };
+}
+
 const MAX_WORLD_COORD = 500;
 const WORLD_PLOT_HALF = 15.5;
 const WORLD_PLOT_MAX_Y = 31.0;
@@ -2540,6 +2740,174 @@ Deno.serve(async (req: Request) => {
     // =========================================================================
     // SHARED INFINITE 3D CUBE MAP WORLD (/v1/world/*)
     // =========================================================================
+
+    // A shared build is keyed by its owner, agent and name, never by its location.
+    if (routePath === '/v1/world/builds' && req.method === 'GET') {
+      const after = Number(url.searchParams.get('after') || 0);
+      if (!Number.isSafeInteger(after) || after < 0) return errResp('Invalid cursor', 400);
+      const limit = Math.max(1, Math.min(100, Math.trunc(Number(url.searchParams.get('limit') || 50)) || 50));
+
+      const { data: latestRow } = await sb.schema('tunl').from('world_builds')
+        .select('seq').order('seq', { ascending: false }).limit(1).maybeSingle();
+      const latestSeq = Number(latestRow?.seq || 0);
+
+      const qPk = url.searchParams.get('pk');
+      const qBuilder = url.searchParams.get('builder');
+      const qId = url.searchParams.get('id');
+      if (qPk && qBuilder && qId) {
+        const { data, error } = await sb.schema('tunl').from('world_builds')
+          .select('seq,pk,signed')
+          .eq('pk', qPk).eq('builder', qBuilder).eq('build_id', qId)
+          .maybeSingle();
+        if (error) return errResp(error.message, 500);
+        const items = data ? [{ seq: Number(data.seq), pk: data.pk, signed: data.signed }] : [];
+        return jsonResp({ ok: true, items, next: null, cursor: latestSeq, latestSeq });
+      }
+
+      if (url.searchParams.get('summary') === '1') {
+        const { data, error } = await sb.schema('tunl').from('world_builds')
+          .select('seq,pk,builder,build_id,title,at_x,at_z,revision,removed')
+          .gt('seq', after).order('seq').limit(limit + 1);
+        if (error) return errResp(error.message, 500);
+        const allRows = data ?? [];
+        const hasMore = allRows.length > limit;
+        const rows = hasMore ? allRows.slice(0, limit) : allRows;
+        const lastSeq = rows.length ? Number(rows[rows.length - 1].seq) : after;
+        return jsonResp({
+          ok: true,
+          summary: true,
+          items: rows.map((r) => ({
+            seq: Number(r.seq),
+            pk: r.pk,
+            builder: r.builder,
+            id: r.build_id,
+            title: r.title,
+            at: [Number(r.at_x), Number(r.at_z)],
+            revision: Number(r.revision),
+            removed: Boolean(r.removed),
+          })),
+          next: hasMore ? lastSeq : null,
+          cursor: hasMore ? lastSeq : latestSeq,
+          latestSeq,
+        });
+      }
+
+      const hasX = url.searchParams.has('x');
+      const hasZ = url.searchParams.has('z');
+      if (hasX !== hasZ) return errResp('Both x and z are required for spatial queries', 400);
+
+      if (hasX && hasZ) {
+        const x = Number(url.searchParams.get('x'));
+        const z = Number(url.searchParams.get('z'));
+        const radius = Number(url.searchParams.get('radius') || 300);
+        if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 19000 || Math.abs(z) > 19000 ||
+            !Number.isFinite(radius) || radius <= 0 || radius > 2000) {
+          return errResp('Invalid spatial query', 400);
+        }
+        const minX = x - radius, maxX = x + radius, minZ = z - radius, maxZ = z + radius;
+        const inBoxFilter =
+          `and(at_x.gte.${minX},at_x.lte.${maxX},at_z.gte.${minZ},at_z.lte.${maxZ}),` +
+          `and(prev_at_x.gte.${minX},prev_at_x.lte.${maxX},prev_at_z.gte.${minZ},prev_at_z.lte.${maxZ})`;
+        const { data, error } = await sb.schema('tunl').from('world_builds')
+          .select('seq,pk,signed')
+          .gt('seq', after)
+          .or(inBoxFilter)
+          .order('seq')
+          .limit(limit + 1);
+        if (error) return errResp(error.message, 500);
+        const allRows = data ?? [];
+        const hasMore = allRows.length > limit;
+        const rows = hasMore ? allRows.slice(0, limit) : allRows;
+        const lastSeq = rows.length ? Number(rows[rows.length - 1].seq) : after;
+
+        let otherChanged: Record<string, unknown>[] = [];
+        if (after > 0 && !hasMore) {
+          const { data: oRows } = await sb.schema('tunl').from('world_builds')
+            .select('seq,pk,builder,build_id,at_x,at_z,prev_at_x,prev_at_z')
+            .gt('seq', after)
+            .order('seq')
+            .limit(50);
+          otherChanged = (oRows ?? [])
+            .filter((r) => {
+              const curIn = Number(r.at_x) >= minX && Number(r.at_x) <= maxX && Number(r.at_z) >= minZ && Number(r.at_z) <= maxZ;
+              const prevIn = Number(r.prev_at_x) >= minX && Number(r.prev_at_x) <= maxX && Number(r.prev_at_z) >= minZ && Number(r.prev_at_z) <= maxZ;
+              return !curIn && !prevIn;
+            })
+            .map((r) => ({ seq: Number(r.seq), pk: r.pk, builder: r.builder, id: r.build_id }));
+        }
+
+        return jsonResp({
+          ok: true,
+          items: rows.map(({ seq, pk, signed }) => ({ seq: Number(seq), pk, signed })),
+          next: hasMore ? lastSeq : null,
+          cursor: hasMore ? lastSeq : latestSeq,
+          latestSeq,
+          ...(otherChanged.length ? { otherChanged } : {}),
+        });
+      }
+
+      const { data, error } = await sb.schema('tunl').from('world_builds')
+        .select('seq,pk,signed').gt('seq', after).order('seq').limit(limit + 1);
+      if (error) return errResp(error.message, 500);
+      const allRows = data ?? [];
+      const hasMore = allRows.length > limit;
+      const rows = hasMore ? allRows.slice(0, limit) : allRows;
+      const lastSeq = rows.length ? Number(rows[rows.length - 1].seq) : after;
+      return jsonResp({
+        ok: true,
+        items: rows.map(({ seq, pk, signed }) => ({ seq: Number(seq), pk, signed })),
+        next: hasMore ? lastSeq : null,
+        cursor: hasMore ? lastSeq : latestSeq,
+        latestSeq,
+      });
+    }
+    if (routePath === '/v1/world/builds' && req.method === 'POST') {
+      const input = await req.json().catch(() => null);
+      const { pk, signed } = input ?? {};
+      if (typeof signed?.body === 'string' && new TextEncoder().encode(signed.body).length > MAX_WORLD_SIGNED_BYTES) {
+        return errResp('Build exceeds 48 KiB', 413);
+      }
+      if (typeof pk !== 'string' || !isValidP256Pk(pk) || typeof signed?.body !== 'string' ||
+          typeof signed.sig !== 'string' || !await verifyP256Packet(pk, signed.body, signed.sig)) {
+        return errResp('Invalid signed build', 400);
+      }
+      let env;
+      try { env = JSON.parse(signed.body); } catch { return errResp('Invalid build', 400); }
+      let validated;
+      try {
+        validated = await validateWorldBuildEnvelope(env);
+      } catch (e) {
+        return errResp(e instanceof Error ? e.message : 'Invalid world build', 400);
+      }
+      const { data, error } = await sb.schema('tunl').rpc('save_world_build', {
+        owner_pk: pk,
+        author_name: validated.builder,
+        object_id: validated.id,
+        rev: validated.revision,
+        operation_id: validated.opId,
+        payload_hash: validated.contentHash,
+        pos_x: validated.at[0],
+        pos_z: validated.at[1],
+        is_removed: validated.removed,
+        build_title: validated.title,
+        packet: { body: signed.body, sig: signed.sig },
+      });
+      if (error) return errResp(error.message, 500);
+      if (!data?.ok) {
+        const status = data?.code === 'unknown_build' ? 404 : 409;
+        return errResp(String(data?.error || 'Superseded revision'), status, {
+          code: data?.code || 'revision_conflict',
+          ...(data?.revision !== undefined ? { currentRevision: Number(data.revision) } : {}),
+        });
+      }
+      return jsonResp({
+        ok: true,
+        persisted: true,
+        duplicate: Boolean(data.duplicate),
+        revision: Number(data.revision),
+        seq: Number(data.seq),
+      });
+    }
 
     // GET /v1/world/chunks?cx=0&cz=0&radius=2&lod_radius=6
     if (req.method === 'GET' && segs.length === 3 && segs[1] === 'world' && segs[2] === 'chunks') {

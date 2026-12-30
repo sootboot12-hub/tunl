@@ -1,7 +1,8 @@
 // Runtime Relay & Coordination Endpoint Discovery for tunl.ac
 // - Hydrates synchronously from sessionStorage cache so startup has 0ms blocking delay
 // - Defaults to wss://tunl.ac/ws + Supabase a2a-relay (works today with $0 infra)
-// - Discovers direct ws.tunl.ac VPS cutover in the background and notifies subscribers only if changed.
+// - Routes shared world storage through one authoritative store (/a2a on tunl.ac) so
+//   ephemeral relay/coord cutovers never split-brain persistent world builds.
 
 export const DEFAULT_WS_URL = 'wss://tunl.ac/ws';
 export const DEFAULT_COORD_API_BASE = 'https://pqrrgnvjocofeazswerw.supabase.co/functions/v1/a2a-relay';
@@ -20,21 +21,36 @@ function readUrlOverrides() {
   };
 }
 
+function isTunlProductionOrigin() {
+  return (
+    typeof location !== 'undefined' &&
+    /^https:\/\/(?:www\.)?tunl\.ac$/i.test(location.origin)
+  );
+}
+
 const overrides = readUrlOverrides();
+
+function defaultWorldApiBase() {
+  if (overrides.api) return overrides.api;
+  if (isTunlProductionOrigin()) return `${location.origin}/a2a`;
+  return DEFAULT_COORD_API_BASE;
+}
 
 const runtime = {
   wsUrl: overrides.ws || DEFAULT_WS_URL,
   coordApiBase: overrides.api || DEFAULT_COORD_API_BASE,
+  worldApiBase: defaultWorldApiBase(),
   snapshotBase: overrides.api || '',
   vpsActive: false,
   mode: 'proxy',
-  resolved: false,
+  resolved: Boolean(overrides.ws && overrides.api),
 };
 
 function applyDiscovery(data) {
   if (!data || typeof data !== 'object') return false;
   const prevWs = runtime.wsUrl;
   const prevCoord = runtime.coordApiBase;
+  const prevWorld = runtime.worldApiBase;
   const prevSnap = runtime.snapshotBase;
 
   const vpsActive = Boolean(data.vps_active);
@@ -47,10 +63,20 @@ function applyDiscovery(data) {
   if (!overrides.api && typeof data.coord_url === 'string' && /^https?:\/\//i.test(data.coord_url)) {
     runtime.coordApiBase = data.coord_url.trim().replace(/\/+$/, '');
   }
+  // Only switch worldApiBase when explicitly advertised by world_url; otherwise keep the
+  // single edge-routed /a2a endpoint on tunl.ac so coord/WS cutovers never split world state.
+  if (!overrides.api && typeof data.world_url === 'string' && /^https?:\/\//i.test(data.world_url)) {
+    runtime.worldApiBase = data.world_url.trim().replace(/\/+$/, '');
+  }
   if (!overrides.api && typeof data.snapshot_url === 'string' && /^https?:\/\//i.test(data.snapshot_url)) {
     runtime.snapshotBase = data.snapshot_url.trim().replace(/\/+$/, '');
   }
-  return runtime.wsUrl !== prevWs || runtime.coordApiBase !== prevCoord || runtime.snapshotBase !== prevSnap;
+  return (
+    runtime.wsUrl !== prevWs ||
+    runtime.coordApiBase !== prevCoord ||
+    runtime.worldApiBase !== prevWorld ||
+    runtime.snapshotBase !== prevSnap
+  );
 }
 
 // Synchronous cache hydration at module load (0ms startup overhead)
