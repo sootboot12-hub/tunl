@@ -4,17 +4,14 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0d0d14" />
-  <link rel="preconnect" href="https://playgama.com" crossorigin />
-  <link rel="preconnect" href="https://static.playgama.com" crossorigin />
-  <link rel="preconnect" href="https://games.playgama.net" crossorigin />
-  <link rel="dns-prefetch" href="https://securepubads.g.doubleclick.net" />
+{{preconnectLinks}}
   <title>{{title}} by {{creator}} | tunl.ac</title>
   <meta name="description" content="{{description}}" />
   <link rel="canonical" href="https://tunl.ac/play/{{slug}}/" />
   <meta property="og:title" content="{{title}} | tunl.ac" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://tunl.ac/play/{{slug}}/" />
-  <meta property="og:image" content="{{screen}}" />
+  <meta property="og:image" content="{{ogImage}}" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" href="../../icons/icon.svg?v=2" type="image/svg+xml" />
   <style>
@@ -34,7 +31,7 @@
     #expand:hover{background:#8541e7}
     [hidden]{display:none}
     #stage{position:relative;flex:1;min-height:0;background:#07070b;overflow:hidden}
-    #stage::before{content:"";position:absolute;inset:0;z-index:0;background:url("{{screen}}") center/cover no-repeat;filter:blur(22px) brightness(.32);transform:scale(1.08);pointer-events:none}
+    #stage::before{content:"";position:absolute;inset:0;z-index:0;{{backdropCss}}filter:blur(22px) brightness(.32);transform:scale(1.08);pointer-events:none}
     #stage.loading::after{content:"";position:absolute;inset:0;z-index:0;margin:auto;width:28px;height:28px;border:3px solid rgba(255,255,255,.22);border-top-color:#9147ff;border-radius:50%;pointer-events:none;animation:spin .65s linear infinite}
     @keyframes spin{to{transform:rotate(360deg)}}
     @media(prefers-reduced-motion:reduce){#stage.loading::after{animation:none}}
@@ -49,8 +46,8 @@
     <a class="action" href="../" aria-label="Back to tunl.ac Play">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
     </a>
-    <h1><img src="{{icon}}" alt="" width="26" height="26" /><span>{{title}}</span></h1>
-    <a class="action" href="{{playgamaUrl}}" target="_blank" rel="noopener" aria-label="Open {{title}} on Playgama">
+    <h1>{{iconHtml}}<span>{{title}}</span></h1>
+    <a class="action" href="{{externalUrl}}" target="_blank" rel="noopener" aria-label="Open {{title}} on {{provider}}">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7M10 14 20 4M10 5H4v15h15v-6"/></svg>
     </a>
     <button type="button" class="action" id="expand" aria-label="Full screen" hidden>
@@ -58,8 +55,8 @@
     </button>
   </header>
   <div id="stage" class="loading">
-    <iframe title="{{title}} by {{creator}} on Playgama" src="{{embedUrl}}" fetchpriority="high"
-      referrerpolicy="origin"
+    <iframe title="{{title}} by {{creator}} on {{provider}}" src="{{embedUrl}}" fetchpriority="high"
+      {{iframeAttrs}}
       allow="fullscreen; autoplay; gamepad; accelerometer; gyroscope; clipboard-read; clipboard-write; encrypted-media; picture-in-picture; screen-wake-lock; pointer-lock"
       allowfullscreen></iframe>
     <button type="button" class="action" id="exit" aria-label="Exit full screen">

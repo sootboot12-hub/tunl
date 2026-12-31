@@ -1,0 +1,103 @@
+name: Validate Game Submission PR
+
+on:
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "public/play/catalog.json"
+      - "public/play/**"
+      - "public/index.html"
+      - "public/sitemap.xml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check fork PR only touches game catalog & generated play files
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          CHANGED="$(git diff --name-only "$BASE_SHA" HEAD)"
+          echo "Changed files:"
+          echo "$CHANGED"
+          BAD=0
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              public/play/catalog.json|public/index.html|public/sitemap.xml) ;;
+              public/play/*/index.html)
+                if [ "$file" = "public/play/gh/index.html" ]; then
+                  echo "::error::Fork game PR cannot modify $file"
+                  BAD=1
+                fi
+                ;;
+              *)
+                echo "::error::Unexpected file modified in game submission PR: $file"
+                BAD=1
+                ;;
+            esac
+          done <<< "$CHANGED"
+          exit "$BAD"
+
+      - name: Rebuild play pages and ensure zero drift
+        run: |
+          npm run build:play
+          if [ -n "$(git status --porcelain public/index.html public/sitemap.xml public/play)" ]; then
+            echo "::error::Generated play files are out of sync with public/play/catalog.json. Run 'npm run build:play' and commit the result."
+            git status --short public/index.html public/sitemap.xml public/play
+            exit 1
+          fi
+          if grep -rn '{{' public/play/*/index.html; then
+            echo "::error::Unreplaced template placeholder found in generated play HTML."
+            exit 1
+          fi
+
+      - name: Verify GitHub Pages URLs are live and embeddable
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const catalog = JSON.parse(fs.readFileSync("public/play/catalog.json", "utf8"));
+            const ghHostRe = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\.github\.io$/i;
+            const ghGames = (catalog.hostedGames || []).filter((g) => g.provider === "GitHub Pages");
+            (async () => {
+              const lines = ["### Game Submission Validation", ""];
+              for (const g of ghGames) {
+                const u = new URL(g.url || "");
+                if (u.protocol !== "https:" || !ghHostRe.test(u.hostname)) {
+                  throw new Error(`Invalid GitHub Pages URL for ${g.slug}: ${g.url}`);
+                }
+                const res = await fetch(u.href, { redirect: "follow" });
+                if (!res.ok) {
+                  throw new Error(`GitHub Pages URL for ${g.slug} returned HTTP ${res.status}: ${u.href}`);
+                }
+                const xfo = (res.headers.get("x-frame-options") || "").toLowerCase();
+                const csp = (res.headers.get("content-security-policy") || "").toLowerCase();
+                if (xfo.includes("deny") || xfo.includes("sameorigin") || /frame-ancestors\s+(?:\x27none\x27|\x27self\x27)/.test(csp)) {
+                  throw new Error(`Headers block iframe embedding for ${g.slug}: ${u.href}`);
+                }
+                const preview = `https://tunl.ac/play/gh/?url=${encodeURIComponent(u.href)}`;
+                lines.push(`- **${g.title}** (\`${g.slug}\`): HTTP ${res.status}, embeddable — [Preview on tunl.ac](${preview})`);
+              }
+              if (!ghGames.length) lines.push("- Catalog valid (Playgama entries only).");
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+              }
+              console.log(lines.join("\n"));
+            })().catch((err) => {
+              console.error(err.message || err);
+              process.exit(1);
+            });
+          '

@@ -6,7 +6,7 @@ main {
   margin: auto;
   padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
 }
-header, .views, .tools, #filters [role="group"], #search:not([hidden]) {
+header, .views, .tools, #filters [role="group"], #search:not([hidden]), #gh-bar:not([hidden]) {
   display: flex;
   align-items: center;
 }
@@ -51,7 +51,7 @@ button:hover, .site-menu summary:hover { background: #ffffff14; color: white; }
 .live-dot.ok { background: var(--green); }
 .live-dot.err { background: #fc747e; }
 .has-filter::after { background: #62e4f7; }
-.views, #filters, #search {
+.views, #filters, #search, #gh-bar {
   background: #1d1c29;
   border: 1px solid #ffffff15;
   border-radius: 17px;
@@ -61,7 +61,7 @@ button[aria-pressed="true"], button[aria-expanded="true"] {
   color: white;
   background: #7435cf;
 }
-#filters, #search { padding: 6px; margin-bottom: 12px; }
+#filters, #search, #gh-bar { padding: 6px; margin-bottom: 12px; }
 #filters:not([hidden]) { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-around; }
 #filters [role="group"] {
   padding: 3px;
@@ -70,8 +70,8 @@ button[aria-pressed="true"], button[aria-expanded="true"] {
   justify-content: center;
   flex-wrap: wrap;
 }
-#search { padding-left: 15px; gap: 10px; }
-#search input {
+#search, #gh-bar { padding-left: 15px; gap: 10px; }
+#search input, #gh-bar input {
   flex: 1;
   min-width: 0;
   font-size: 16px;
@@ -80,6 +80,29 @@ button[aria-pressed="true"], button[aria-expanded="true"] {
   background: #101019;
   border: 0;
   border-radius: 10px;
+}
+#gh-submit { background: #7435cf; color: white; }
+#gh-submit:hover { background: #8541e7; }
+#gh-submit svg { fill: currentColor; width: 17px; height: 17px; }
+.gh-label {
+  position: relative;
+  z-index: 1;
+  max-width: 82%;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(10, 8, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  font: 700 13px/1.2 var(--font, system-ui, sans-serif);
+  color: #fff;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.remove-gh {
+  bottom: var(--inset);
+  left: var(--inset);
+  right: auto !important;
+  top: auto !important;
 }
 .games-grid, .games-list {
   display: grid;

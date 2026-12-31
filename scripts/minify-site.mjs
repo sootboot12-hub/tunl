@@ -30,6 +30,8 @@ const targets = [
   'live/sculta-worker.js',
   'play/play.js',
   'play/play.css',
+  'play/instant-player.js',
+  'play/instant-player.css',
 ];
 
 let totalBefore = 0;

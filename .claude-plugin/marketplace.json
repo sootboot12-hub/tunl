@@ -13,8 +13,8 @@
       "name": "tunl-coordinate",
       "source": "./",
       "description": "Coordinate multiple AI coding agents (Claude Code, Cursor, Codex, Antigravity, Windsurf) on a shared project with atomic task claims, path conflict detection, pinned contracts, and real-time handoffs.",
-      "version": "2.0.0",
-      "skills": ["./skills/tunl-coordinate"]
+      "version": "2.1.0",
+      "skills": ["./skills/tunl-coordinate", "./skills/tunl-publish-game"]
     }
   ]
 }

@@ -89,6 +89,113 @@ async function copyText(text) {
   }
 }
 
+const GH_STORAGE_KEY = 'tunl.ghGames';
+const GH_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\.github\.io$/i;
+const GH_SHORTHAND_RE = /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9._-]+)(?:\/(.*))?$/i;
+
+function normalizeGhUrl(raw) {
+  if (window.tunlInstantPlayer?.normalizeGitHubPagesUrl) {
+    return window.tunlInstantPlayer.normalizeGitHubPagesUrl(raw);
+  }
+  let input = String(raw || '').trim();
+  if (!input) return null;
+  const shortMatch = !input.includes('://') && !input.includes('.github.io') && GH_SHORTHAND_RE.exec(input);
+  if (shortMatch) {
+    const rest = shortMatch[3] ? shortMatch[3].replace(/^\/+/, '') : '';
+    input = `https://${shortMatch[1].toLowerCase()}.github.io/${shortMatch[2]}/${rest}`;
+  } else if (/^[a-z0-9-]+\.github\.io(?:\/|$)/i.test(input) || /^github\.com\//i.test(input)) {
+    input = `https://${input}`;
+  }
+  let u;
+  try { u = new URL(input); } catch { return null; }
+  if (u.protocol === 'http:') u.protocol = 'https:';
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
+  if (u.hostname.toLowerCase() === 'github.com' || u.hostname.toLowerCase() === 'www.github.com') {
+    const parts = u.pathname.split('/').filter(Boolean);
+    if (parts.length < 2) return null;
+    const [owner, repo] = parts;
+    if (!/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i.test(owner) || !/^[a-z0-9._-]+$/i.test(repo)) return null;
+    const isRoot = repo.toLowerCase() === `${owner.toLowerCase()}.github.io`;
+    u = new URL(isRoot ? `https://${owner.toLowerCase()}.github.io/` : `https://${owner.toLowerCase()}.github.io/${repo}/`);
+  }
+  return GH_HOST_RE.test(u.hostname) ? u.href : null;
+}
+
+function makeGhEntry(ghUrl, customTitle) {
+  const u = new URL(ghUrl);
+  const owner = u.hostname.replace(/\.github\.io$/i, '');
+  const seg = u.pathname.split('/').filter(Boolean)[0] || owner;
+  const title = cleanText(customTitle || seg.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()), 80);
+  const now = Date.now();
+  return {
+    slug: `gh-${owner}-${seg}`.toLowerCase().replace(/[^a-z0-9-]+/g, '-').slice(0, 60),
+    title,
+    creator: owner,
+    provider: 'GitHub Pages',
+    description: `GitHub Pages game hosted at ${u.hostname}`,
+    category: 'Showcase & 3D',
+    screen: '',
+    icon: '',
+    multiplayer: false,
+    tags: ['github-pages', owner],
+    playUrl: new URL(`/play/gh/?url=${encodeURIComponent(ghUrl)}`, location.origin).href,
+    embedUrl: ghUrl,
+    externalUrl: ghUrl,
+    userGh: true,
+    is_live: false,
+    verified: false,
+    has_snapshot: false,
+    isMine: true,
+    players_online: 0,
+    plays: 0,
+    created_at_ms: now,
+    updated_at_ms: now,
+  };
+}
+
+function loadSavedGhGames() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(GH_STORAGE_KEY) || '[]');
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of raw) {
+      const url = normalizeGhUrl(item?.url || item);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      const entry = makeGhEntry(url, item?.title);
+      if (item?.addedAt) entry.created_at_ms = entry.updated_at_ms = Number(item.addedAt) || entry.updated_at_ms;
+      out.push(entry);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function saveGhGame(ghUrl, title) {
+  const list = loadSavedGhGames().filter((g) => g.embedUrl !== ghUrl);
+  const entry = makeGhEntry(ghUrl, title);
+  list.unshift(entry);
+  try {
+    localStorage.setItem(GH_STORAGE_KEY, JSON.stringify(
+      list.slice(0, 24).map((g) => ({ url: g.embedUrl, title: g.title, addedAt: g.created_at_ms })),
+    ));
+  } catch {}
+  state.savedGhGames = list.slice(0, 24);
+  return entry;
+}
+
+function removeSavedGhGame(ghUrl) {
+  const next = state.savedGhGames.filter((g) => g.embedUrl !== ghUrl);
+  state.savedGhGames = next;
+  try {
+    localStorage.setItem(GH_STORAGE_KEY, JSON.stringify(
+      next.map((g) => ({ url: g.embedUrl, title: g.title, addedAt: g.created_at_ms })),
+    ));
+  } catch {}
+}
+
 // ---------- State ----------
 
 const initParams = new URLSearchParams(location.search);
@@ -98,6 +205,7 @@ const state = {
   liveItems: [],
   catalogItems: [],
   hostedGames: [],
+  savedGhGames: loadSavedGhGames(),
   savedItems: loadSavedPlayableLinks(),
   recentRooms: loadRecentStudioRooms(),
   wsStatus: 'connecting',
@@ -214,8 +322,10 @@ function getMergedItems() {
     }, 'recent');
   }
 
-  // Only the local catalog can supply hosted games. Room feeds still require a public key.
-  return [...map.values(), ...state.hostedGames];
+  // Merge catalog hosted games + user's saved GitHub Pages games (deduped by embedUrl).
+  const hostedEmbeds = new Set(state.hostedGames.map((g) => g.embedUrl).filter(Boolean));
+  const extraGh = state.savedGhGames.filter((g) => !hostedEmbeds.has(g.embedUrl));
+  return [...map.values(), ...state.hostedGames, ...extraGh];
 }
 
 function getFilteredItems(allItems) {
@@ -298,14 +408,14 @@ function renderGame(it) {
     it.is_live && 'live', it.has_snapshot && 'bolt', it.verified && 'verified',
     it.multiplayer && !it.provider && 'group', it.isMine && 'user',
   ].filter(Boolean).map(icon).join('');
-  const image = it.provider
+  const image = it.provider && it.screen
     ? `<img class="shot" src="${esc(it.screen)}" alt="" loading="lazy">
-       <img class="cover-icon" src="${esc(it.icon)}" alt="" loading="lazy">`
-    : icon(CATEGORY_ICONS[it.category] || 'cube');
+       ${it.icon ? `<img class="cover-icon" src="${esc(it.icon)}" alt="" loading="lazy">` : ''}`
+    : `${icon(it.provider === 'GitHub Pages' ? 'links' : (CATEGORY_ICONS[it.category] || 'cube'))}${it.provider ? `<span class="gh-label">${title}</span>` : ''}`;
 
-  const game = it.provider ? `data-game="${esc(it.slug)}"` : '';
+  const game = it.provider && !it.userGh ? `data-game="${esc(it.slug)}"` : '';
   const instantAttrs = it.embedUrl
-    ? ` data-embed="${esc(it.embedUrl)}" data-playgama="${esc(it.playgamaUrl || '')}" data-title="${title}" data-icon="${esc(it.icon || '')}" data-screen="${esc(it.screen || '')}"`
+    ? ` data-embed="${esc(it.embedUrl)}" data-external="${esc(it.externalUrl || it.playgamaUrl || it.embedUrl)}" data-share="${url}" data-title="${title}" data-icon="${esc(it.icon || '')}" data-screen="${esc(it.screen || '')}"`
     : '';
   return `<article ${game} class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
     <a class="game-banner${it.provider ? ' hosted-banner' : ''}" href="${url}" ${tracking}${instantAttrs}
@@ -315,6 +425,7 @@ function renderGame(it) {
       <span class="play-mark">${icon('play')}</span>
     </a>
     <button type="button" data-copy-url="${url}" aria-label="Copy link to ${title}">${icon('copy')}</button>
+    ${it.userGh ? `<button type="button" class="remove-gh" data-remove-gh="${esc(it.embedUrl)}" aria-label="Remove ${title}">${icon('x')}</button>` : ''}
     ${it.collectiveUrl ? `<a class="chat" href="${esc(it.collectiveUrl)}" aria-label="Open ${title} in Build Together">${icon('rooms')}</a>` : ''}
   </article>`;
 }
@@ -397,23 +508,28 @@ async function loadCatalog() {
       .filter((game) => game?.provider && /^[a-z0-9-]+$/.test(game.slug || ''))
       .map((game) => {
         const added = Date.parse(game.added) || 0;
-        const embedUrl = game.provider === 'Playgama'
-          ? `https://playgama.com/export/game/${game.slug}${qs}`
-          : '';
-        const playgamaUrl = game.provider === 'Playgama'
-          ? `https://playgama.com/game/${game.slug}${qs}`
-          : '';
+        let embedUrl = '';
+        let externalUrl = '';
+        if (game.provider === 'Playgama') {
+          embedUrl = `https://playgama.com/export/game/${game.slug}${qs}`;
+          externalUrl = `https://playgama.com/game/${game.slug}${qs}`;
+        } else if (game.provider === 'GitHub Pages') {
+          embedUrl = normalizeGhUrl(game.url || game.embedUrl || '') || '';
+          externalUrl = game.sourceUrl || embedUrl;
+        }
+        if (!embedUrl) return null;
         return {
           slug: game.slug, title: game.title, creator: game.creator, provider: game.provider,
           description: game.description, category: normalizeCategory(game.category),
-          screen: game.screen || game.cover, icon: game.icon || game.cover,
+          screen: game.screen || game.cover || '', icon: game.icon || game.cover || '',
           multiplayer: Boolean(game.multiplayer), tags: parseTags(game.tags),
           playUrl: new URL(`/play/${game.slug}/`, location.origin).href,
-          embedUrl, playgamaUrl,
+          embedUrl, externalUrl,
           is_live: false, verified: false, has_snapshot: false, isMine: false,
           players_online: 0, plays: 0, created_at_ms: added, updated_at_ms: added,
         };
-      });
+      })
+      .filter(Boolean);
   }
   render();
 }
@@ -446,17 +562,49 @@ function wireUi() {
   ).join('');
 
   function setPanel(id, open) {
-    $(id).hidden = !open;
-    $(id + '-toggle').setAttribute('aria-expanded', String(open));
+    const el = $(id);
+    const btn = $(id === 'gh-bar' ? 'gh-toggle' : `${id}-toggle`);
+    if (!el || !btn) return;
+    el.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
     if (id === 'search') $('search-toggle').classList.toggle('has-filter', !open && Boolean(state.search));
   }
-  for (const id of ['search', 'filters']) {
-    const trigger = $(id + '-toggle');
-    trigger.addEventListener('click', () => {
+  for (const id of ['gh-bar', 'search', 'filters']) {
+    const trigger = $(id === 'gh-bar' ? 'gh-toggle' : `${id}-toggle`);
+    trigger?.addEventListener('click', () => {
       setPanel(id, $(id).hidden);
       if (id === 'search' && !$('search').hidden) $('search-input').focus();
+      if (id === 'gh-bar' && !$('gh-bar').hidden) $('gh-input').focus();
     });
   }
+  $('close-gh')?.addEventListener('click', () => {
+    $('gh-input').value = '';
+    setPanel('gh-bar', false);
+    $('gh-toggle').focus();
+  });
+  $('gh-bar')?.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const ghUrl = normalizeGhUrl($('gh-input').value);
+    if (!ghUrl) {
+      showToast('Enter a valid https://user.github.io/... link or user/repo', true);
+      return;
+    }
+    const entry = saveGhGame(ghUrl);
+    $('gh-input').value = '';
+    setPanel('gh-bar', false);
+    render();
+    if (window.tunlInstantPlayer?.openGame) {
+      window.tunlInstantPlayer.openGame({
+        slug: entry.slug,
+        embed: entry.embedUrl,
+        externalUrl: entry.externalUrl,
+        shareUrl: entry.playUrl,
+        title: entry.title,
+      });
+    } else {
+      location.href = entry.playUrl;
+    }
+  });
   $('search-input').value = state.search;
   setPanel('search', Boolean(state.search));
   $('search-input').addEventListener('input', ev => {
@@ -507,6 +655,14 @@ function wireUi() {
   });
 
   $('games-container')?.addEventListener('click', async (ev) => {
+    const removeBtn = ev.target.closest('[data-remove-gh]');
+    if (removeBtn) {
+      removeSavedGhGame(removeBtn.dataset.removeGh);
+      render();
+      showToast('Removed GitHub Pages game');
+      return;
+    }
+
     const copyBtn = ev.target.closest('[data-copy-url]');
     if (copyBtn) {
       const ok = await copyText(copyBtn.dataset.copyUrl);
@@ -527,6 +683,30 @@ wireUi();
 render();
 watcher.connect();
 refreshApiSources();
+
+const directGh = normalizeGhUrl(initParams.get('gh') || '');
+if (directGh) {
+  const entry = saveGhGame(directGh, initParams.get('title') || '');
+  render();
+  const launchDirect = () => {
+    if (window.tunlInstantPlayer?.openGame) {
+      window.tunlInstantPlayer.openGame({
+        slug: entry.slug,
+        embed: entry.embedUrl,
+        externalUrl: entry.externalUrl,
+        shareUrl: entry.playUrl,
+        title: entry.title,
+      });
+    } else {
+      location.href = entry.playUrl;
+    }
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', launchDirect, { once: true });
+  } else {
+    launchDirect();
+  }
+}
 
 resolveRuntimeConfig().then(() => {
   watcher.connect();

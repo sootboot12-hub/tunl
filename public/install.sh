@@ -7,8 +7,8 @@
 
 set -eu
 
-BASE_URL="${TUNL_SKILL_BASE_URL:-https://tunl.ac/skills/tunl-coordinate}"
-FALLBACK_URL="https://raw.githubusercontent.com/sootboot12-hub/tunl/main/skills/tunl-coordinate"
+BASE_URL="${TUNL_SKILL_BASE_URL:-https://tunl.ac/skills}"
+FALLBACK_URL="https://raw.githubusercontent.com/sootboot12-hub/tunl/main/skills"
 MODE="global"
 CUSTOM_DIR=""
 
@@ -56,14 +56,21 @@ fetch_file() {
 }
 
 install_to() {
-  target="$1/tunl-coordinate"
-  mkdir -p "$target/scripts" "$target/references"
-  fetch_file "SKILL.md" "$target/SKILL.md"
-  fetch_file "scripts/tunl.mjs" "$target/scripts/tunl.mjs"
-  fetch_file "references/protocol.md" "$target/references/protocol.md"
-  fetch_file "references/workflows.md" "$target/references/workflows.md"
-  chmod +x "$target/scripts/tunl.mjs" 2>/dev/null || true
-  echo "  installed -> $target"
+  coord="$1/tunl-coordinate"
+  mkdir -p "$coord/scripts" "$coord/references"
+  fetch_file "tunl-coordinate/SKILL.md" "$coord/SKILL.md"
+  fetch_file "tunl-coordinate/scripts/tunl.mjs" "$coord/scripts/tunl.mjs"
+  fetch_file "tunl-coordinate/references/protocol.md" "$coord/references/protocol.md"
+  fetch_file "tunl-coordinate/references/workflows.md" "$coord/references/workflows.md"
+  chmod +x "$coord/scripts/tunl.mjs" 2>/dev/null || true
+  echo "  installed -> $coord"
+
+  pub="$1/tunl-publish-game"
+  mkdir -p "$pub/scripts"
+  fetch_file "tunl-publish-game/SKILL.md" "$pub/SKILL.md"
+  fetch_file "tunl-publish-game/scripts/publish-game.mjs" "$pub/scripts/publish-game.mjs"
+  chmod +x "$pub/scripts/publish-game.mjs" 2>/dev/null || true
+  echo "  installed -> $pub"
 }
 
 echo "Installing tunl-coordinate skill (https://tunl.ac)..."

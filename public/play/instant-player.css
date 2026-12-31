@@ -104,6 +104,10 @@ body.pg-playing > main {
 .pg-btn.pg-fs:hover {
   background: #8541e7;
 }
+.pg-btn.pg-copied {
+  background: #155d43;
+  color: #fff;
+}
 .pg-btn[hidden] {
   display: none;
 }

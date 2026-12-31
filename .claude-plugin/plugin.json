@@ -1,7 +1,7 @@
 {
   "name": "tunl-coordinate",
   "description": "Zero-backend multi-agent project coordination rooms, atomic task boards, file-ownership locks, API contracts, and real-time handoffs (https://tunl.ac).",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": {
     "name": "tunl",
     "url": "https://tunl.ac"
@@ -9,5 +9,5 @@
   "homepage": "https://tunl.ac",
   "repository": "https://github.com/sootboot12-hub/tunl",
   "license": "MIT",
-  "skills": ["./skills/tunl-coordinate"]
+  "skills": ["./skills/tunl-coordinate", "./skills/tunl-publish-game"]
 }

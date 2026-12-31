@@ -40,11 +40,11 @@
   <link rel="dns-prefetch" href="https://securepubads.g.doubleclick.net" />
   <link rel="stylesheet" href="../blog/blog.css" />
   <link rel="stylesheet" href="../icons/menu.css?v=1" />
-  <link rel="stylesheet" href="./play.css?v=1" />
+  <link rel="stylesheet" href="./play.css?v=2" />
   <link rel="stylesheet" href="./game-badges.css?v=1" />
-  <link rel="stylesheet" href="./instant-player.css?v=1" />
+  <link rel="stylesheet" href="./instant-player.css?v=2" />
   <script defer src="./game-badges.js?v=1"></script>
-  <script defer src="./instant-player.js?v=1"></script>
+  <script defer src="./instant-player.js?v=2"></script>
 </head>
 <body>
   <main>
@@ -58,6 +58,9 @@
         <button type="button" aria-label="Large screenshots" id="btn-view-list"><svg aria-hidden="true"><use href="../icons/play.svg#list"/></svg></button>
       </div>
       <div class="tools">
+        <button type="button" aria-label="Run GitHub Pages game link" id="gh-toggle" aria-expanded="false" aria-controls="gh-bar">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
         <button type="button" aria-label="Search games" id="search-toggle" aria-expanded="false" aria-controls="search"><svg aria-hidden="true"><use href="../icons/play.svg#search"/></svg></button>
         <button type="button" aria-label="Filters and sorting" id="filters-toggle" aria-expanded="false" aria-controls="filters"><svg aria-hidden="true"><use href="../icons/play.svg#filters"/></svg></button>
         <details class="site-menu">
@@ -75,6 +78,12 @@
         </details>
       </div>
     </header>
+    <form id="gh-bar" hidden novalidate>
+      <svg aria-hidden="true"><use href="../icons/play.svg#links"/></svg>
+      <input id="gh-input" aria-label="GitHub Pages game link" type="url" inputmode="url" autocomplete="off" placeholder="https://user.github.io/game/ or user/repo" />
+      <button type="submit" aria-label="Play GitHub Pages game" id="gh-submit"><svg aria-hidden="true"><use href="../icons/play.svg#play"/></svg></button>
+      <button type="button" aria-label="Close GitHub Pages launcher" id="close-gh"><svg aria-hidden="true"><use href="../icons/play.svg#x"/></svg></button>
+    </form>
     <div id="search" hidden>
       <svg aria-hidden="true"><use href="../icons/play.svg#search"/></svg>
       <input id="search-input" aria-label="Search games" type="search" autocomplete="off" />
@@ -107,6 +116,6 @@
     <section id="games-container" data-game-row aria-label="Games"></section>
     <div id="play-toast" role="status" class="hidden"></div>
   </main>
-  <script type="module" src="./play.js?v=2"></script>
+  <script type="module" src="./play.js?v=3"></script>
 </body>
 </html>

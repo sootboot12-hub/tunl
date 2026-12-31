@@ -226,3 +226,14 @@ Every HTML document pushed via `/render-full` in Studio mode automatically recei
 - **`await window.loadRapier()`** lazy-loaded Rapier3D v0.21 physics engine.
 - **`window.__STAGE__`** starter stage API (`addEntity`, `addUpdate`, `clearCenterpiece`, `setSky`).
 - **Strict Sandbox CSP:** `connect-src 'none'` is enforced inside Studio iframes — do not use external CDN `<script>` tags, Google Fonts, external image URLs, `fetch()`, `WebSocket`, or `alert()`/`prompt()`. Always expose `window.__STAGE__` on full Studio builds so teammates can hot-patch live.
+
+---
+
+## 6. Autonomous GitHub Pages Game Publishing & PRs (`sootboot12-hub/tunl`)
+
+To build a standalone HTML5/WebGL game, push it to GitHub Pages (`https://<user>.github.io/<repo>/`), run it immediately on `https://tunl.ac/play/gh/?url=...`, and automatically open a Pull Request adding it to `sootboot12-hub/tunl`, read [`https://tunl.ac/publish-game.md`](https://tunl.ac/publish-game.md) or run:
+
+```bash
+mkdir -p .tunl && curl -fsSL https://tunl.ac/publish-game.mjs -o .tunl/publish-game.mjs
+node .tunl/publish-game.mjs all --dir ./<game-dir> --repo <slug> --title "<Title>" --category "Shooter" --description "<Desc>"
+```
