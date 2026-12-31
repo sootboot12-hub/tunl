@@ -99,6 +99,7 @@ const state = {
   apiItems: [],
   liveItems: [],
   catalogItems: [],
+  hostedGames: [],
   savedItems: loadSavedPlayableLinks(),
   recentRooms: loadRecentStudioRooms(),
   wsStatus: 'connecting',
@@ -215,7 +216,8 @@ function getMergedItems() {
     }, 'recent');
   }
 
-  return [...map.values()];
+  // Only the local catalog can supply hosted games. Room feeds still require a public key.
+  return [...map.values(), ...state.hostedGames];
 }
 
 function getFilteredItems(allItems) {
@@ -229,7 +231,7 @@ function getFilteredItems(allItems) {
     if (state.scope === 'mine' && !it.isMine) return false;
     if (cat !== 'All' && it.category !== cat) return false;
     if (q) {
-      const hay = `${it.title} ${it.room} ${it.description} ${it.creator} ${it.summary} ${it.category} ${it.tags.join(' ')} ${it.playUrl}`.toLowerCase();
+      const hay = `${it.title} ${it.provider || it.room} ${it.description} ${it.creator} ${it.summary} ${it.category} ${it.tags.join(' ')} ${it.playUrl}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -290,15 +292,23 @@ function renderRelayBanner(allItems) {
   if ($('cnt-mine')) $('cnt-mine').textContent = String(allItems.filter((i) => i.isMine).length);
 }
 
+function roomTracking(it) {
+  return it.provider ? '' : `data-play-room="${esc(it.room)}" data-play-pk="${esc(it.pk)}"`;
+}
+
 function renderCardHtml(it) {
-  const shortUrl = `tunl.ac/?room=${it.room}&pk=${it.pk.slice(0, 10)}…&mode=play`;
-  const statusBadge = it.is_live
-    ? `<span class="badge-pill live"><span class="live-dot ok"></span>LIVE${it.players_online > 1 ? ` · ${it.players_online}` : ''}</span>`
-    : it.has_snapshot
-      ? `<span class="badge-pill snap">⚡ Instant Snapshot</span>`
-      : it.isMine
-        ? `<span class="badge-pill mine">Your Project</span>`
-        : `<span class="badge-pill">Playable Link</span>`;
+  const shortUrl = it.provider
+    ? `tunl.ac/play/${it.slug}/`
+    : `tunl.ac/?room=${it.room}&pk=${it.pk.slice(0, 10)}…&mode=play`;
+  const statusBadge = it.provider
+    ? `<span class="badge-pill">${esc(it.provider)}</span>`
+    : it.is_live
+      ? `<span class="badge-pill live"><span class="live-dot ok"></span>LIVE${it.players_online > 1 ? ` · ${it.players_online}` : ''}</span>`
+      : it.has_snapshot
+        ? `<span class="badge-pill snap">⚡ Instant Snapshot</span>`
+        : it.isMine
+          ? `<span class="badge-pill mine">Your Project</span>`
+          : `<span class="badge-pill">Playable Link</span>`;
 
   const rightBadge = it.verified
     ? `<span class="badge-pill verified" title="Cryptographically signed with room P-256 host key">✓ Verified</span>`
@@ -308,17 +318,24 @@ function renderCardHtml(it) {
 
   const tagsHtml = (it.tags || []).slice(0, 4).map((t) => `<span class="tag-chip">#${esc(t)}</span>`).join('');
 
+  const banner = it.provider
+    ? `<a class="game-banner hosted-banner" href="${esc(it.playUrl)}" aria-label="Play ${esc(it.title)}">
+        <img src="${esc(it.cover)}" alt="" loading="lazy" />
+        <div class="banner-top">${statusBadge}${rightBadge}</div>
+      </a>`
+    : `<div class="game-banner" style="background:${pickBannerBg(it.room + it.category)}">
+        <div class="banner-top">
+          ${statusBadge}
+          ${rightBadge}
+        </div>
+        <div class="banner-bottom">
+          <span class="room-code-chip">${esc(it.room)}</span>
+          ${it.version > 0 ? `<span class="room-code-chip">v${it.version}</span>` : ''}
+        </div>
+      </div>`;
+
   return `<article class="game-card${it.is_live ? ' is-live' : ''}">
-    <div class="game-banner" style="background:${pickBannerBg(it.room + it.category)}">
-      <div class="banner-top">
-        ${statusBadge}
-        ${rightBadge}
-      </div>
-      <div class="banner-bottom">
-        <span class="room-code-chip">${esc(it.room)}</span>
-        ${it.version > 0 ? `<span class="room-code-chip">v${it.version}</span>` : ''}
-      </div>
-    </div>
+    ${banner}
     <div class="game-body">
       <div class="game-meta-row">
         <span class="${catClass(it.category)}">${esc(it.category)}</span>
@@ -334,22 +351,24 @@ function renderCardHtml(it) {
         <span class="game-url-text">${esc(shortUrl)}</span>
       </div>
       <div class="game-actions">
-        <a class="btn-sm primary btn-play-main" href="${esc(it.playUrl)}" data-play-room="${esc(it.room)}" data-play-pk="${esc(it.pk)}">Play Now →</a>
+        <a class="btn-sm primary btn-play-main" href="${esc(it.playUrl)}" ${roomTracking(it)}>Play Now →</a>
         <button class="btn-sm" type="button" data-copy-url="${esc(it.playUrl)}">Copy</button>
-        <a class="btn-sm" href="${esc(it.collectiveUrl)}" title="Open in Build Together mode">Chat</a>
+        ${it.collectiveUrl ? `<a class="btn-sm" href="${esc(it.collectiveUrl)}" title="Open in Build Together mode">Chat</a>` : ''}
       </div>
     </div>
   </article>`;
 }
 
 function renderListRowHtml(it) {
-  const statusPill = it.is_live
-    ? `<span class="badge-pill live"><span class="live-dot ok"></span>LIVE${it.players_online > 1 ? ` (${it.players_online})` : ''}</span>`
-    : it.has_snapshot
-      ? `<span class="badge-pill snap">⚡ Cached</span>`
-      : it.isMine
-        ? `<span class="badge-pill mine">Mine</span>`
-        : `<span class="badge-pill">Link</span>`;
+  const statusPill = it.provider
+    ? `<span class="badge-pill">${esc(it.provider)}</span>`
+    : it.is_live
+      ? `<span class="badge-pill live"><span class="live-dot ok"></span>LIVE${it.players_online > 1 ? ` (${it.players_online})` : ''}</span>`
+      : it.has_snapshot
+        ? `<span class="badge-pill snap">⚡ Cached</span>`
+        : it.isMine
+          ? `<span class="badge-pill mine">Mine</span>`
+          : `<span class="badge-pill">Link</span>`;
 
   return `<div class="list-row">
     <div class="list-row-info">
@@ -360,13 +379,13 @@ function renderListRowHtml(it) {
         ${it.verified ? `<span class="badge-pill verified">✓ Verified</span>` : ''}
         ${it.multiplayer ? `<span class="badge-pill snap">MP</span>` : ''}
       </div>
-      <div class="list-row-sub">${esc(it.room)} · ${esc(it.creator)} · ${esc(relTime(it.updated_at_ms))}${it.description ? ` — ${esc(it.description)}` : ''}</div>
+      <div class="list-row-sub">${it.room ? `${esc(it.room)} · ` : ''}${esc(it.creator)} · ${esc(relTime(it.updated_at_ms))}${it.description ? ` — ${esc(it.description)}` : ''}</div>
     </div>
     <div class="list-row-url" title="${esc(it.playUrl)}">
-      <a href="${esc(it.playUrl)}" data-play-room="${esc(it.room)}" data-play-pk="${esc(it.pk)}">${esc(it.playUrl)}</a>
+      <a href="${esc(it.playUrl)}" ${roomTracking(it)}>${esc(it.playUrl)}</a>
     </div>
     <div class="list-row-actions">
-      <a class="btn-sm primary" href="${esc(it.playUrl)}" data-play-room="${esc(it.room)}" data-play-pk="${esc(it.pk)}">Play →</a>
+      <a class="btn-sm primary" href="${esc(it.playUrl)}" ${roomTracking(it)}>Play →</a>
       <button class="btn-sm" type="button" data-copy-url="${esc(it.playUrl)}">Copy Link</button>
     </div>
   </div>`;
@@ -447,18 +466,39 @@ const watcher = new PlayableDirectoryWatcher({
   },
 });
 
+async function loadCatalog() {
+  const catalog = await fetch('./catalog.json', { cache: 'no-cache' })
+    .then((r) => r.ok ? r.json() : null).catch(() => null);
+  if (!catalog) return;
+  if (Array.isArray(catalog.items)) state.catalogItems = catalog.items;
+  if (Array.isArray(catalog.hostedGames)) {
+    state.hostedGames = catalog.hostedGames
+      .filter((game) => game?.provider && /^[a-z0-9-]+$/.test(game.slug || ''))
+      .map((game) => {
+        const added = Date.parse(game.added) || 0;
+        return {
+          slug: game.slug, title: game.title, creator: game.creator, provider: game.provider,
+          description: game.description, cover: game.cover, category: normalizeCategory(game.category),
+          multiplayer: Boolean(game.multiplayer), tags: parseTags(game.tags),
+          playUrl: new URL(`/play/${game.slug}/`, location.origin).href,
+          is_live: false, verified: false, has_snapshot: false, isMine: false,
+          players_online: 0, plays: 0, created_at_ms: added, updated_at_ms: added,
+        };
+      });
+  }
+  render();
+}
+
 async function refreshApiSources() {
-  const [dirRes, catalogRes, mpStatsRes] = await Promise.all([
+  // Render the local catalog without waiting for the relay.
+  const [dirRes, mpStatsRes] = await Promise.all([
     fetchPlayableDirectory(),
-    fetch('./catalog.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     fetch('/mp/v1/stats', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    loadCatalog(),
   ]);
 
   if (dirRes.ok) {
     state.apiItems = dirRes.items;
-  }
-  if (catalogRes && Array.isArray(catalogRes.items)) {
-    state.catalogItems = catalogRes.items;
   }
   if (mpStatsRes && mpStatsRes.ok) {
     state.networkPlayers = Number(mpStatsRes.active_players || 0);

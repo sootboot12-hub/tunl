@@ -371,7 +371,21 @@
   border-bottom: 1px solid var(--border);
 }
 
-.game-banner::before {
+.hosted-banner {
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: var(--bg-2);
+}
+.hosted-banner:hover { text-decoration: none; }
+.hosted-banner img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.game-banner:not(.hosted-banner)::before {
   content: '';
   position: absolute;
   inset: 0;

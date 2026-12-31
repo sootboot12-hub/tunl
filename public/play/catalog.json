@@ -1,6 +1,25 @@
 {
   "version": 1,
-  "updated_at": "2026-12-30",
-  "note": "Curated community playable tunl links (?room=LIVE-...&pk=...&mode=play). Only public links with valid P-256 public keys belong here — never private #k= Co-Dev links.",
-  "items": []
+  "updated_at": "2026-12-31",
+  "note": "Items are public tunl rooms with valid P-256 keys. Never include private #k= links. Hosted games link to local pages under /play/.",
+  "items": [],
+  "hostedGames": [
+    {
+      "slug": "sniper-arena",
+      "title": "Sniper Arena",
+      "creator": "Foxi Games",
+      "provider": "Playgama",
+      "category": "Shooter",
+      "description": "Race to the top in 90-second matches. Play with friends or practice against bots.",
+      "tags": [
+        "pvp",
+        "multiplayer",
+        "3d",
+        "mobile"
+      ],
+      "multiplayer": true,
+      "added": "2026-12-31",
+      "cover": "https://static.playgama.com/p-img/pg/sniper-arena/big_preview/05d79bb72d8f429481b05f912b5c4647?width=448"
+    }
+  ]
 }
