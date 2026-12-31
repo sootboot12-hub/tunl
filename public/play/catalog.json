@@ -20,12 +20,12 @@
       "multiplayer": true,
       "added": "2026-12-31",
       "cover": "https://static.playgama.com/p-img/pg/sniper-arena/big_preview/05d79bb72d8f429481b05f912b5c4647?width=448",
-      "icon": "https://static.playgama.com/p-img/pg/sniper-arena/icon/8c773ce78aec4da79ff840800b7bc55e?width=448"
+      "icon": "https://static.playgama.com/p-img/pg/sniper-arena/icon/8c773ce78aec4da79ff840800b7bc55e?width=448",
+      "screen": "https://static.playgama.com/p-img/pg/sniper-arena/screenshot/0a149dd07b590e4434e5a234462f4fb1?width=448"
     },
     {
       "slug": "one-shot-sniper-arena",
       "title": "One Shot: Sniper Arena",
-      "shortTitle": "One Shot",
       "creator": "Mirra Games",
       "provider": "Playgama",
       "category": "Shooter",
@@ -39,12 +39,12 @@
       "multiplayer": true,
       "added": "2026-12-31",
       "cover": "https://static.playgama.com/p-img/pg/one-shot-sniper-arena/big_preview/4c936c222aec4ab38fc4a88be70cb0f2?width=448",
-      "icon": "https://static.playgama.com/p-img/pg/one-shot-sniper-arena/icon/df0bff3fbd5a4815bc2589eb112e2c3e?width=448"
+      "icon": "https://static.playgama.com/p-img/pg/one-shot-sniper-arena/icon/df0bff3fbd5a4815bc2589eb112e2c3e?width=448",
+      "screen": "https://static.playgama.com/p-img/pg/one-shot-sniper-arena/screenshot/00321bc03ffd40d8aaf8f4723af58669?width=448"
     },
     {
       "slug": "popping-candies",
       "title": "Popping Candies",
-      "shortTitle": "Candies",
       "creator": "PerEffect",
       "provider": "Playgama",
       "category": "Puzzle",
@@ -57,12 +57,12 @@
       "multiplayer": false,
       "added": "2026-12-31",
       "cover": "https://static.playgama.com/p-img/pg/popping-candies/big-preview/7546f1f72f59475487a53c82adfb7c89?width=448",
-      "icon": "https://static.playgama.com/p-img/pg/backfill/game-20/icon/b4e02cf5b16be4ba8aa2f90ce3728fd1be867958bd81bffa2ffc98f5c7339f1e?width=448"
+      "icon": "https://static.playgama.com/p-img/pg/backfill/game-20/screenshots/0000/d7a80ae99710075d1299dfa23bf04d53016d1ab1f270694e80744387fa48b03d?width=448",
+      "screen": "https://static.playgama.com/p-img/pg/backfill/game-20/screenshots/0000/d7a80ae99710075d1299dfa23bf04d53016d1ab1f270694e80744387fa48b03d?width=448"
     },
     {
       "slug": "tank-stars",
       "title": "Tank Stars",
-      "shortTitle": "Tank Stars",
       "creator": "Big Game Freaks",
       "provider": "Playgama",
       "category": "Arena & PvP",
@@ -76,7 +76,8 @@
       "multiplayer": true,
       "added": "2026-12-31",
       "cover": "https://static.playgama.com/p-img/pg/tank-stars/big_preview/c087303e2cc8403e80f156089083ee18?width=448",
-      "icon": "https://static.playgama.com/p-img/pg/tank-stars/icon/3fe406b34a2d4831b812adf5cc64fd4d?width=448"
+      "icon": "https://static.playgama.com/p-img/pg/tank-stars/icon/3fe406b34a2d4831b812adf5cc64fd4d?width=448",
+      "screen": "https://static.playgama.com/p-img/pg/tank-stars/screenshot/f94a893b99544b24886671539ac4d0a3?width=448"
     }
   ]
 }

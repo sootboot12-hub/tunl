@@ -52,15 +52,20 @@ function esc(str) {
     .replaceAll("'", '&#39;');
 }
 
-function relTime(ms) {
-  const num = Number(ms || 0);
-  if (!Number.isFinite(num) || num <= 0) return 'recently';
-  const diff = Math.max(0, Math.round((Date.now() - num) / 1000));
-  if (diff < 15) return 'just now';
-  if (diff < 60) return `${diff}s ago`;
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
+const CATEGORY_ICONS = {
+  All: 'game',
+  'Arena & PvP': 'swords',
+  'Parkour & Rage': 'run',
+  'Racing & Drift': 'car',
+  'Sandbox & World': 'world',
+  Shooter: 'aim',
+  Puzzle: 'puzzle',
+  'Co-op & Party': 'party',
+  'Showcase & 3D': 'cube',
+};
+
+function icon(id) {
+  return `<svg aria-hidden="true"><use href="../icons/play.svg#${id}"/></svg>`;
 }
 
 async function copyText(text) {
@@ -82,13 +87,6 @@ async function copyText(text) {
       return false;
     }
   }
-}
-
-function catClass(cat) {
-  if (cat === 'Racing & Drift' || cat === 'Parkour & Rage') return 'cat-tag cyan';
-  if (cat === 'Arena & PvP' || cat === 'Co-op & Party') return 'cat-tag green';
-  if (cat === 'Sandbox & World' || cat === 'Shooter') return 'cat-tag amber';
-  return 'cat-tag';
 }
 
 // ---------- State ----------
@@ -119,10 +117,10 @@ let toastTimer = null;
 function showToast(msg, isError = false) {
   const el = $('play-toast');
   if (!el) return;
-  el.textContent = msg;
+  el.innerHTML = `${icon(isError ? 'x' : 'check')}<span class="a11y-only">${esc(msg)}</span>`;
   el.className = `play-toast${isError ? ' err' : ''}`;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 1500);
 }
 
 function syncUrlQuery() {
@@ -249,6 +247,7 @@ function getFilteredItems(allItems) {
     }
     return (
       (Number(b.is_live) - Number(a.is_live)) ||
+      (Number(Boolean(b.screen)) - Number(Boolean(a.screen))) ||
       (Number(b.has_snapshot) - Number(a.has_snapshot)) ||
       (Number(b.verified) - Number(a.verified)) ||
       (b.players_online - a.players_online) ||
@@ -277,118 +276,45 @@ function renderRelayBanner(allItems) {
   if (txt) {
     const connLabel = state.wsStatus === 'connected' ? 'Live Directory Connected' : 'Connecting to Relay...';
     const modeLabel = getRuntimeConfig().vpsActive ? 'VPS Relay' : 'Global Relay';
-    txt.textContent = `${connLabel} · ${modeLabel} · ${allItems.length} playable link${allItems.length === 1 ? '' : 's'}`;
+    txt.textContent = `${connLabel} · ${modeLabel} · ${allItems.length} playable links · ${liveCount} live · ${snapCount} snapshots · ${onlinePlayers} players online`;
   }
-
-  if ($('stat-total')) $('stat-total').textContent = String(allItems.length);
-  if ($('stat-live')) $('stat-live').textContent = String(liveCount);
-  if ($('stat-cached')) $('stat-cached').textContent = String(snapCount);
-  if ($('stat-players')) $('stat-players').textContent = String(onlinePlayers);
-
-  if ($('cnt-all')) $('cnt-all').textContent = String(allItems.length);
-  if ($('cnt-live')) $('cnt-live').textContent = String(liveCount);
-  if ($('cnt-cached')) $('cnt-cached').textContent = String(snapCount);
-  if ($('cnt-mp')) $('cnt-mp').textContent = String(allItems.filter((i) => i.multiplayer).length);
-  if ($('cnt-mine')) $('cnt-mine').textContent = String(allItems.filter((i) => i.isMine).length);
 }
 
-function roomTracking(it) {
-  return it.provider ? '' : `data-play-room="${esc(it.room)}" data-play-pk="${esc(it.pk)}"`;
-}
+// The full screenshot is a play target. Room links retain their original tracking and chat.
+function renderGame(it) {
+  const title = esc(it.title);
+  const url = esc(it.playUrl);
+  const tracking = it.provider ? '' : `data-play-room="${esc(it.room)}" data-play-pk="${esc(it.pk)}"`;
+  const context = it.provider ? `${it.creator} on ${it.provider}` : `${it.room} by ${it.creator}`;
+  const badges = [
+    it.is_live && 'live', it.has_snapshot && 'bolt', it.verified && 'verified',
+    it.multiplayer && !it.provider && 'group', it.isMine && 'user',
+  ].filter(Boolean).map(icon).join('');
+  const image = it.provider
+    ? `<img class="shot" src="${esc(it.screen)}" alt="" loading="lazy">
+       <img class="cover-icon" src="${esc(it.icon)}" alt="" loading="lazy">`
+    : icon(CATEGORY_ICONS[it.category] || 'cube');
 
-function renderCardHtml(it) {
-  const shortUrl = it.provider
-    ? `tunl.ac/play/${it.slug}/`
-    : `tunl.ac/?room=${it.room}&pk=${it.pk.slice(0, 10)}…&mode=play`;
-  const statusBadge = it.provider
-    ? `<span class="badge-pill">${esc(it.provider)}</span>`
-    : it.is_live
-      ? `<span class="badge-pill live"><span class="live-dot ok"></span>LIVE${it.players_online > 1 ? ` · ${it.players_online}` : ''}</span>`
-      : it.has_snapshot
-        ? `<span class="badge-pill snap">⚡ Instant Snapshot</span>`
-        : it.isMine
-          ? `<span class="badge-pill mine">Your Project</span>`
-          : `<span class="badge-pill">Playable Link</span>`;
-
-  const rightBadge = it.verified
-    ? `<span class="badge-pill verified" title="Cryptographically signed with room P-256 host key">✓ Verified</span>`
-    : it.multiplayer
-      ? `<span class="badge-pill snap">MP</span>`
-      : '';
-
-  const tagsHtml = (it.tags || []).slice(0, 4).map((t) => `<span class="tag-chip">#${esc(t)}</span>`).join('');
-
-  const banner = it.provider
-    ? `<a class="game-banner hosted-banner" href="${esc(it.playUrl)}" aria-label="Play ${esc(it.title)}">
-        <img src="${esc(it.cover)}" alt="" loading="lazy" />
-        <div class="banner-top">${statusBadge}${rightBadge}</div>
-      </a>`
-    : `<div class="game-banner" style="background:${pickBannerBg(it.room + it.category)}">
-        <div class="banner-top">
-          ${statusBadge}
-          ${rightBadge}
-        </div>
-        <div class="banner-bottom">
-          <span class="room-code-chip">${esc(it.room)}</span>
-          ${it.version > 0 ? `<span class="room-code-chip">v${it.version}</span>` : ''}
-        </div>
-      </div>`;
-
-  return `<article class="game-card${it.is_live ? ' is-live' : ''}">
-    ${banner}
-    <div class="game-body">
-      <div class="game-meta-row">
-        <span class="${catClass(it.category)}">${esc(it.category)}</span>
-        <span>${esc(it.creator)}</span>
-        <span>·</span>
-        <span>${esc(relTime(it.updated_at_ms))}</span>
-        ${it.plays > 0 ? `<span>· ${it.plays} play${it.plays === 1 ? '' : 's'}</span>` : ''}
-      </div>
-      <h3 class="game-title">${esc(it.title)}</h3>
-      <p class="game-desc">${esc(it.description || it.summary || 'AI-connected 3D game on tunl.ac — click Play Now to jump straight into the world.')}</p>
-      ${tagsHtml ? `<div class="game-tags">${tagsHtml}</div>` : ''}
-      <div class="game-url-line" title="${esc(it.playUrl)}">
-        <span class="game-url-text">${esc(shortUrl)}</span>
-      </div>
-      <div class="game-actions">
-        <a class="btn-sm primary btn-play-main" href="${esc(it.playUrl)}" ${roomTracking(it)}>Play Now →</a>
-        <button class="btn-sm" type="button" data-copy-url="${esc(it.playUrl)}">Copy</button>
-        ${it.collectiveUrl ? `<a class="btn-sm" href="${esc(it.collectiveUrl)}" title="Open in Build Together mode">Chat</a>` : ''}
-      </div>
-    </div>
+  return `<article class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
+    <a class="game-banner${it.provider ? ' hosted-banner' : ''}" href="${url}" ${tracking}
+        aria-label="Play ${title}, ${esc(context)}" style="background:${pickBannerBg(it.slug || it.room)}">
+      ${image}
+      <span class="badges">${badges}</span>
+      <span class="play-mark">${icon('play')}</span>
+    </a>
+    <button type="button" data-copy-url="${url}" aria-label="Copy link to ${title}">${icon('copy')}</button>
+    ${it.collectiveUrl ? `<a class="chat" href="${esc(it.collectiveUrl)}" aria-label="Open ${title} in Build Together">${icon('rooms')}</a>` : ''}
   </article>`;
 }
 
-function renderListRowHtml(it) {
-  const statusPill = it.provider
-    ? `<span class="badge-pill">${esc(it.provider)}</span>`
-    : it.is_live
-      ? `<span class="badge-pill live"><span class="live-dot ok"></span>LIVE${it.players_online > 1 ? ` (${it.players_online})` : ''}</span>`
-      : it.has_snapshot
-        ? `<span class="badge-pill snap">⚡ Cached</span>`
-        : it.isMine
-          ? `<span class="badge-pill mine">Mine</span>`
-          : `<span class="badge-pill">Link</span>`;
-
-  return `<div class="list-row">
-    <div class="list-row-info">
-      <div class="list-row-head">
-        ${statusPill}
-        <span class="list-row-title">${esc(it.title)}</span>
-        <span class="${catClass(it.category)}">${esc(it.category)}</span>
-        ${it.verified ? `<span class="badge-pill verified">✓ Verified</span>` : ''}
-        ${it.multiplayer ? `<span class="badge-pill snap">MP</span>` : ''}
-      </div>
-      <div class="list-row-sub">${it.room ? `${esc(it.room)} · ` : ''}${esc(it.creator)} · ${esc(relTime(it.updated_at_ms))}${it.description ? ` — ${esc(it.description)}` : ''}</div>
-    </div>
-    <div class="list-row-url" title="${esc(it.playUrl)}">
-      <a href="${esc(it.playUrl)}" ${roomTracking(it)}>${esc(it.playUrl)}</a>
-    </div>
-    <div class="list-row-actions">
-      <a class="btn-sm primary" href="${esc(it.playUrl)}" ${roomTracking(it)}>Play →</a>
-      <button class="btn-sm" type="button" data-copy-url="${esc(it.playUrl)}">Copy Link</button>
-    </div>
-  </div>`;
+function resetFilters() {
+  state.scope = 'all';
+  state.category = 'All';
+  state.search = '';
+  state.sort = 'live';
+  $('search-input').value = '';
+  syncUrlQuery();
+  render();
 }
 
 let lastVisibleItems = [];
@@ -406,51 +332,30 @@ function render() {
     countLabel.textContent = `Showing ${visible.length} of ${allItems.length} playable link${allItems.length === 1 ? '' : 's'}`;
   }
 
-  document.querySelectorAll('[data-scope]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.scope === state.scope);
-  });
-  document.querySelectorAll('[data-cat]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.cat === state.category);
-  });
-  $('btn-view-grid')?.classList.toggle('active', state.view === 'grid');
-  $('btn-view-list')?.classList.toggle('active', state.view === 'list');
-
-  if (!container) return;
-
-  if (visible.length === 0) {
-    const isFiltered = state.search.trim() || state.category !== 'All' || state.scope !== 'all';
-    container.className = '';
-    container.innerHTML = `<div class="empty-state">
-      <h3>${isFiltered ? 'No matching playable links' : 'No AI-connected projects live yet'}</h3>
-      <p>${
-        isFiltered
-          ? 'Try clearing your search or switching back to All Playable links.'
-          : 'Open the tunl.ac 3D Studio and connect any AI agent (Claude Code, Cursor, Codex, Antigravity) or API key—your project will automatically appear here as a playable link.'
-      }</p>
-      <div class="empty-actions">
-        ${isFiltered ? '<button id="btn-reset-filters" class="btn-ghost" type="button">Reset Filters</button>' : ''}
-        <a class="btn-cta" href="../">Open Studio &amp; Connect AI →</a>
-      </div>
-    </div>`;
-
-    $('btn-reset-filters')?.addEventListener('click', () => {
-      state.scope = 'all';
-      state.category = 'All';
-      state.search = '';
-      if ($('search-input')) $('search-input').value = '';
-      syncUrlQuery();
-      render();
+  for (const [attr, value] of [['scope', state.scope], ['cat', state.category], ['sort', state.sort]]) {
+    document.querySelectorAll(`[data-${attr}]`).forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset[attr] === value));
     });
+  }
+  $('btn-view-grid').setAttribute('aria-pressed', String(state.view === 'grid'));
+  $('btn-view-list').setAttribute('aria-pressed', String(state.view === 'list'));
+  const filtered = state.category !== 'All' || state.scope !== 'all';
+  $('filters-toggle').classList.toggle('has-filter', filtered || state.sort !== 'live');
+  $('search-toggle').classList.toggle('has-filter', $('search').hidden && Boolean(state.search));
+  if (!visible.length) {
+    const reset = filtered || state.search.trim();
+    container.className = 'empty-state';
+    container.innerHTML = `${icon(reset ? 'search' : 'game')}
+      <span class="a11y-only">${reset ? 'No matching games' : 'No games available'}</span>
+      <div>
+        ${reset ? `<button type="button" id="btn-reset-filters" aria-label="Reset filters">${icon('reset')}</button>` : ''}
+        <a href="../" aria-label="Return to studio">${icon('back')}</a>
+      </div>`;
+    $('btn-reset-filters')?.addEventListener('click', resetFilters);
     return;
   }
-
-  if (state.view === 'list') {
-    container.className = 'games-list';
-    container.innerHTML = visible.map(renderListRowHtml).join('');
-  } else {
-    container.className = 'games-grid';
-    container.innerHTML = visible.map(renderCardHtml).join('');
-  }
+  container.className = state.view === 'list' ? 'games-list' : 'games-grid';
+  container.innerHTML = visible.map(renderGame).join('');
 }
 
 // ---------- Data Loading & Realtime Watcher ----------
@@ -478,7 +383,8 @@ async function loadCatalog() {
         const added = Date.parse(game.added) || 0;
         return {
           slug: game.slug, title: game.title, creator: game.creator, provider: game.provider,
-          description: game.description, cover: game.cover, category: normalizeCategory(game.category),
+          description: game.description, category: normalizeCategory(game.category),
+          screen: game.screen || game.cover, icon: game.icon || game.cover,
           multiplayer: Boolean(game.multiplayer), tags: parseTags(game.tags),
           playUrl: new URL(`/play/${game.slug}/`, location.origin).href,
           is_live: false, verified: false, has_snapshot: false, isMine: false,
@@ -511,53 +417,54 @@ async function refreshApiSources() {
 // ---------- Wire UI Events ----------
 
 function wireUi() {
-  const catWrap = $('cat-pills');
-  if (catWrap) {
-    const allCats = ['All', ...PLAYABLE_CATEGORIES];
-    catWrap.innerHTML = allCats
-      .map((c) => `<button class="cat-pill${c === state.category ? ' active' : ''}" type="button" data-cat="${esc(c)}">${esc(c)}</button>`)
-      .join('');
-    catWrap.addEventListener('click', (ev) => {
-      const btn = ev.target.closest('[data-cat]');
-      if (!btn) return;
-      state.category = btn.dataset.cat;
+  $('cat-pills').innerHTML = ['All', ...PLAYABLE_CATEGORIES].map(category =>
+    `<button type="button" data-cat="${esc(category)}" aria-label="${esc(category)}">
+      ${icon(CATEGORY_ICONS[category] || 'cube')}</button>`
+  ).join('');
+
+  function setPanel(id, open) {
+    $(id).hidden = !open;
+    $(id + '-toggle').setAttribute('aria-expanded', String(open));
+    if (id === 'search') $('search-toggle').classList.toggle('has-filter', !open && Boolean(state.search));
+  }
+  for (const id of ['search', 'filters']) {
+    const trigger = $(id + '-toggle');
+    trigger.addEventListener('click', () => {
+      setPanel(id, $(id).hidden);
+      if (id === 'search' && !$('search').hidden) $('search-input').focus();
+    });
+  }
+  $('search-input').value = state.search;
+  setPanel('search', Boolean(state.search));
+  $('search-input').addEventListener('input', ev => {
+    state.search = ev.target.value;
+    syncUrlQuery();
+    render();
+  });
+  $('close-search').addEventListener('click', () => {
+    $('search-input').value = state.search = '';
+    setPanel('search', false);
+    $('search-toggle').focus();
+    syncUrlQuery();
+    render();
+  });
+  $('filters').addEventListener('click', ev => {
+    const button = ev.target.closest('[data-cat],[data-scope],[data-sort]');
+    if (!button) return;
+    if (button.dataset.cat) state.category = button.dataset.cat;
+    if (button.dataset.scope) state.scope = button.dataset.scope;
+    if (button.dataset.sort) state.sort = button.dataset.sort;
+    syncUrlQuery();
+    render();
+  });
+  $('clear-filters').addEventListener('click', resetFilters);
+  for (const view of ['grid', 'list']) {
+    $('btn-view-' + view).addEventListener('click', () => {
+      state.view = view;
       syncUrlQuery();
       render();
     });
   }
-
-  if ($('search-input')) $('search-input').value = state.search;
-  if ($('sort-select')) $('sort-select').value = state.sort;
-
-  document.querySelectorAll('[data-scope]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.scope = btn.dataset.scope;
-      syncUrlQuery();
-      render();
-    });
-  });
-
-  $('search-input')?.addEventListener('input', (ev) => {
-    state.search = ev.target.value || '';
-    syncUrlQuery();
-    render();
-  });
-  $('sort-select')?.addEventListener('change', (ev) => {
-    state.sort = ev.target.value || 'live';
-    syncUrlQuery();
-    render();
-  });
-
-  $('btn-view-grid')?.addEventListener('click', () => {
-    state.view = 'grid';
-    syncUrlQuery();
-    render();
-  });
-  $('btn-view-list')?.addEventListener('click', () => {
-    state.view = 'list';
-    syncUrlQuery();
-    render();
-  });
 
   $('btn-copy-all-links')?.addEventListener('click', async () => {
     if (!lastVisibleItems.length) {
@@ -580,10 +487,7 @@ function wireUi() {
     const copyBtn = ev.target.closest('[data-copy-url]');
     if (copyBtn) {
       const ok = await copyText(copyBtn.dataset.copyUrl);
-      const prev = copyBtn.textContent;
-      copyBtn.textContent = ok ? 'Copied ✓' : 'Failed';
       showToast(ok ? 'Copied playable link' : 'Clipboard failed', !ok);
-      setTimeout(() => { copyBtn.textContent = prev; }, 1400);
       return;
     }
 

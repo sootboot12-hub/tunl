@@ -10,20 +10,17 @@ const escape = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
 const links = [];
 const pages = new Map();
 for (const game of hostedGames) {
-  const { slug, title, shortTitle, icon } = game;
+  const { slug, title, icon } = game;
   if (game.provider !== 'Playgama' || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) || pages.has(slug)) {
     throw new Error(`Invalid or duplicate Playgama entry: ${slug}`);
   }
-  for (const url of [game.cover, icon]) {
+  for (const url of [game.cover, game.screen, icon]) {
     if (new URL(url).origin !== 'https://static.playgama.com') throw new Error('Unexpected image origin');
   }
   const html = template.replace(/\{\{(\w+)\}\}/g, (_, key) => escape(game[key]));
   pages.set(slug, html);
-  // Sniper Arena already has the main button next to Copy AI Link.
-  if (slug === 'sniper-arena') continue;
   links.push(`          <a href="./play/${slug}/" aria-label="Play ${escape(title)}">
-            <img src="${escape(icon)}" alt="" width="28" height="28" loading="lazy" />
-            <span>${escape(shortTitle || title)}</span>
+            <img src="${escape(icon)}" alt="" width="56" height="56" loading="lazy" />
           </a>`);
 }
 

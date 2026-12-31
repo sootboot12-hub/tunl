@@ -35,155 +35,70 @@
   <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png?v=2" />
   <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png?v=2" />
   <link rel="stylesheet" href="../blog/blog.css" />
+  <link rel="stylesheet" href="../icons/menu.css?v=1" />
   <link rel="stylesheet" href="./play.css?v=1" />
 </head>
 <body>
-  <header class="blog-nav">
-    <div class="blog-nav-inner">
-      <a class="blog-brand" href="../">
-        <span class="blog-brand-mark" aria-hidden="true">t</span>
-        <span>tunl.ac</span>
-        <span class="blog-brand-tag">Play</span>
+  <main>
+    <header>
+      <a class="home" href="../" aria-label="Back to tunl.ac">
+        <img src="../icons/icon.svg" width="36" height="36" alt="" />
+        <i id="relay-dot" class="live-dot" aria-hidden="true"></i>
       </a>
-      <nav class="blog-nav-links" aria-label="Site navigation">
-        <a class="nav-link" href="./">Play List</a>
-        <a class="nav-link hide-sm" href="../rooms/">War Room</a>
-        <a class="nav-link hide-sm" href="../blog/">Blog</a>
-        <a class="nav-link hide-sm" href="../pricing/">Pricing</a>
-        <a class="btn-cta" href="../">Launch 3D Studio →</a>
-      </nav>
-    </div>
-  </header>
-
-  <section class="play-hero">
-    <div class="play-status-pill">
-      <span id="relay-dot" class="live-dot"></span>
-      <span id="relay-status-text">Connecting to live directory...</span>
-    </div>
-    <h1>All Playable tunl Links</h1>
-    <p>Every AI-connected project on <strong>tunl.ac</strong> automatically becomes a playable 3D link—no publish button required. Click any link below to jump straight in.</p>
-  </section>
-
-  <section class="play-stats-row" aria-label="Live directory metrics">
-    <div class="play-stat-card">
-      <span id="stat-total" class="play-stat-val">0</span>
-      <span class="play-stat-lbl">Playable Links</span>
-    </div>
-    <div class="play-stat-card">
-      <span id="stat-live" class="play-stat-val green">0</span>
-      <span class="play-stat-lbl">Live Now</span>
-    </div>
-    <div class="play-stat-card">
-      <span id="stat-cached" class="play-stat-val cyan">0</span>
-      <span class="play-stat-lbl">Instant Snapshots</span>
-    </div>
-    <div class="play-stat-card">
-      <span id="stat-players" class="play-stat-val violet">0</span>
-      <span class="play-stat-lbl">Players Online</span>
-    </div>
-  </section>
-
-  <main class="play-main">
-    <section class="play-toolbar" aria-label="Filter and view controls">
-      <div class="play-toolbar-top">
-        <div class="scope-tabs" role="tablist" aria-label="Filter playable links by status">
-          <button class="scope-tab active" type="button" data-scope="all">
-            <span>All Playable</span>
-            <span id="cnt-all" class="tab-count">0</span>
-          </button>
-          <button class="scope-tab" type="button" data-scope="live">
-            <span class="live-dot ok"></span>
-            <span>Live Now</span>
-            <span id="cnt-live" class="tab-count">0</span>
-          </button>
-          <button class="scope-tab" type="button" data-scope="cached">
-            <span>Instant Snapshot</span>
-            <span id="cnt-cached" class="tab-count">0</span>
-          </button>
-          <button class="scope-tab" type="button" data-scope="multiplayer">
-            <span>Multiplayer</span>
-            <span id="cnt-mp" class="tab-count">0</span>
-          </button>
-          <button class="scope-tab" type="button" data-scope="mine">
-            <span>My Projects</span>
-            <span id="cnt-mine" class="tab-count">0</span>
-          </button>
-        </div>
-
-        <div class="toolbar-right">
-          <div class="search-box">
-            <svg class="search-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <input id="search-input" class="search-input" type="search" placeholder="Search title, room, AI agent..." />
-          </div>
-
-          <select id="sort-select" class="sort-select" aria-label="Sort playable links">
-            <option value="live">Sort: Live First</option>
-            <option value="updated">Sort: Recently Updated</option>
-            <option value="plays">Sort: Most Played</option>
-            <option value="newest">Sort: Newest</option>
-          </select>
-
-          <div class="view-toggle" role="group" aria-label="Display mode">
-            <button id="btn-view-grid" class="view-btn active" type="button">Cards</button>
-            <button id="btn-view-list" class="view-btn" type="button">Link List</button>
-          </div>
-        </div>
+      <div class="views" role="group" aria-label="Gallery layout">
+        <button type="button" aria-label="Grid" id="btn-view-grid"><svg aria-hidden="true"><use href="../icons/play.svg#grid"/></svg></button>
+        <button type="button" aria-label="Large screenshots" id="btn-view-list"><svg aria-hidden="true"><use href="../icons/play.svg#list"/></svg></button>
       </div>
-
-      <div class="cat-row">
-        <div id="cat-pills" class="cat-pills" aria-label="Filter by genre"></div>
-        <div class="list-actions-bar">
-          <span id="visible-count-label" style="font-size:12px;color:var(--subtle);font-weight:600;"></span>
-          <button id="btn-copy-all-links" class="btn-sm" type="button" title="Copy all currently visible playable URLs">Copy All Links</button>
-          <button id="btn-refresh-list" class="btn-sm" type="button" title="Refresh directory">Refresh</button>
-        </div>
+      <div class="tools">
+        <button type="button" aria-label="Search games" id="search-toggle" aria-expanded="false" aria-controls="search"><svg aria-hidden="true"><use href="../icons/play.svg#search"/></svg></button>
+        <button type="button" aria-label="Filters and sorting" id="filters-toggle" aria-expanded="false" aria-controls="filters"><svg aria-hidden="true"><use href="../icons/play.svg#filters"/></svg></button>
+        <details class="site-menu">
+          <summary aria-label="Site links"><svg aria-hidden="true"><use href="../icons/play.svg#info"/></svg></summary>
+          <nav aria-label="Site links">
+            <a href="../?world=1&amp;mode=explore" aria-label="Explore world"><svg aria-hidden="true"><use href="../icons/play.svg#compass"/></svg></a>
+            <a href="../rooms/" aria-label="Rooms"><svg aria-hidden="true"><use href="../icons/play.svg#rooms"/></svg></a>
+            <a href="../blog/" aria-label="Blog"><svg aria-hidden="true"><use href="../icons/play.svg#book"/></svg></a>
+            <a href="../pricing/" aria-label="Pricing"><svg aria-hidden="true"><use href="../icons/play.svg#price"/></svg></a>
+            <a href="../terms/" aria-label="Terms"><svg aria-hidden="true"><use href="../icons/play.svg#terms"/></svg></a>
+            <a href="../privacy/" aria-label="Privacy"><svg aria-hidden="true"><use href="../icons/play.svg#privacy"/></svg></a>
+            <a href="../refund-policy/" aria-label="Refunds"><svg aria-hidden="true"><use href="../icons/play.svg#refund"/></svg></a>
+            <a href="../contact/" aria-label="Contact"><svg aria-hidden="true"><use href="../icons/play.svg#mail"/></svg></a>
+          </nav>
+        </details>
+      </div>
+    </header>
+    <div id="search" hidden>
+      <svg aria-hidden="true"><use href="../icons/play.svg#search"/></svg>
+      <input id="search-input" aria-label="Search games" type="search" autocomplete="off" />
+      <button type="button" aria-label="Close search" id="close-search"><svg aria-hidden="true"><use href="../icons/play.svg#x"/></svg></button>
+    </div>
+    <section id="filters" aria-label="Gallery options" hidden>
+      <div role="group" aria-label="Filter by status">
+        <button type="button" aria-label="All playable" data-scope="all" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#game"/></svg></button>
+        <button type="button" aria-label="Live now" data-scope="live" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#live"/></svg></button>
+        <button type="button" aria-label="Snapshots" data-scope="cached" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#bolt"/></svg></button>
+        <button type="button" aria-label="Multiplayer" data-scope="multiplayer" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#group"/></svg></button>
+        <button type="button" aria-label="My projects" data-scope="mine" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#user"/></svg></button>
+      </div>
+      <div id="cat-pills" role="group" aria-label="Filter by genre"></div>
+      <div role="group" aria-label="Sort by">
+        <button type="button" aria-label="Live first" data-sort="live" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#live"/></svg></button>
+        <button type="button" aria-label="Recently updated" data-sort="updated" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#clock"/></svg></button>
+        <button type="button" aria-label="Most played" data-sort="plays" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#popular"/></svg></button>
+        <button type="button" aria-label="Newest" data-sort="newest" aria-pressed="false"><svg aria-hidden="true"><use href="../icons/play.svg#new"/></svg></button>
+      </div>
+      <div role="group" aria-label="Directory actions">
+        <button type="button" aria-label="Clear filters" id="clear-filters"><svg aria-hidden="true"><use href="../icons/play.svg#reset"/></svg></button>
+        <button type="button" aria-label="Copy all visible links" id="btn-copy-all-links"><svg aria-hidden="true"><use href="../icons/play.svg#links"/></svg></button>
+        <button type="button" aria-label="Refresh games" id="btn-refresh-list"><svg aria-hidden="true"><use href="../icons/play.svg#reload"/></svg></button>
       </div>
     </section>
-
-    <section id="games-container" aria-live="polite"></section>
-
-    <section class="how-section" aria-labelledby="how-heading">
-      <h2 id="how-heading">Automatic Playable Discovery</h2>
-      <div class="how-grid">
-        <div class="how-card">
-          <div class="how-step">1</div>
-          <h3>Connect Any AI</h3>
-          <p>Open the <a href="../">tunl.ac Studio</a> and connect Claude Code, Cursor, Codex, Antigravity, or paste an AI API key.</p>
-        </div>
-        <div class="how-card">
-          <div class="how-step">2</div>
-          <h3>Automatically Listed</h3>
-          <p>Every AI-connected project is automatically signed with its P-256 public key and listed here as a safe <code>?mode=play</code> link—private <code>#k=</code> keys never leave your session.</p>
-        </div>
-        <div class="how-card">
-          <div class="how-step">3</div>
-          <h3>Instant Browser Play</h3>
-          <p>Active rooms appear in real time via WebSocket presence, and cached relay snapshots stay playable in under 50 ms even after the host tab closes.</p>
-        </div>
-      </div>
-    </section>
+    <h1 class="a11y-only">Playable games</h1>
+    <div id="relay-status-text" class="a11y-only"></div>
+    <div id="visible-count-label" role="status" class="a11y-only"></div>
+    <section id="games-container" aria-label="Games"></section>
+    <div id="play-toast" role="status" class="hidden"></div>
   </main>
-
-  <footer class="blog-footer">
-    <div class="blog-footer-inner">
-      <span>© 2026 tunl.ac — Live Browser 3D AI Game Studio · Payments processed by Dodo Payments (Merchant of Record)</span>
-      <div class="blog-footer-links">
-        <a href="../">Studio</a>
-        <a href="./">Play List</a>
-        <a href="../rooms/">War Room</a>
-        <a href="../blog/">Blog</a>
-        <a href="../pricing/">Pricing</a>
-        <a href="../terms/">Terms</a>
-        <a href="../privacy/">Privacy</a>
-        <a href="../refund-policy/">Refund Policy</a>
-        <a href="../contact/">Contact</a>
-        <a href="mailto:support@tunl.ac">support@tunl.ac</a>
-      </div>
-    </div>
-  </footer>
-
-  <div id="play-toast" class="play-toast hidden" role="status" aria-live="polite"></div>
-
   <script type="module" src="./play.js?v=1"></script>
 </body>
 </html>
