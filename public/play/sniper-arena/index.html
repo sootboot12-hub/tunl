@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#0d0d14" />
   <title>Sniper Arena by Foxi Games | tunl.ac</title>
-  <meta name="description" content="Play Sniper Arena by Foxi Games on tunl.ac. Join a 90-second multiplayer match or practice against bots on mobile or desktop." />
+  <meta name="description" content="Race to the top in 90-second matches. Play with friends or practice against bots." />
   <link rel="canonical" href="https://tunl.ac/play/sniper-arena/" />
   <meta property="og:title" content="Sniper Arena | tunl.ac" />
   <meta property="og:type" content="website" />
@@ -14,57 +14,7 @@
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" href="../../icons/icon.svg?v=2" type="image/svg+xml" />
   <link rel="stylesheet" href="../../blog/blog.css" />
-  <style>
-    body {
-      height: 100vh;
-      height: 100dvh;
-      display: flex;
-      flex-direction: column;
-      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
-      background: var(--bg);
-    }
-    header, .action { display: flex; align-items: center; }
-    header {
-      gap: 12px;
-      background: var(--bg-2);
-      border-bottom: 1px solid var(--border);
-      padding: 5px 14px;
-    }
-    h1 {
-      flex: 1;
-      margin: 0;
-      color: white;
-      font-size: clamp(16px, 2vw, 19px);
-      letter-spacing: -.02em;
-      line-height: 1.2;
-    }
-    h1 span { margin-left: 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
-    .action {
-      justify-content: center;
-      min-height: 44px;
-      min-width: 44px;
-      gap: 7px;
-      padding-inline: 10px;
-      border: 0;
-      border-radius: 10px;
-      background: transparent;
-      font: 700 14px var(--font);
-      color: var(--text);
-      cursor: pointer;
-    }
-    .action:hover { background: var(--surface-hi); text-decoration: none; }
-    .action:focus-visible { outline: 2px solid var(--violet-hi); }
-    .action svg { width: 19px; height: 19px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-    #expand { background: #7435cf; }
-    #expand:hover { background: #8541e7; }
-    [hidden] { display: none; }
-    iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: #07070b; }
-    @media (max-width: 680px) {
-      header { gap: 4px; padding: 4px 8px; }
-      h1 span, .action span { display: none; }
-    }
-    @media (max-height: 500px) { header { padding-block: 0; } }
-  </style>
+  <link rel="stylesheet" href="../player.css" />
 </head>
 <body>
   <header>
@@ -84,16 +34,6 @@
   </header>
   <iframe title="Sniper Arena by Foxi Games on Playgama" src="https://playgama.com/export/game/sniper-arena"
     allow="fullscreen; autoplay; gamepad" allowfullscreen></iframe>
-  <script>
-    const game = document.querySelector('iframe');
-    const expand = document.getElementById('expand');
-    if (document.fullscreenEnabled && game.requestFullscreen) {
-      expand.hidden = false;
-      expand.addEventListener('click', async () => {
-        try { await game.requestFullscreen(); }
-        catch { expand.hidden = true; }
-      });
-    }
-  </script>
+  <script src="../player.js"></script>
 </body>
 </html>

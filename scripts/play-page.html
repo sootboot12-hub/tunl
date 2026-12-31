@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d0d14" />
+  <title>{{title}} by {{creator}} | tunl.ac</title>
+  <meta name="description" content="{{description}}" />
+  <link rel="canonical" href="https://tunl.ac/play/{{slug}}/" />
+  <meta property="og:title" content="{{title}} | tunl.ac" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://tunl.ac/play/{{slug}}/" />
+  <meta property="og:image" content="{{cover}}" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <link rel="icon" href="../../icons/icon.svg?v=2" type="image/svg+xml" />
+  <link rel="stylesheet" href="../../blog/blog.css" />
+  <link rel="stylesheet" href="../player.css" />
+</head>
+<body>
+  <header>
+    <a class="action" href="../" aria-label="Back to tunl.ac Play" title="All games">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
+      <span class="blog-brand-mark" aria-hidden="true">t</span><span>tunl.ac Play</span>
+    </a>
+    <h1>{{title}} <span>by {{creator}}</span></h1>
+    <a class="action" href="https://playgama.com/game/{{slug}}" target="_blank" rel="noopener" aria-label="Open {{title}} on Playgama" title="Open on Playgama">
+      <span>Playgama</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7M10 14 20 4M10 5H4v15h15v-6"/></svg>
+    </a>
+    <button type="button" class="action" id="expand" aria-label="Full screen" title="Full screen" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
+      <span>Full screen</span>
+    </button>
+  </header>
+  <iframe title="{{title}} by {{creator}} on Playgama" src="https://playgama.com/export/game/{{slug}}"
+    allow="fullscreen; autoplay; gamepad" allowfullscreen></iframe>
+  <script src="../player.js"></script>
+</body>
+</html>

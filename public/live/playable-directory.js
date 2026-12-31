@@ -25,6 +25,7 @@ export const PLAYABLE_CATEGORIES = [
   'Racing & Drift',
   'Sandbox & World',
   'Shooter',
+  'Puzzle',
   'Co-op & Party',
   'Showcase & 3D',
 ];

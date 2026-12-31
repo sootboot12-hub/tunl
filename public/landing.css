@@ -1117,7 +1117,7 @@ body.onboarding-mode #btn-float-chat {
   align-items: center;
   justify-content: flex-end;
   gap: 9px;
-  padding: 0 20px;
+  padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right));
   pointer-events: none;
   transition: opacity 220ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -1129,9 +1129,9 @@ body.onboarding-mode #btn-float-chat {
 .onboard-cta {
   pointer-events: auto;
   appearance: none;
-  min-width: min(260px, calc(100vw - 48px));
+  min-width: 0;
   height: 52px;
-  padding: 0 26px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid rgba(216, 180, 254, 0.55);
   background: linear-gradient(135deg, #9147ff, #7c3aed);
@@ -1166,11 +1166,71 @@ body.onboarding-mode #btn-float-chat {
   box-shadow: 0 14px 36px rgba(34, 197, 94, 0.38), 0 2px 12px rgba(0, 0, 0, 0.5);
 }
 
+.onboard-actions, .more-games {
+  width: min(100%, 434px);
+  min-width: 0;
+}
+.onboard-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.onboard-cta.sniper-shortcut {
+  background: linear-gradient(125deg, #6deaf7, #41c5fa);
+  border-color: #a5f3fc;
+  color: #061c32;
+  box-shadow: 0 8px 28px #0e74905c, 0 2px 12px #0006;
+}
+.btn.sniper-shortcut {
+  color: #a5f3fc;
+  background: #0891b233;
+  border-color: #22d3ee70;
+}
+.btn.sniper-shortcut:hover { background: #0e74907a; }
+.more-games {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  pointer-events: auto;
+  border-radius: 15px;
+  padding: 4px;
+  background: var(--glass);
+  border: 1px solid var(--border-hi);
+  backdrop-filter: blur(14px);
+}
+.more-games a {
+  flex: 1 0 auto;
+  scroll-snap-align: start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 6px;
+  border-radius: 11px;
+  color: #fff;
+  background: rgba(255,255,255,.07);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.more-games a:hover { background: rgba(255,255,255,.16); }
+.more-games img { border-radius: 7px; }
+.more-games a.all-games { flex: 0 0 44px; color: #c4b5fd; }
+.all-games svg { width: 19px; height: 19px; }
+.more-games a:focus-visible { outline: 2px solid #67e8f9; outline-offset: -2px; }
+.onboard-gate.is-exiting :is(a, button, nav) { pointer-events: none; }
 .onboard-sub {
   font-size: 12px;
   font-weight: 500;
   letter-spacing: 0.01em;
-  color: rgba(212, 212, 224, 0.72);
+  color: #fff;
+  padding: 2px 9px;
+  background: rgba(9, 9, 14, .62);
+  border-radius: 10px;
   text-align: center;
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
 }
@@ -1183,6 +1243,7 @@ body.onboarding-mode #btn-float-chat {
     bottom: max(58px, calc(env(safe-area-inset-bottom, 0px) + 56px));
   }
   body.onboarding-mode .site-legal-bar {
+    width: max-content;
     display: inline-flex;
     flex-wrap: wrap;
     justify-content: center;
@@ -2278,4 +2339,41 @@ body.kb-open .world-time-pill {
   .world-time-pill { top: calc(max(10px, env(safe-area-inset-top)) + 48px); left: auto; right: 12px; transform: none; }
   .world-minimap-wrap { width: 104px; bottom: max(76px, calc(env(safe-area-inset-bottom, 12px) + 64px)); }
   .world-minimap-wrap canvas { width: 102px; height: 102px; }
+}
+
+/* Keep the game shortcut next to Connect AI without crowding the world controls. */
+#top-ai-label { max-width: 112px; text-overflow: ellipsis; overflow: hidden; }
+@media (max-width: 499px), (min-width: 769px) and (max-width: 960px) {
+  .hud-top-right .sniper-shortcut span { display: none; }
+  .hud-top-right .sniper-shortcut.btn { width: 34px; padding: 0; }
+}
+@media (max-width: 450px) {
+  .onboard-cta { height: 48px; font-size: 14px; gap: 6px; }
+  .more-games { gap: 4px; }
+  .more-games a { font-size: 11px; padding-inline: 4px; gap: 4px; }
+  .more-games img { width: 24px; height: 24px; }
+  #top-ai-label { max-width: 80px; }
+}
+@media (max-width: 365px) {
+  .onboard-actions { gap: 7px; }
+  .onboard-cta { padding: 0 5px; font-size: 13px; }
+  .more-games a:not(.all-games) { flex-direction: column; font-size: 10px; padding: 3px; gap: 2px; }
+  .more-games a.all-games { flex-basis: 40px; }
+  .onboard-sub { font-size: 11px; }
+  body:not(.onboarding-mode) .hud-top-left .brand-name { display: none; }
+  #top-ai-label { max-width: 68px; }
+}
+@media (max-height: 500px) and (min-width: 640px) {
+  .onboard-gate {
+    display: grid;
+    grid-template-columns: minmax(265px, 330px) minmax(310px, 390px);
+    gap: 6px 10px;
+    justify-content: center;
+    bottom: max(42px, calc(env(safe-area-inset-bottom) + 38px));
+  }
+  .onboard-cta { height: 44px; font-size: 13px; padding-inline: 5px; }
+  .more-games a { font-size: 11px; padding-inline: 4px; gap: 4px; }
+  .more-games img { width: 24px; height: 24px; }
+  .onboard-sub { grid-area: 2 / 1 / 3 / 3; justify-self: center; }
+  .more-games { grid-area: 1 / 2; }
 }

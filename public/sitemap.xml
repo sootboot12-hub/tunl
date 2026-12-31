@@ -8,9 +8,20 @@
     <loc>https://tunl.ac/play/</loc>
     <priority>0.95</priority>
   </url>
+  <!-- hosted-games:start -->
   <url>
     <loc>https://tunl.ac/play/sniper-arena/</loc>
   </url>
+  <url>
+    <loc>https://tunl.ac/play/one-shot-sniper-arena/</loc>
+  </url>
+  <url>
+    <loc>https://tunl.ac/play/popping-candies/</loc>
+  </url>
+  <url>
+    <loc>https://tunl.ac/play/tank-stars/</loc>
+  </url>
+  <!-- hosted-games:end -->
   <url>
     <loc>https://tunl.ac/pricing/</loc>
     <priority>0.9</priority>
