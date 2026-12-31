@@ -235,6 +235,11 @@ function getFilteredItems(allItems) {
     return true;
   });
 
+  // A relay refresh should preserve the current order of rotating game tiles.
+  const tileOrder = new Map(Array.from(
+    document.querySelectorAll('#games-container[data-game-row=""] > [data-game]'),
+    (tile, index) => [tile.dataset.game, index],
+  ));
   filtered.sort((a, b) => {
     if (state.sort === 'plays') {
       return (b.plays - a.plays) || (Number(b.is_live) - Number(a.is_live)) || (b.updated_at_ms - a.updated_at_ms);
@@ -244,6 +249,9 @@ function getFilteredItems(allItems) {
     }
     if (state.sort === 'updated') {
       return (b.updated_at_ms - a.updated_at_ms);
+    }
+    if (tileOrder.has(a.slug) && tileOrder.has(b.slug)) {
+      return tileOrder.get(a.slug) - tileOrder.get(b.slug);
     }
     return (
       (Number(b.is_live) - Number(a.is_live)) ||
@@ -295,7 +303,8 @@ function renderGame(it) {
        <img class="cover-icon" src="${esc(it.icon)}" alt="" loading="lazy">`
     : icon(CATEGORY_ICONS[it.category] || 'cube');
 
-  return `<article class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
+  const game = it.provider ? `data-game="${esc(it.slug)}"` : '';
+  return `<article ${game} class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
     <a class="game-banner${it.provider ? ' hosted-banner' : ''}" href="${url}" ${tracking}
         aria-label="Play ${title}, ${esc(context)}" style="background:${pickBannerBg(it.slug || it.room)}">
       ${image}
@@ -342,6 +351,8 @@ function render() {
   const filtered = state.category !== 'All' || state.scope !== 'all';
   $('filters-toggle').classList.toggle('has-filter', filtered || state.sort !== 'live');
   $('search-toggle').classList.toggle('has-filter', $('search').hidden && Boolean(state.search));
+  // Keep explicit sort orders and filtered results stable.
+  container.dataset.gameRow = filtered || state.search || state.sort !== 'live' ? 'fixed' : '';
   if (!visible.length) {
     const reset = filtered || state.search.trim();
     container.className = 'empty-state';

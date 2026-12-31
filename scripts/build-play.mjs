@@ -19,7 +19,7 @@ for (const game of hostedGames) {
   }
   const html = template.replace(/\{\{(\w+)\}\}/g, (_, key) => escape(game[key]));
   pages.set(slug, html);
-  links.push(`          <a href="./play/${slug}/" aria-label="Play ${escape(title)}">
+  links.push(`          <a data-game="${slug}" href="./play/${slug}/" aria-label="Play ${escape(title)}">
             <img src="${escape(icon)}" alt="" width="56" height="56" loading="lazy" />
           </a>`);
 }

@@ -37,6 +37,8 @@
   <link rel="stylesheet" href="../blog/blog.css" />
   <link rel="stylesheet" href="../icons/menu.css?v=1" />
   <link rel="stylesheet" href="./play.css?v=1" />
+  <link rel="stylesheet" href="./game-badges.css?v=1" />
+  <script defer src="./game-badges.js?v=1"></script>
 </head>
 <body>
   <main>
@@ -96,7 +98,7 @@
     <h1 class="a11y-only">Playable games</h1>
     <div id="relay-status-text" class="a11y-only"></div>
     <div id="visible-count-label" role="status" class="a11y-only"></div>
-    <section id="games-container" aria-label="Games"></section>
+    <section id="games-container" data-game-row aria-label="Games"></section>
     <div id="play-toast" role="status" class="hidden"></div>
   </main>
   <script type="module" src="./play.js?v=1"></script>

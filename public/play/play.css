@@ -174,3 +174,8 @@ button[aria-pressed="true"], button[aria-expanded="true"] {
   .games-grid .game-card button { width: 44px; height: 44px; top: 2px; right: 2px; background: transparent; border: 0; backdrop-filter: none; }
   .games-grid .game-card button svg { width: 32px; height: 32px; background: #0a081ac9; padding: 8px; border-radius: 50%; }
 }
+
+.game-card[data-game] button[data-copy-url] { left: var(--inset); right: auto; }
+@media (max-width: 630px) {
+  .games-grid .game-card[data-game] button[data-copy-url] { left: 2px; }
+}

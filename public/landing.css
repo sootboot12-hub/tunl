@@ -2228,3 +2228,18 @@ body.kb-open .world-time-pill {
   .world-minimap-wrap { width: 104px; bottom: max(76px, calc(env(safe-area-inset-bottom, 12px) + 64px)); }
   .world-minimap-wrap canvas { width: 102px; height: 102px; }
 }
+
+/* Give badges headroom without changing the size or spacing of game targets. */
+.more-games { padding-block: 7px; margin-block: -7px; }
+.onboard-gate .more-games a { overflow: visible; }
+.more-games img { border-radius: inherit; }
+.more-games [data-game] > .t-badge {
+  --diameter: clamp(17px, calc(var(--tile) * .355), 22px);
+  top: -4px;
+  right: 2px;
+}
+.sniper-shortcut[data-game] > .t-badge {
+  --diameter: 16px;
+  right: -5px;
+  top: -7px;
+}
