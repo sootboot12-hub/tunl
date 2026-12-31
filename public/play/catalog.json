@@ -1,7 +1,8 @@
 {
   "version": 1,
   "updated_at": "2026-12-31",
-  "note": "Items are public tunl rooms with valid P-256 keys. Never include private #k= links. Hosted games link to local pages under /play/.",
+  "playgamaClid": "",
+  "note": "Items are public tunl rooms with valid P-256 keys. Never include private #k= links. Hosted games link to local pages under /play/. Set playgamaClid (or PLAYGAMA_CLID env) and run npm run build:play to attach your Playgama Partners key.",
   "items": [],
   "hostedGames": [
     {

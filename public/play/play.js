@@ -304,8 +304,11 @@ function renderGame(it) {
     : icon(CATEGORY_ICONS[it.category] || 'cube');
 
   const game = it.provider ? `data-game="${esc(it.slug)}"` : '';
+  const instantAttrs = it.embedUrl
+    ? ` data-embed="${esc(it.embedUrl)}" data-playgama="${esc(it.playgamaUrl || '')}" data-title="${title}" data-icon="${esc(it.icon || '')}" data-screen="${esc(it.screen || '')}"`
+    : '';
   return `<article ${game} class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
-    <a class="game-banner${it.provider ? ' hosted-banner' : ''}" href="${url}" ${tracking}
+    <a class="game-banner${it.provider ? ' hosted-banner' : ''}" href="${url}" ${tracking}${instantAttrs}
         aria-label="Play ${title}, ${esc(context)}" style="background:${pickBannerBg(it.slug || it.room)}">
       ${image}
       <span class="badges">${badges}</span>
@@ -388,16 +391,25 @@ async function loadCatalog() {
   if (!catalog) return;
   if (Array.isArray(catalog.items)) state.catalogItems = catalog.items;
   if (Array.isArray(catalog.hostedGames)) {
+    const clid = String(catalog.playgamaClid || '').trim();
+    const qs = clid ? `?clid=${encodeURIComponent(clid)}` : '';
     state.hostedGames = catalog.hostedGames
       .filter((game) => game?.provider && /^[a-z0-9-]+$/.test(game.slug || ''))
       .map((game) => {
         const added = Date.parse(game.added) || 0;
+        const embedUrl = game.provider === 'Playgama'
+          ? `https://playgama.com/export/game/${game.slug}${qs}`
+          : '';
+        const playgamaUrl = game.provider === 'Playgama'
+          ? `https://playgama.com/game/${game.slug}${qs}`
+          : '';
         return {
           slug: game.slug, title: game.title, creator: game.creator, provider: game.provider,
           description: game.description, category: normalizeCategory(game.category),
           screen: game.screen || game.cover, icon: game.icon || game.cover,
           multiplayer: Boolean(game.multiplayer), tags: parseTags(game.tags),
           playUrl: new URL(`/play/${game.slug}/`, location.origin).href,
+          embedUrl, playgamaUrl,
           is_live: false, verified: false, has_snapshot: false, isMine: false,
           players_online: 0, plays: 0, created_at_ms: added, updated_at_ms: added,
         };
