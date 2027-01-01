@@ -14,8 +14,9 @@
   <meta property="og:image" content="{{ogImage}}" />
   <meta name="twitter:card" content="summary_large_image" />
   <link rel="icon" href="../../icons/icon.svg?v=2" type="image/svg+xml" />
-  <link rel="stylesheet" href="../instant-player.css?v=3" />
-  <script type="module" src="../instant-player.js?v=3"></script>
+  <link rel="stylesheet" href="../game-badges.css?v=2" />
+  <link rel="stylesheet" href="../instant-player.css?v=4" />
+  <script type="module" src="../instant-player.js?v=5"></script>
 </head>
 <body style="margin:0;background:#07070b">
   <main class="pg-player" id="pg-standalone" aria-label="{{title}}" data-title="{{title}}"
@@ -23,9 +24,8 @@
     <div class="pg-stage">
       <div class="pg-backdrop" aria-hidden="true" style="{{backdropCss}}"></div>
       <iframe title="{{title}} by {{creator}} on {{provider}}" src="{{embedUrl}}" fetchpriority="high"
-        {{iframeAttrs}}
-        allow="fullscreen; autoplay; gamepad; accelerometer; gyroscope; clipboard-read; clipboard-write; encrypted-media; picture-in-picture; screen-wake-lock; pointer-lock"
-        allowfullscreen></iframe>
+        sandbox="{{frameSandbox}}" referrerpolicy="{{referrerPolicy}}"
+        allow="{{frameAllow}}" allowfullscreen></iframe>
     </div>
     <nav class="pg-dock" aria-label="Switch games"></nav>
   </main>

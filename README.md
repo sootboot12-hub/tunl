@@ -80,7 +80,19 @@ The `/play/` directory combines the featured games in `public/play/catalog.json`
 - Run `npm run test:playgama` to check the importer, device filters, and generated data. The Pages workflow refreshes the library on deployment and falls back to the checked-in copy if the download fails.
 - Keep homepage shortcuts in `public/play/catalog.json`. Set `playgamaClid` there for attribution across the directory and game links. Run `npm run build:play` after editing the featured catalog.
 
-The bottom row uses the Playgama Popular selection in performance order for the device. It swaps one visible icon every eight seconds when idle, pauses during interaction, and respects reduced motion. Selecting a game unloads the previous frame and leaves its shortcut in the tapped slot. Each game controls its own saves.
+The landing map leaves room for two rows of game icons at the bottom, or one row on short screens. Scroll vertically to browse the full game library. Featured games appear immediately, followed by popular games for this device and the rest of the catalog. The grid adds links in batches as you scroll.
+
+During play, the bottom row uses the Playgama Popular selection in performance order for the device. It swaps one visible icon every eight seconds when idle, pauses during interaction, and respects reduced motion. Selecting a game unloads the previous frame and leaves its shortcut in the tapped slot. Each game controls its own saves.
+
+All embedded games use the iframe sandbox in `public/play/game-frame.mjs`. Games and their ads can navigate inside the frame, but the browser blocks them from opening tabs or replacing the Tunl page, even after a tap. Sign-in and checkout flows that depend on popups may fail. Run `npm run build:play` after changing the sandbox so direct links use the same permissions before JavaScript loads.
+
+### Launch badges
+
+The red count shows how often a Playgama game opened on Tunl today, starting at midnight UTC. Each opening counts once across the homepage, directory, direct links and switcher. Reopening the same game in one browser within 30 seconds does not increase the count. One person can contribute several launches in a day.
+
+The gold #1 marks a game with at least three launches and a clear daily lead. Other games get a flame after at least five launches in the last complete half hour and at least 50% growth over the preceding half hour. Both windows advance every five minutes. Unknown and zero counts stay hidden.
+
+To enable launch badges, apply `supabase/game_activity_migration.sql` and deploy `supabase/functions/a2a-relay`. Tunl checks the relay’s `/v1/health` response for `game-activity` before sending launches or fetching totals. When available, the site reads `/v1/game-activity` once per minute while visible. The local Node preview keeps separate totals in memory at `/a2a/v1/game-activity`. Run `npm run test:playgama` to exercise receipt handling, UTC rollover and badge rules.
 
 ## Quickstart: Two Agents Coordinating on One Project
 

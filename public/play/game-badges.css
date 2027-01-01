@@ -1,81 +1,41 @@
-/* Notification badge · Transitions.dev · Jakub Antalik */
-:root {
-  --badge-slide-dur: 260ms;
-  --badge-pop-dur: 500ms;
-  --badge-pop-close-dur: 180ms;
-  --badge-fade-dur: 400ms;
-  --badge-fade-close-dur: 180ms;
-  --badge-blur: 2px;
-  --badge-offset-x: -8.2px;
-  --badge-offset-y: 12.4px;
-  --badge-slide-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --badge-pop-ease: cubic-bezier(0.34, 1.36, 0.64, 1);
-  --badge-close-ease: cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-@keyframes t-badge-slide-in {
-  from { transform: translate(var(--badge-offset-x), var(--badge-offset-y)); }
-  to   { transform: translate(0, 0); }
-}
-
-/* .t-badge is the absolutely-positioned wrapper for the dot.
-   Adjust top/right (or left/bottom) to anchor it on your trigger. */
+/* Today's Tunl launches. Badges never capture a tap or resize the game target. */
 .t-badge {
+  --diameter: 20px;
   position: absolute;
-  top: -6px;
-  right: -8px;
-  pointer-events: none;
-  will-change: transform;
-}
-.t-badge[data-open="true"] {
-  animation: t-badge-slide-in var(--badge-slide-dur) var(--badge-slide-ease);
-}
-
-.t-badge-dot {
-  display: block;
-  transform-origin: center;
-  transform: scale(1);
-  opacity: 1;
-  filter: blur(0);
-  transition:
-    transform var(--badge-pop-dur)  var(--badge-pop-ease),
-    opacity   var(--badge-fade-dur) var(--badge-pop-ease),
-    filter    var(--badge-pop-dur)  var(--badge-pop-ease);
-  will-change: transform, opacity, filter;
-}
-.t-badge[data-open="false"] .t-badge-dot {
-  transform: scale(0);
-  opacity: 0;
-  filter: blur(var(--badge-blur));
-  transition:
-    transform var(--badge-pop-close-dur)  var(--badge-close-ease),
-    opacity   var(--badge-fade-close-dur) var(--badge-close-ease),
-    filter    var(--badge-pop-close-dur)  var(--badge-close-ease);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .t-badge, .t-badge-dot { animation: none !important; transition: none !important; }
-}
-
-[data-game] > .t-badge {
-  --diameter: clamp(23px, 5vw, 28px);
-  top: -3px;
-  right: -3px;
   z-index: 3;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  pointer-events: none;
   user-select: none;
-}
-.t-badge-dot {
-  display: grid;
-  place-items: center;
-  min-width: var(--diameter);
-  height: var(--diameter);
-  padding-inline: .37em;
-  border-radius: 999px;
-  background: #e41838;
-  color: white;
-  box-shadow: 0 0 0 2px #14141d, 0 2px 6px #0006, inset 0 1px 0 #ffffff42;
-  font: 750 calc(var(--diameter) * .55)/1 system-ui, sans-serif;
+  color: #fff;
+  font: 800 calc(var(--diameter) * .59)/1 system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   letter-spacing: -.025em;
 }
-.t-badge-dot.compact { font-size: calc(var(--diameter) * .47); }
+.t-badge-dot, .t-badge-mark {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: var(--diameter);
+  height: var(--diameter);
+  padding: 0 .35em;
+  border-radius: 6px;
+  background: #d70c32;
+  box-shadow: 0 0 0 1.5px #14141d, 0 2px 4px #0006, inset 0 1px #ffffff40;
+}
+.t-badge-dot.compact { font-size: calc(var(--diameter) * .5); }
+.t-badge-mark { background: #14141d; font-size: .95em; padding: 0 .18em; }
+.t-badge-mark:empty { display: none; }
+.t-badge[data-marker="#1"] .t-badge-mark { color: #211708; background: #ffcf52; }
+.pg-tile[data-activity] { position: relative; }
+.pg-tile > .t-badge { --diameter: clamp(16px, calc(var(--tile) * .32), 20px); }
+.game-card > .t-badge {
+  --diameter: clamp(19px, 4.5vw, 24px);
+  top: var(--inset);
+  right: var(--inset);
+}
+.sniper-shortcut .t-badge-mark { display: none; }

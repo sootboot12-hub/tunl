@@ -1,6 +1,7 @@
 // Run npm run build:play after adding a Playgama or GitHub Pages entry (or updating playgamaClid) in public/play/catalog.json.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { isPartnerExport, playgamaUrl } from '../public/play/playgama.mjs';
+import { GAME_ALLOW, GAME_SANDBOX } from '../public/play/game-frame.mjs';
+import { playgamaUrl } from '../public/play/playgama.mjs';
 
 const read = (path) => readFileSync(path, 'utf8');
 const catalog = JSON.parse(read('public/play/catalog.json'));
@@ -12,7 +13,6 @@ const escape = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<',
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
 const GH_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\.github\.io$/i;
-const GH_SANDBOX = 'allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
 const ALLOWED_IMG_ORIGINS = new Set(['https://static.playgama.com', 'https://raw.githubusercontent.com', 'https://tunl.ac']);
 
 function validateImageUrl(url, provider) {
@@ -54,7 +54,6 @@ for (const game of hostedGames) {
   let embedUrl;
   let externalUrl;
   let preconnectLinks;
-  let iframeAttrs;
 
   if (provider === 'Playgama') {
     if (!icon || !screen) throw new Error(`Playgama entry missing icon/screen: ${slug}`);
@@ -68,23 +67,23 @@ for (const game of hostedGames) {
       '  <link rel="preconnect" href="https://games.playgama.net" crossorigin />',
       '  <link rel="dns-prefetch" href="https://securepubads.g.doubleclick.net" />',
     ].join('\n');
-    iframeAttrs = 'referrerpolicy="origin"';
-    if (isPartnerExport(embedUrl)) iframeAttrs += ` sandbox="${GH_SANDBOX}"`;
   } else {
     embedUrl = validateGitHubPagesUrl(game.url || game.embedUrl || '');
     externalUrl = game.sourceUrl ? new URL(game.sourceUrl).href : embedUrl;
     const origin = new URL(embedUrl).origin;
     preconnectLinks = `  <link rel="preconnect" href="${escape(origin)}" crossorigin />`;
-    iframeAttrs = `referrerpolicy="no-referrer"\n      sandbox="${GH_SANDBOX}"`;
   }
 
   const ogImage = screen || 'https://tunl.ac/og-image.jpg?v=2';
   const backdropCss = screen
     ? `background:url("${screen}") center/cover no-repeat;`
     : 'background:radial-gradient(640px 340px at 20% 0,rgba(145,71,255,.35),transparent 70%),#07070b;';
-  const rawVars = { preconnectLinks, iframeAttrs, backdropCss: escape(backdropCss) };
+  const rawVars = { preconnectLinks, backdropCss: escape(backdropCss) };
   const escVars = {
     ...game,
+    frameAllow: GAME_ALLOW,
+    frameSandbox: GAME_SANDBOX,
+    referrerPolicy: provider === 'Playgama' ? 'origin' : 'no-referrer',
     creator: game.creator || (provider === 'GitHub Pages' ? new URL(embedUrl).hostname.replace(/\.github\.io$/i, '') : 'Creator'),
     description: game.description || `Play ${title} in your browser on tunl.ac.`,
     embedUrl,
@@ -100,7 +99,7 @@ for (const game of hostedGames) {
   pages.set(slug, html);
 
   const dockIcon = icon || './icons/icon.svg?v=2';
-  links.push(`          <a data-game="${slug}" data-embed="${escape(embedUrl)}" data-external="${escape(externalUrl)}" data-title="${escape(title)}" data-icon="${escape(icon)}" data-screen="${escape(screen)}" href="./play/${slug}/" aria-label="Play ${escape(title)}">
+  links.push(`          <a class="pg-tile" data-game="${slug}" data-embed="${escape(embedUrl)}" data-external="${escape(externalUrl)}" data-title="${escape(title)}" data-icon="${escape(icon)}" data-screen="${escape(screen)}" href="./play/${slug}/" aria-label="Play ${escape(title)}">
             <img src="${escape(dockIcon)}" alt="" width="56" height="56" decoding="async" />
           </a>`);
 }

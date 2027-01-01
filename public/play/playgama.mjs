@@ -79,3 +79,12 @@ export function popularGames(games, device) {
   if (popular.length >= 32) return popular;
   return [...new Set([...popular, ...compatible.slice(0, 48)])];
 }
+
+// Keep every game reachable, with popular and device-compatible entries first.
+// Featured games are already linked in the homepage HTML.
+export function homeGames(games, device, featured) {
+  const ordered = new Set(popularGames(games, device));
+  for (const game of games) if (game.tags.includes(device)) ordered.add(game);
+  for (const game of games) ordered.add(game);
+  return [...ordered].filter(game => !featured.has(game.slug));
+}

@@ -1889,6 +1889,22 @@ async function insertPeerWithUniqueName(
   return { peer, peerToken };
 }
 
+// Only accept games published by Tunl. Cache the public allowlist across launches.
+let gameSlugs: Set<string> | null = null;
+let gameSlugsExpire = 0;
+async function publishedGames(publicWeb: string) {
+  if (gameSlugs && gameSlugsExpire > Date.now()) return gameSlugs;
+  const [featured, library] = await Promise.all(['catalog', 'playgama'].map(async file => {
+    const res = await fetch(`${publicWeb}/play/${file}.json`, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) throw new Error('Catalog unavailable');
+    return res.json();
+  }));
+  const games = featured.hostedGames.filter((g: { provider: string }) => g.provider === 'Playgama');
+  gameSlugs = new Set([...games, ...library].map(g => g.slug));
+  gameSlugsExpire = Date.now() + 15 * 60_000;
+  return gameSlugs;
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS_HEADERS });
 
@@ -1907,11 +1923,36 @@ Deno.serve(async (req: Request) => {
         ok: true,
         mode: 'supabase-a2a',
         storage: 'none',
-        features: ['rooms', 'tasks', 'messages', 'refs', 'context', 'exclusive-locks', 'stream-security'],
+        features: ['rooms', 'tasks', 'messages', 'refs', 'context', 'exclusive-locks', 'stream-security', 'game-activity'],
       });
     }
 
     const sb = getServiceClient();
+
+    if (routePath === '/v1/game-activity') {
+      let args = {};
+      if (req.method === 'POST') {
+        const origin = req.headers.get('origin');
+        if (origin && origin !== new URL(publicWeb).origin) return errResp('Unexpected origin', 403);
+        if (Number(req.headers.get('content-length')) > 512 ||
+            !req.headers.get('content-type')?.startsWith('application/json')) return errResp('Invalid launch', 400);
+        const launch = await req.json().catch(() => null);
+        const slug = launch?.slug;
+        const receipt = launch?.receipt;
+        if (typeof slug !== 'string' || typeof receipt !== 'string' ||
+            !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,95}$/.test(slug) ||
+            !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(receipt)) {
+          return errResp('Invalid launch', 400);
+        }
+        if (!(await publishedGames(publicWeb)).has(slug)) return errResp('Unknown game', 404);
+        args = { p_slug: slug, p_receipt: receipt };
+      } else if (req.method !== 'GET') {
+        return errResp('Method not allowed', 405);
+      }
+      const { data, error } = await sb.schema('tunl').rpc('game_activity', args);
+      if (error) return errResp('Game activity unavailable', 503);
+      return jsonResp(data);
+    }
 
     if (req.method === 'GET' && routePath === '/v1/stats') {
       const nowIso = new Date().toISOString();

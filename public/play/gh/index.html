@@ -57,9 +57,6 @@
     <button type="button" class="action" id="copy-link" aria-label="Copy tunl play link" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h12v12H9ZM5 15H3V3h12v2"/></svg>
     </button>
-    <a class="action" id="open-ext" target="_blank" rel="noopener" aria-label="Open on GitHub Pages" hidden>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7M10 14 20 4M10 5H4v15h15v-6"/></svg>
-    </a>
     <button type="button" class="action" id="expand" aria-label="Full screen" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
     </button>
@@ -80,12 +77,12 @@
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4m16 0h-5V4M9 20v-5H4m16 0h-5v5"/></svg>
     </button>
   </div>
-  <script>
+  <script type="module">
+    import { GAME_ALLOW, GAME_SANDBOX } from '../game-frame.mjs';
+
     (() => {
       const GH_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\.github\.io$/i;
       const GH_SHORTHAND_RE = /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9._-]+)(?:\/(.*))?$/i;
-      const ALLOW = 'fullscreen; autoplay; gamepad; accelerometer; gyroscope; clipboard-read; clipboard-write; encrypted-media; picture-in-picture; screen-wake-lock; pointer-lock';
-      const SANDBOX = 'allow-scripts allow-same-origin allow-pointer-lock allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads';
 
       function normalize(raw) {
         let input = String(raw || '').trim();
@@ -125,7 +122,6 @@
       const titleEl = document.getElementById('title');
       const hostEl = document.getElementById('host');
       const copyBtn = document.getElementById('copy-link');
-      const extEl = document.getElementById('open-ext');
       const expand = document.getElementById('expand');
       const exit = document.getElementById('exit');
       const errEl = document.getElementById('gh-err');
@@ -162,8 +158,6 @@
         titleEl.textContent = title;
         hostEl.textContent = u.hostname;
         hostEl.hidden = false;
-        extEl.href = ghUrl;
-        extEl.hidden = false;
         copyBtn.hidden = false;
         launcher.hidden = true;
 
@@ -171,10 +165,10 @@
         stage.classList.add('loading');
         const frame = document.createElement('iframe');
         frame.title = `${title} on GitHub Pages`;
-        frame.allow = ALLOW;
+        frame.allow = GAME_ALLOW;
         frame.allowFullscreen = true;
         frame.referrerPolicy = 'no-referrer';
-        frame.setAttribute('sandbox', SANDBOX);
+        frame.setAttribute('sandbox', GAME_SANDBOX);
         frame.setAttribute('fetchpriority', 'high');
         frame.addEventListener('load', () => stage.classList.remove('loading'), { once: true });
         frame.src = ghUrl;

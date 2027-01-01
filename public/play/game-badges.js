@@ -1,50 +1,132 @@
-// Decorative counters for game shortcuts. These never feed play counts or sorting.
-(() => {
-  const group = document.querySelector('[data-game-row]');
-  if (!group) return;
+import { playgamaUrl } from './playgama.mjs';
+import { launchLabel, newLaunch, summarizeActivity } from './game-activity.mjs';
 
-  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+// GitHub Pages and the relay deploy independently. Only send launches once
+// the production relay advertises this feature. The Node preview has its own API.
+async function activityUrl() {
+  if (location.hostname !== 'tunl.ac') return '/a2a/v1/game-activity';
+  const { DEFAULT_COORD_API_BASE } = await import('../live/runtime-config.js');
+  const res = await fetch(`${DEFAULT_COORD_API_BASE}/v1/health`, {
+    credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout?.(6000),
+  });
+  if (!res.ok || !(await res.json()).features?.includes('game-activity')) return null;
+  return `${DEFAULT_COORD_API_BASE}/v1/game-activity`;
+}
+const activityReady = activityUrl().catch(() => null);
+
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+let totals = new Map();
+let day = '';
+let lastUpdate = 0;
+let requestNumber = 0;
+let applied = 0;
+
+function paintBadges() {
+  for (const tile of document.querySelectorAll('a[data-game], [data-activity]')) {
+    const slug = tile.dataset.activity || tile.dataset.game;
+    if (!tile.dataset.activity && tile.dataset.embed?.split('?')[0] !== playgamaUrl(slug)) continue;
+    const link = tile.matches('a') ? tile : tile.querySelector('a.game-banner');
+    if (!link) continue;
+    const item = totals.get(slug);
+    let badge = tile.querySelector(':scope > .t-badge');
+    if (!item) {
+      if (badge) {
+        badge.remove();
+        link.removeAttribute('aria-description');
+        link.title = link.dataset.badgeTitle || '';
+      }
+      continue;
+    }
+    const marker = item.leader ? '#1' : item.trending ? '🔥' : '';
+    const previous = Number(badge?.dataset.count);
+    if (previous === item.count && badge.dataset.marker === marker) continue;
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 't-badge';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.innerHTML = '<span class="t-badge-dot"></span><span class="t-badge-mark"></span>';
+      tile.append(badge);
+      link.dataset.badgeTitle = link.title;
+    }
+    badge.dataset.count = String(item.count);
+    badge.dataset.marker = marker;
+    const dot = badge.firstElementChild;
+    dot.textContent = launchLabel(item.count);
+    dot.classList.toggle('compact', dot.textContent.length > 3);
+    badge.lastElementChild.textContent = marker;
+    const note = item.leader ? ' · Most launched today' : item.trending ? ' · Trending' : '';
+    const description = `${item.count.toLocaleString()} ${item.count === 1 ? 'launch' : 'launches'} today on Tunl (UTC)${note}`;
+    link.setAttribute('aria-description', description);
+    link.title = [link.dataset.badgeTitle, description].filter(Boolean).join(' · ');
+    if (item.count > previous && !reducedMotion.matches) {
+      dot.animate?.([{ transform: 'scale(.86)' }, { transform: 'scale(1.12)' }, { transform: 'scale(1)' }], { duration: 260 });
+    }
+  }
+}
+
+export function watchBadges(group) {
+  const observer = new MutationObserver(paintBadges);
+  observer.observe(group, { childList: true });
+  paintBadges();
+  return () => observer.disconnect();
+}
+
+async function updateActivity(slug) {
+  const request = ++requestNumber;
+  try {
+    const endpoint = await activityReady;
+    if (!endpoint) return;
+    const launch = slug && newLaunch(slug);
+    if (slug && !launch) return;
+    const response = await fetch(endpoint, {
+      cache: 'no-store',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout?.(10000),
+      ...(launch && {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(launch), keepalive: true,
+      }),
+    });
+    if (!response.ok) return;
+    const snapshot = await response.json();
+    if (request < applied || !snapshot?.counts || !/^\d{4}-\d{2}-\d{2}$/.test(snapshot.day)) return;
+    applied = request;
+    day = snapshot.day;
+    lastUpdate = Date.now();
+    totals = summarizeActivity(snapshot);
+    paintBadges();
+  } catch { /* Launching a game never depends on analytics. */ }
+}
+
+export function recordLaunch(meta) {
+  const base = playgamaUrl(meta.slug);
+  if (!base || meta.embed?.split('?')[0] !== base || !crypto.randomUUID) return;
+  updateActivity(meta.slug);
+}
+
+function refresh() {
+  if (document.hidden) return;
+  if (day !== new Date().toISOString().slice(0, 10) || Date.now() - lastUpdate > 120000) {
+    totals.clear();
+    paintBadges();
+  }
+  updateActivity();
+}
+
+const row = document.querySelector('[data-game-row]');
+if (row) watchBadges(row);
+document.addEventListener('visibilitychange', refresh);
+setInterval(refresh, 60000);
+refresh();
+
+(() => {
+  const group = row;
+  if (!group) return;
+  const reduced = reducedMotion;
   const hover = matchMedia('(hover: hover)');
   const rotationMs = 8000;
   let rotateAfter = performance.now() + rotationMs;
-  let start = Date.now();
-  try {
-    const key = 'tunl.gameBadgeStart';
-    start = Number(sessionStorage.getItem(key)) || start;
-    sessionStorage.setItem(key, String(start));
-  } catch { /* Storage is optional for the local gallery. */ }
-
-  // Each slug has its own starting number and pace, even after a filter or page change.
-  function update() {
-    if (document.hidden || document.querySelector('dialog[open]')) return;
-    const elapsed = Math.max(0, Date.now() - start);
-    for (const tile of document.querySelectorAll('[data-game]')) {
-      let dot = tile.querySelector('.t-badge-dot');
-      const fresh = !dot;
-      if (fresh) {
-        const badge = document.createElement('span');
-        badge.className = 't-badge';
-        badge.setAttribute('aria-hidden', 'true');
-        dot = document.createElement('span');
-        dot.className = 't-badge-dot';
-        badge.append(dot);
-        tile.append(badge);
-        badge.dataset.open = 'true';
-      }
-      const seed = [...tile.dataset.game].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
-      const value = 1 + seed % 10 + Math.floor(elapsed / (2200 + seed % 7 * 340));
-      const label = String(value);
-      if (dot.textContent === label) continue;
-      dot.textContent = label;
-      dot.classList.toggle('compact', label.length > 3);
-      if (!fresh && !reduced.matches) {
-        dot.animate([{ transform: 'scale(.78)' }, { transform: 'scale(1)' }], {
-          duration: 400, easing: 'cubic-bezier(.34, 1.36, .64, 1)',
-        });
-      }
-    }
-  }
-
   function rotate() {
     if (document.hidden || reduced.matches || group.dataset.gameRow === 'fixed' ||
         performance.now() < rotateAfter || group.matches(':focus-within, :active') ||
@@ -83,10 +165,6 @@
   for (const event of ['pointerdown', 'focusin', 'scroll']) {
     document.addEventListener(event, postpone, { capture: true, passive: true });
   }
-  document.addEventListener('visibilitychange', () => { postpone(); update(); });
-  // Directory results can be replaced by search, filters, or a relay refresh.
-  new MutationObserver(update).observe(group, { childList: true });
-  update();
-  setInterval(update, 1000);
+  document.addEventListener('visibilitychange', postpone);
   setInterval(rotate, 1000);
 })();

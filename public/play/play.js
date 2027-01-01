@@ -421,10 +421,11 @@ function renderGame(it) {
     : `${icon(it.provider === 'GitHub Pages' ? 'links' : (CATEGORY_ICONS[it.category] || 'cube'))}${it.provider ? `<span class="gh-label">${title}</span>` : ''}`;
 
   const game = it.provider && !it.userGh && !it.imported ? `data-game="${esc(it.slug)}"` : '';
+  const activity = it.provider === 'Playgama' ? `data-activity="${esc(it.slug)}"` : '';
   const instantAttrs = it.embedUrl
     ? ` data-slug="${esc(it.slug)}" data-embed="${esc(it.embedUrl)}" data-external="${esc(it.externalUrl || it.playgamaUrl || it.embedUrl)}" data-share="${url}" data-title="${title}" data-icon="${esc(it.icon || '')}" data-screen="${esc(it.screen || '')}"`
     : '';
-  return `<article ${game} class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
+  return `<article ${game} ${activity} class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
     <a class="game-banner${it.provider ? ' hosted-banner' : ''}" href="${url}" ${tracking}${instantAttrs}
         aria-label="Play ${title}, ${esc(context)}" style="background:${pickBannerBg(it.slug || it.room)}">
       ${image}

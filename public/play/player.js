@@ -1,5 +1,6 @@
 // Shared by the in-page player and direct /play/<slug>/ links.
-import { gameMeta, loadPlaygamaGames, playgamaUrl, popularGames } from './playgama.mjs';
+import { gameMeta, homeGames, loadPlaygamaGames, playgamaUrl, popularGames } from './playgama.mjs';
+import { recordLaunch, watchBadges } from './game-badges.js';
 
 function currentDevice() {
   if (/android/i.test(navigator.userAgent)) return 'android';
@@ -23,7 +24,80 @@ async function suggestions(clid) {
   }
 }
 
+function gameLink(game) {
+  const link = document.createElement('a');
+  link.className = 'pg-tile';
+  link.href = game.shareUrl;
+  link.title = game.title;
+  link.setAttribute('aria-label', `Play ${game.title}`);
+  const img = document.createElement('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  img.addEventListener('error', () => { img.replaceWith(game.title.slice(0, 2)); }, { once: true });
+  if (game.icon || game.screen) {
+    img.src = game.icon || game.screen;
+    link.append(img);
+  } else {
+    link.textContent = game.title.slice(0, 2);
+  }
+  return link;
+}
+
+// Only fetch the full catalog if the landing grid is shown. Add a few rows
+// ahead of the scroll position instead of building thousands of links on boot.
+export function mountHomeGames(grid) {
+  const featured = new Set(Array.from(grid.children, link => link.dataset.game));
+  const source = grid.querySelector('a[data-embed*="?clid="]');
+  const clid = source ? new URL(source.dataset.embed).searchParams.get('clid') : '';
+  const batchSize = 48;
+  let games;
+  let cursor = 0;
+  const more = 'IntersectionObserver' in window && new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    more.disconnect();
+    appendBatch();
+  }, { root: grid, rootMargin: '0px 0px 160px' });
+
+  async function appendBatch() {
+    if (!games) {
+      try {
+        games = homeGames(await loadPlaygamaGames(), currentDevice(), featured);
+      } catch {
+        // Keep the featured links usable when the catalog is offline.
+        return;
+      }
+    }
+    const chunk = document.createDocumentFragment();
+    for (const item of games.slice(cursor, cursor + batchSize)) {
+      const game = gameMeta(item, clid);
+      if (!game) continue;
+      const link = gameLink(game);
+      Object.assign(link.dataset, {
+        game: game.slug, embed: game.embed, title: game.title, screen: game.screen, icon: game.icon,
+      });
+      chunk.append(link);
+    }
+    grid.append(chunk);
+    cursor += batchSize;
+    if (cursor >= games.length) return;
+    if (more) more.observe(grid.lastElementChild);
+    else grid.addEventListener('scroll', onScroll, { passive: true });
+  }
+
+  function onScroll() {
+    if (grid.scrollTop + grid.clientHeight + 160 < grid.scrollHeight) return;
+    grid.removeEventListener('scroll', onScroll);
+    appendBatch();
+  }
+
+  if (more && grid.lastElementChild) more.observe(grid.lastElementChild);
+  else appendBatch();
+}
+
 export function mountDock(dock, initial, switchGame) {
+  const stopBadges = watchBadges(dock);
+  recordLaunch(initial);
   let current = initial;
   let previous = null;
   let timer;
@@ -39,26 +113,12 @@ export function mountDock(dock, initial, switchGame) {
   }
 
   function tile(game) {
-    const link = document.createElement('a');
-    link.className = 'pg-tile';
-    link.href = game.shareUrl;
-    link.title = game.title;
-    link.setAttribute('aria-label', `Play ${game.title}`);
-    const img = document.createElement('img');
-    img.alt = '';
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.addEventListener('error', () => { img.replaceWith(game.title.slice(0, 2)); }, { once: true });
-    if (game.icon || game.screen) {
-      img.src = game.icon || game.screen;
-      link.append(img);
-    } else {
-      link.textContent = game.title.slice(0, 2);
-    }
+    const link = gameLink(game);
     link.addEventListener('click', event => {
       if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
       event.preventDefault();
       if (!switchGame(game)) return;
+      recordLaunch(game);
       // Keep the last game in the exact slot that was tapped for a quick return.
       const returning = tile(current);
       previous = current;
@@ -69,6 +129,7 @@ export function mountDock(dock, initial, switchGame) {
       postpone();
     });
     link.dataset.slug = game.slug;
+    if (game.embed?.split('?')[0] === playgamaUrl(game.slug)) link.dataset.activity = game.slug;
     return link;
   }
 
@@ -104,6 +165,7 @@ export function mountDock(dock, initial, switchGame) {
 
   return () => {
     disposed = true;
+    stopBadges();
     clearInterval(timer);
     listeners.abort();
     dock.replaceChildren();

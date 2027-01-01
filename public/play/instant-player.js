@@ -1,35 +1,10 @@
+import { GAME_ALLOW, GAME_SANDBOX } from './game-frame.mjs';
 import { isPartnerExport } from './playgama.mjs';
-import { mountDock } from './player.js';
+import { mountDock, mountHomeGames } from './player.js';
 
 // Instant in-page game player for tunl.ac (homepage + /play/ catalog).
 // Supports Playgama embeds and GitHub Pages (*.github.io) game links with 1-tap launch.
 (() => {
-  const ALLOW = [
-    'fullscreen',
-    'autoplay',
-    'gamepad',
-    'accelerometer',
-    'gyroscope',
-    'clipboard-read',
-    'clipboard-write',
-    'encrypted-media',
-    'picture-in-picture',
-    'screen-wake-lock',
-    'pointer-lock',
-  ].join('; ');
-
-  // Omitting allow-top-navigation prevents embedded third-party GitHub Pages games from hijacking tunl.ac.
-  const EXTERNAL_SANDBOX = [
-    'allow-scripts',
-    'allow-same-origin',
-    'allow-pointer-lock',
-    'allow-forms',
-    'allow-popups',
-    'allow-popups-to-escape-sandbox',
-    'allow-modals',
-    'allow-downloads',
-  ].join(' ');
-
   const GH_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\.github\.io$/i;
   const GH_SHORTHAND_RE = /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9._-]+)(?:\/(.*))?$/i;
 
@@ -130,7 +105,14 @@ import { mountDock } from './player.js';
 
   function ensureDialog() {
     if (dialog) return dialog;
-    dialog = document.createElement('dialog');
+    dialog = document.createElement(supportsDialog ? 'dialog' : 'div');
+    if (!supportsDialog) {
+      dialog.setAttribute('role', 'dialog');
+      dialog.setAttribute('aria-modal', 'true');
+      window.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closePlayer(true);
+      });
+    }
     dialog.id = 'pg-instant-player';
     dialog.className = 'pg-player';
     dialog.innerHTML = `
@@ -145,12 +127,13 @@ import { mountDock } from './player.js';
   }
 
   function closePlayer(popHistory) {
-    if (!dialog?.open) return;
+    if (!dialog?.hasAttribute('open')) return;
     unmountDock?.();
     dialog.querySelector('iframe')?.remove();
     document.body.classList.remove('pg-playing');
     document.title = originalTitle;
-    dialog.close();
+    if (supportsDialog) dialog.close();
+    else dialog.removeAttribute('open');
     if (popHistory && pushedHistory && history.state?.pgInstant) history.back();
     pushedHistory = false;
   }
@@ -196,11 +179,11 @@ import { mountDock } from './player.js';
     backdrop.style.backgroundImage = meta.screen ? `url("${meta.screen.replaceAll('"', '%22')}")` : '';
     const frame = document.createElement('iframe');
     frame.title = title;
-    frame.allow = ALLOW;
+    frame.allow = GAME_ALLOW;
     frame.allowFullscreen = true;
     frame.setAttribute('fetchpriority', 'high');
     frame.referrerPolicy = info.kind === 'github' ? 'no-referrer' : 'origin';
-    if (info.kind !== 'playgama') frame.setAttribute('sandbox', EXTERNAL_SANDBOX);
+    frame.setAttribute('sandbox', GAME_SANDBOX);
     frame.src = info.url;
     // Unload the previous game, including its sound, before starting the next.
     stage.querySelector('iframe')?.remove();
@@ -227,15 +210,12 @@ import { mountDock } from './player.js';
   function openGame(meta) {
     const info = classifyEmbed(meta?.embed || '');
     if (!info) return false;
-    if (!supportsDialog) {
-      location.href = info.kind === 'github' ? buildGhShareUrl(info.url) : info.url;
-      return true;
-    }
     const dlg = ensureDialog();
     mountFrame(dlg, meta);
     attachDock(dlg, meta);
     document.body.classList.add('pg-playing');
-    if (!dlg.open) dlg.showModal();
+    if (!supportsDialog) dlg.setAttribute('open', '');
+    else if (!dlg.open) dlg.showModal();
 
     try {
       if (location.protocol !== 'file:') {
@@ -248,6 +228,20 @@ import { mountDock } from './player.js';
       }
     } catch { /* History is optional. */ }
     return true;
+  }
+
+  const homeGrid = document.querySelector('#onboarding-gate .more-games');
+  if (homeGrid) {
+    mountHomeGames(homeGrid);
+    // The map currently listens for window resizes. Entering Studio removes
+    // the grid and enlarges the map without resizing the browser window.
+    const map = document.getElementById('world-stage');
+    if (map && 'ResizeObserver' in window) {
+      new ResizeObserver(() => {
+        const canvas = map.querySelector('canvas');
+        if (canvas && canvas.clientHeight !== map.clientHeight) window.dispatchEvent(new Event('resize'));
+      }).observe(map);
+    }
   }
 
   // Generated featured pages start the initial iframe in HTML, before JS loads.
@@ -278,7 +272,7 @@ import { mountDock } from './player.js';
   });
 
   window.addEventListener('popstate', () => {
-    if (dialog?.open && !history.state?.pgInstant) {
+    if (dialog?.hasAttribute('open') && !history.state?.pgInstant) {
       closePlayer(false);
     }
   });

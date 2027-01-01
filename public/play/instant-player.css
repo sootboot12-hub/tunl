@@ -18,6 +18,9 @@ body.pg-playing > main { visibility: hidden; }
   background: #07070b;
   color: #f3f4f8;
 }
+/* Non-dialog browsers use the same contained player above the host UI. */
+div#pg-instant-player:not([open]) { display: none; }
+div#pg-instant-player[open] { z-index: 2147483647; }
 .pg-player[open], #pg-standalone {
   display: flex;
   flex-direction: column;

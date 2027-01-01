@@ -87,12 +87,29 @@ function serveFile(res, filePath, contentTypeOverride) {
   });
 }
 
-const server = http.createServer((req, res) => {
+let activity;
+const server = http.createServer(async (req, res) => {
   const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
   const pathname = decodeURIComponent(parsedUrl.pathname);
 
   if (req.method === 'GET' && pathname === '/api/health') {
     return sendJson(res, 200, { ok: true });
+  }
+
+  if (pathname === '/a2a/v1/game-activity') {
+    activity ??= require('./scripts/game-activity.cjs').previewActivity(PUBLIC_DIR);
+    if (req.method === 'GET') return sendJson(res, 200, activity());
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+    try {
+      let body = '';
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 512) return sendJson(res, 413, { error: 'Launch too large' });
+      }
+      const snapshot = activity(JSON.parse(body));
+      if (snapshot) return sendJson(res, 200, snapshot);
+    } catch { /* Malformed request. */ }
+    return sendJson(res, 400, { error: 'Invalid launch' });
   }
 
   // Mirror GitHub Pages root copies of SKILL.md, tunl.mjs, and /skills/*
