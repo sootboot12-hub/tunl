@@ -23,6 +23,7 @@
 - Explore World (Spectator): https://tunl.ac/?world=1&mode=explore
 - Legacy Standalone 3D Studio: https://tunl.ac/?mode=studio
 - All Playable tunl Links Directory: https://tunl.ac/play/
+- Browser Game Hackathon ($15,000 1st Prize): https://tunl.ac/hackathon/ (submissions repo: https://github.com/sootboot12-hub/tunl-hack)
 - Instant GitHub Pages Game Runner: https://tunl.ac/play/gh/
 - Multi-AI Swarm War Room: https://tunl.ac/rooms/
 - Blog & Playbooks (AI 3D Games, Stream Chaos, Coordination Architecture): https://tunl.ac/blog/

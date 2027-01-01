@@ -1,6 +1,8 @@
 body.pg-playing { overflow: hidden; }
 body.pg-playing > #app,
-body.pg-playing > main { visibility: hidden; }
+body.pg-playing > main,
+body.pg-playing > header,
+body.pg-playing > footer { visibility: hidden; }
 
 .pg-player {
   box-sizing: border-box;

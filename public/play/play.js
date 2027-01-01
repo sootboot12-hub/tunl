@@ -555,8 +555,12 @@ function directoryGame(game, clid) {
   };
 }
 
+const HACKATHON_SUBMISSIONS_URL = 'https://raw.githubusercontent.com/sootboot12-hub/tunl-hack/main/submissions.json';
+
 async function loadCatalog(refresh = false) {
   const library = loadPlaygamaGames(refresh).catch(() => null);
+  const hackPromise = fetch(HACKATHON_SUBMISSIONS_URL, { cache: 'no-cache' })
+    .then((r) => r.ok ? r.json() : null).catch(() => null);
   const catalog = await fetch('./catalog.json', { cache: 'no-cache' })
     .then((r) => r.ok ? r.json() : null).catch(() => null);
   const clid = String(catalog?.playgamaClid || '').trim();
@@ -592,6 +596,37 @@ async function loadCatalog(refresh = false) {
       })
       .filter(Boolean);
   }
+  const hackData = await hackPromise;
+  if (Array.isArray(hackData?.games)) {
+    const seenSlugs = new Set(state.hostedGames.map((g) => g.slug));
+    const seenEmbeds = new Set(state.hostedGames.map((g) => g.embedUrl));
+    for (const game of hackData.games) {
+      const slug = String(game?.slug || '').trim().toLowerCase();
+      const embedUrl = normalizeGhUrl(game?.url || '') || '';
+      if (!/^[a-z0-9-]+$/.test(slug) || !embedUrl || seenSlugs.has(slug) || seenEmbeds.has(embedUrl)) continue;
+      const added = Date.parse(game.submittedAt) || 0;
+      const externalUrl = /^https:\/\/github\.com\//i.test(game?.sourceUrl || '') ? game.sourceUrl : embedUrl;
+      state.hostedGames.push({
+        slug,
+        title: cleanText(game.title || slug, 80),
+        creator: cleanText(game.creator || 'Creator', 40),
+        provider: 'GitHub Pages',
+        description: cleanText(game.description || '', 240),
+        category: normalizeCategory(game.category),
+        screen: /^https:\/\//i.test(game.screen || '') ? game.screen : '',
+        icon: /^https:\/\//i.test(game.icon || '') ? game.icon : '',
+        multiplayer: Boolean(game.multiplayer),
+        tags: parseTags([...(Array.isArray(game.tags) ? game.tags : []), 'hackathon']),
+        playUrl: new URL(`/play/gh/?url=${encodeURIComponent(embedUrl)}`, location.origin).href,
+        embedUrl,
+        externalUrl,
+        is_live: false, verified: false, has_snapshot: false, isMine: false,
+        players_online: 0, plays: 0, created_at_ms: added, updated_at_ms: added,
+      });
+      seenSlugs.add(slug);
+      seenEmbeds.add(embedUrl);
+    }
+  }
   render();
   const games = await library;
   if (games) {
@@ -605,7 +640,7 @@ async function loadCatalog(refresh = false) {
 function launchSharedGame() {
   const slug = initParams.get('game');
   if (!slug || initParams.has('gh') || document.querySelector('#pg-instant-player[open]')) return;
-  const game = [...state.hostedGames, ...state.library].find(g => g.slug === slug && g.provider === 'Playgama');
+  const game = [...state.hostedGames, ...state.library].find(g => g.slug === slug && (g.provider === 'Playgama' || g.provider === 'GitHub Pages'));
   if (!game) {
     $('library-status').textContent = 'This game is unavailable. Choose another game below.';
     return;

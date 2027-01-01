@@ -37,4 +37,5 @@
   <symbol id="new" viewBox="0 0 24 24"><path d="M4 5h16v16H4Zm4-3v6m8-6v6M4 10h16m-8 3v5m-2.5-2.5h5" /></symbol>
   <symbol id="verified" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM7 12l3 3 7-7" /></symbol>
   <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z" /></symbol>
+  <symbol id="trophy" viewBox="0 0 24 24"><path d="M6 9H4a2 2 0 0 1-2-2V5h4M18 9h2a2 2 0 0 0 2-2V5h-4M6 4h12v6a6 6 0 0 1-12 0ZM12 16v4M8 20h8" /></symbol>
 </svg>

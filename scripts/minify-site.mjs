@@ -38,6 +38,8 @@ const targets = [
   'play/game-badges.css',
   'play/playgama.mjs',
   'play/instant-player.css',
+  'hackathon/hackathon.js',
+  'hackathon/hackathon.css',
 ];
 
 let totalBefore = 0;

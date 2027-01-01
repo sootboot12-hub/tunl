@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MJZBX3P4"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#9147ff" />
+  <title>tunl Hackathon — $15,000 1st Prize · Build a Browser Game | tunl.ac</title>
+  <meta name="description" content="Build a browser game, host it on GitHub Pages, and open a PR on sootboot12-hub/tunl-hack. 1st Prize: $15,000. Merged games launch live inside tunl.ac's instant iframe player." />
+  <link rel="canonical" href="https://tunl.ac/hackathon/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:url" content="https://tunl.ac/hackathon/" />
+  <meta property="og:title" content="tunl Hackathon — $15,000 1st Prize · Build a Browser Game" />
+  <meta property="og:description" content="Create a browser game, host it on GitHub Pages, and open a PR on tunl-hack. Merged games go live on tunl.ac." />
+  <meta property="og:image" content="https://tunl.ac/og-image.jpg?v=2" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="tunl Hackathon — $15,000 1st Prize" />
+  <meta name="twitter:description" content="Create a browser game, host on GitHub Pages, open a PR on tunl-hack. Merged games launch live on tunl.ac." />
+  <meta name="twitter:image" content="https://tunl.ac/og-image.jpg?v=2" />
+  <link rel="manifest" href="../manifest.webmanifest" />
+  <link rel="icon" href="../favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" href="../icons/icon.svg?v=2" type="image/svg+xml" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32x32.png?v=2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png?v=2" />
+  <link rel="stylesheet" href="../blog/blog.css" />
+  <link rel="stylesheet" href="../play/game-badges.css?v=2" />
+  <link rel="stylesheet" href="../play/instant-player.css?v=4" />
+  <link rel="stylesheet" href="./hackathon.css?v=1" />
+  <script type="module" src="../play/instant-player.js?v=6"></script>
+</head>
+<body>
+  <header class="blog-nav">
+    <div class="blog-nav-inner">
+      <a class="blog-brand" href="../">
+        <img src="../icons/icon.svg" alt="" width="28" height="28" />
+        <span>tunl.ac</span>
+        <span class="blog-brand-tag">Hackathon</span>
+      </a>
+      <nav class="blog-nav-links" aria-label="Site navigation">
+        <a class="nav-link" href="../play/">Games</a>
+        <a class="nav-link hide-sm" href="../rooms/">Rooms</a>
+        <a class="nav-link hide-sm" href="../blog/">Blog</a>
+        <a class="btn-cta" href="https://github.com/sootboot12-hub/tunl-hack" target="_blank" rel="noopener">Submit PR →</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="hack-wrap">
+    <!-- Hero & $15,000 Prize -->
+    <section class="hack-hero">
+      <div class="hack-kicker">
+        <span class="live-pulse" aria-hidden="true"></span>
+        <span>Open for Submissions · GitHub Pages</span>
+      </div>
+      <h1>Build a Browser Game.<br />Win <span class="gold-txt">$15,000</span>.</h1>
+      <p class="hack-lead">
+        Create any HTML5 or WebGL game, host it on <strong>GitHub Pages</strong>, and open a Pull Request on
+        <code>sootboot12-hub/tunl-hack</code>. Every merged game goes live inside <strong>tunl.ac</strong> in our instant full-viewport iframe player.
+      </p>
+
+      <div class="prize-stage" aria-label="Hackathon prizes">
+        <div class="prize-card prize-first">
+          <div class="prize-badge">🥇 1st Place Grand Prize</div>
+          <div class="prize-amount">$15,000</div>
+          <p class="prize-note">Awarded to the #1 overall browser game merged through <code>tunl-hack</code>.</p>
+        </div>
+        <div class="prize-card prize-merged">
+          <div class="prize-badge">🚀 Every Merged Game</div>
+          <div class="prize-sub">Live on tunl.ac</div>
+          <p class="prize-note">Published inside tunl's instant sandboxed iframe player alongside 3,300+ browser games, with full creator credit and a direct link to your GitHub repo.</p>
+        </div>
+      </div>
+
+      <div class="hero-actions">
+        <a class="btn-cta btn-lg" href="#submit-builder">Build Your Submission PR →</a>
+        <a class="btn-ghost btn-lg" href="https://github.com/sootboot12-hub/tunl-hack" target="_blank" rel="noopener">View tunl-hack Repo ↗</a>
+        <a class="btn-ghost btn-lg" href="#showcase">Play Submitted Games</a>
+      </div>
+    </section>
+
+    <!-- Live Playable Submissions Grid (Playgama-style instant iframes) -->
+    <section id="showcase" class="hack-section" aria-labelledby="showcase-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="showcase-heading">Submitted Games</h2>
+          <p id="showcase-sub" class="section-sub">Loading merged submissions from <code>sootboot12-hub/tunl-hack</code>...</p>
+        </div>
+        <div class="showcase-controls">
+          <input id="hack-search" type="search" placeholder="Filter submissions..." aria-label="Filter submitted games" autocomplete="off" />
+          <button type="button" id="hack-refresh" class="btn-ghost btn-sm">Refresh</button>
+        </div>
+      </div>
+
+      <div id="hack-cats" class="hack-cats" role="group" aria-label="Filter by category"></div>
+      <div id="hack-games" class="hack-grid" aria-live="polite"></div>
+    </section>
+
+    <!-- 3-Step Flow -->
+    <section class="hack-section" aria-labelledby="steps-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="steps-heading">How to Enter</h2>
+          <p class="section-sub">Zero backend required — just static files on GitHub Pages and one JSON Pull Request.</p>
+        </div>
+      </div>
+      <ol class="steps-grid">
+        <li class="step-card">
+          <span class="step-num">01</span>
+          <h3>Create &amp; Host on GitHub Pages</h3>
+          <p>Build an HTML5, Canvas, WebGL, or Three.js game (solo, team, or AI-assisted). Push it to GitHub and enable <strong>GitHub Pages</strong> so it runs at <code>https://&lt;user&gt;.github.io/&lt;repo&gt;/</code>.</p>
+        </li>
+        <li class="step-card">
+          <span class="step-num">02</span>
+          <h3>Open a PR on <code>tunl-hack</code></h3>
+          <p>Add one file <code>submissions/&lt;slug&gt;.json</code> via Pull Request to <a href="https://github.com/sootboot12-hub/tunl-hack" target="_blank" rel="noopener">sootboot12-hub/tunl-hack</a>. Automated CI verifies your live URL and iframe headers.</p>
+        </li>
+        <li class="step-card">
+          <span class="step-num">03</span>
+          <h3>Merged Live into tunl.ac</h3>
+          <p>Once merged, your game appears automatically right here and in tunl's main game catalog — playable in 1 click inside the same full-viewport iframe player as Playgama games.</p>
+        </li>
+      </ol>
+    </section>
+
+    <!-- Interactive Live Iframe Tester + 1-Click GitHub PR Generator -->
+    <section id="submit-builder" class="hack-section" aria-labelledby="builder-heading">
+      <div class="section-head">
+        <div>
+          <h2 id="builder-heading">Test in Iframe &amp; Generate Your PR</h2>
+          <p class="section-sub">Preview your GitHub Pages game inside tunl's exact iframe sandbox, then open a pre-filled PR on <code>tunl-hack</code>.</p>
+        </div>
+      </div>
+
+      <div class="builder-grid">
+        <form id="pr-form" class="builder-card" novalidate>
+          <div class="field">
+            <label for="f-url">GitHub Pages URL <span class="req">*</span></label>
+            <input id="f-url" type="url" inputmode="url" placeholder="https://username.github.io/my-game/ or username/my-game" required />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="f-title">Game Title <span class="req">*</span></label>
+              <input id="f-title" type="text" maxlength="80" placeholder="Neon Drift" required />
+            </div>
+            <div class="field">
+              <label for="f-slug">Slug <span class="req">*</span></label>
+              <input id="f-slug" type="text" maxlength="60" placeholder="neon-drift" required />
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="f-category">Category <span class="req">*</span></label>
+              <select id="f-category">
+                <option value="Shooter">Shooter</option>
+                <option value="Arena &amp; PvP">Arena &amp; PvP</option>
+                <option value="Racing &amp; Drift">Racing &amp; Drift</option>
+                <option value="Parkour &amp; Rage">Parkour &amp; Rage</option>
+                <option value="Puzzle">Puzzle</option>
+                <option value="Sandbox &amp; World">Sandbox &amp; World</option>
+                <option value="Co-op &amp; Party">Co-op &amp; Party</option>
+                <option value="Showcase &amp; 3D" selected>Showcase &amp; 3D</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="f-creator">GitHub Username</label>
+              <input id="f-creator" type="text" maxlength="40" placeholder="Auto-filled from URL" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="f-desc">Short Description <span class="req">*</span></label>
+            <input id="f-desc" type="text" maxlength="240" placeholder="1-2 sentences describing gameplay and controls." required />
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="f-screen">Screenshot URL <span class="opt">(optional 16:9)</span></label>
+              <input id="f-screen" type="url" placeholder="https://user.github.io/game/screen.png" />
+            </div>
+            <div class="field">
+              <label for="f-icon">Icon URL <span class="opt">(optional square)</span></label>
+              <input id="f-icon" type="url" placeholder="https://user.github.io/game/icon.png" />
+            </div>
+          </div>
+
+          <label class="check-line">
+            <input id="f-mp" type="checkbox" />
+            <span>Multiplayer game</span>
+          </label>
+
+          <div id="form-error" class="form-error hidden" role="alert"></div>
+
+          <div class="builder-actions">
+            <button type="button" id="btn-test-iframe" class="btn-ghost">▶ Test in Iframe Player</button>
+            <button type="submit" id="btn-open-pr" class="btn-cta">Open Pre-Filled PR on GitHub →</button>
+          </div>
+        </form>
+
+        <div class="builder-card preview-card">
+          <div class="preview-head">
+            <span id="json-filename" class="mono">submissions/my-game.json</span>
+            <button type="button" id="btn-copy-json" class="btn-ghost btn-sm">Copy JSON</button>
+          </div>
+          <pre id="json-preview" class="json-pre"></pre>
+          <div class="rules-box">
+            <h3>Submission Checklist</h3>
+            <ul>
+              <li>Hosted live on HTTPS GitHub Pages (<code>https://&lt;user&gt;.github.io/...</code>)</li>
+              <li>Use relative asset paths (<code>./game.js</code>) so project sites load cleanly</li>
+              <li>Runs cleanly inside tunl's sandboxed iframe (<code>allow-scripts allow-same-origin allow-pointer-lock allow-forms</code>)</li>
+              <li>No frame-busting (<code>top.location</code>) and no blocking <code>X-Frame-Options</code></li>
+              <li>Instant browser play on desktop and/or mobile — zero downloads</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="blog-footer">
+    <div class="blog-footer-inner">
+      <span>© 2027 tunl.ac — Browser Game Hackathon ($15,000 1st Prize)</span>
+      <div class="blog-footer-links">
+        <a href="../">3D World</a>
+        <a href="../play/">All Games</a>
+        <a href="https://github.com/sootboot12-hub/tunl-hack" target="_blank" rel="noopener">tunl-hack Repo</a>
+        <a href="../rooms/">Rooms</a>
+        <a href="../blog/">Blog</a>
+        <a href="../terms/">Terms</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="../contact/">Contact</a>
+      </div>
+    </div>
+  </footer>
+
+  <div id="hack-toast" class="hack-toast hidden" role="status"></div>
+  <script type="module" src="./hackathon.js?v=1"></script>
+</body>
+</html>

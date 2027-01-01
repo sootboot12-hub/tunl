@@ -13,6 +13,7 @@
     "dev": "node server.js",
     "build:vendor": "node scripts/build-three-vendor.mjs",
     "sync:playgama": "node scripts/sync-playgama.mjs",
+    "sync:hackathon": "node scripts/sync-hackathon.mjs",
     "test:playgama": "node --test scripts/playgama.test.mjs",
     "build:play": "node scripts/build-play.mjs",
     "build:blog": "node scripts/build-blog.mjs"
