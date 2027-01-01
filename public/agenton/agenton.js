@@ -3,13 +3,7 @@ const SUBMISSIONS_URL = `https://raw.githubusercontent.com/${HACK_REPO}/main/sub
 const GH_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\.github\.io$/i;
 const GH_SHORTHAND_RE = /^([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)\/([a-z0-9._-]+)(?:\/(.*))?$/i;
 const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-
-const BANNER_PALETTES = [
-  'radial-gradient(240px 140px at 18% 15%, rgba(145, 71, 255, 0.58), transparent 72%), radial-gradient(220px 140px at 85% 90%, rgba(56, 189, 248, 0.42), transparent 72%), linear-gradient(135deg, #121026, #0a0c17)',
-  'radial-gradient(240px 140px at 20% 20%, rgba(251, 191, 36, 0.46), transparent 72%), radial-gradient(220px 140px at 85% 85%, rgba(145, 71, 255, 0.42), transparent 72%), linear-gradient(135deg, #1d150c, #0a0c17)',
-  'radial-gradient(240px 140px at 20% 15%, rgba(52, 211, 153, 0.48), transparent 72%), radial-gradient(220px 140px at 82% 88%, rgba(56, 189, 248, 0.38), transparent 72%), linear-gradient(135deg, #0b1c1c, #0a0c17)',
-  'radial-gradient(240px 140px at 22% 18%, rgba(244, 63, 94, 0.48), transparent 72%), radial-gradient(220px 140px at 84% 88%, rgba(168, 85, 247, 0.42), transparent 72%), linear-gradient(135deg, #1d0e1a, #0a0c17)',
-];
+const RESERVED_SLUGS = new Set(['gh', 'hackathon', 'agenton']);
 
 const $ = (id) => document.getElementById(id);
 
@@ -20,13 +14,6 @@ function esc(str) {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
-}
-
-function pickBg(seed) {
-  let h = 0;
-  const s = String(seed || 'tunl');
-  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
-  return BANNER_PALETTES[Math.abs(h) % BANNER_PALETTES.length];
 }
 
 function slugify(str) {
@@ -85,7 +72,7 @@ function inferRepoFromPages(ghUrl) {
 
 let toastTimer = null;
 function showToast(msg) {
-  const el = $('hack-toast');
+  const el = $('agenton-toast');
   if (!el) return;
   el.textContent = msg;
   el.classList.remove('hidden');
@@ -102,13 +89,11 @@ async function copyText(text) {
   }
 }
 
-// ---------- Submissions Showcase ----------
-
 const state = {
   games: [],
   category: 'All',
   search: '',
-  loaded: false,
+  loading: true,
   error: '',
 };
 
@@ -140,10 +125,12 @@ function sanitizeGame(raw) {
   };
 }
 
-async function loadSubmissions() {
+async function loadEntries() {
+  state.loading = true;
   state.error = '';
-  const merged = new Map();
+  renderEntries();
 
+  const merged = new Map();
   const [remoteRes, catalogRes] = await Promise.all([
     fetch(`${SUBMISSIONS_URL}?t=${Date.now()}`, { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
@@ -158,7 +145,7 @@ async function loadSubmissions() {
     for (const g of catalogRes.hostedGames) {
       if (g?.provider === 'GitHub Pages' && g?.slug) {
         dedicatedSlugs.add(g.slug);
-        if (Array.isArray(g.tags) && g.tags.includes('hackathon')) {
+        if (Array.isArray(g.tags) && (g.tags.includes('agenton') || g.tags.includes('hackathon'))) {
           const item = sanitizeGame({ ...g, hasDedicatedPage: true });
           if (item) merged.set(item.slug, item);
         }
@@ -172,17 +159,17 @@ async function loadSubmissions() {
       if (item) merged.set(item.slug, item);
     }
   } else if (!catalogRes) {
-    state.error = 'Could not load live submissions right now. Try Refresh in a moment.';
+    state.error = 'Could not load merged entries from GitHub. Select Refresh to try again.';
   }
 
   state.games = [...merged.values()];
-  state.loaded = true;
-  renderShowcase();
+  state.loading = false;
+  renderEntries();
   maybeAutoLaunch();
 }
 
 function renderCategories() {
-  const wrap = $('hack-cats');
+  const wrap = $('entry-cats');
   if (!wrap) return;
   const counts = new Map();
   for (const g of state.games) {
@@ -196,18 +183,18 @@ function renderCategories() {
   wrap.innerHTML = cats
     .map((c) => {
       const count = c === 'All' ? state.games.length : counts.get(c);
-      return `<button type="button" class="cat-chip" data-cat="${esc(c)}" aria-pressed="${c === state.category}">${esc(c)} (${count})</button>`;
+      return `<button type="button" class="cat-btn" data-cat="${esc(c)}" aria-pressed="${c === state.category}">${esc(c)} (${count})</button>`;
     })
     .join('');
 }
 
 function renderCard(g) {
-  const img = g.screen
-    ? `<img class="shot" src="${esc(g.screen)}" alt="" loading="lazy" decoding="async" />${g.icon ? `<img class="cover-icon" src="${esc(g.icon)}" alt="" loading="lazy" decoding="async" />` : ''}`
-    : `<span class="hack-fallback">${esc(g.title)}</span>`;
+  const media = g.screen
+    ? `<img class="shot" src="${esc(g.screen)}" alt="" width="640" height="360" loading="lazy" decoding="async" /><span class="entry-scrim" aria-hidden="true"></span>${g.icon ? `<img class="cover-icon" src="${esc(g.icon)}" alt="" width="40" height="40" loading="lazy" decoding="async" />` : ''}`
+    : `<span class="entry-fallback">${esc(g.slug)}</span>`;
 
-  return `<article class="hack-card" data-slug="${esc(g.slug)}">
-    <a class="hack-thumb"
+  return `<article class="entry-card" data-slug="${esc(g.slug)}">
+    <a class="entry-stage"
        href="${esc(g.shareUrl)}"
        data-slug="${esc(g.slug)}"
        data-embed="${esc(g.url)}"
@@ -216,32 +203,57 @@ function renderCard(g) {
        data-title="${esc(g.title)}"
        data-icon="${esc(g.icon)}"
        data-screen="${esc(g.screen)}"
-       aria-label="Play ${esc(g.title)} by ${esc(g.creator)}"
-       style="background:${pickBg(g.slug)}">
-      ${img}
-      <span class="hack-cat-tag">${esc(g.category)}</span>
-      <span class="hack-play-pill">▶ Play</span>
+       aria-label="Play ${esc(g.title)} by ${esc(g.creator)}">
+      ${media}
+      <span class="entry-play-tag">Play</span>
     </a>
-    <div class="hack-card-body">
-      <h3 class="hack-card-title">${esc(g.title)}</h3>
-      <p class="hack-card-desc">${esc(g.description)}</p>
-      <div class="hack-card-foot">
-        <span>by <strong>@${esc(g.creator)}</strong></span>
-        <div class="hack-card-links">
-          <a href="${esc(g.sourceUrl)}" target="_blank" rel="noopener">GitHub ↗</a>
-          <button type="button" data-copy="${esc(g.shareUrl)}">Share</button>
+    <div class="entry-body">
+      <div class="entry-meta-top">
+        <h3 class="entry-title">${esc(g.title)}</h3>
+        <span class="entry-cat">${esc(g.category)}</span>
+      </div>
+      <p class="entry-desc">${esc(g.description)}</p>
+      <div class="entry-foot">
+        <span>@${esc(g.creator)}</span>
+        <div class="entry-links">
+          <a href="${esc(g.sourceUrl)}" target="_blank" rel="noopener">Source</a>
+          <button type="button" class="text-action" data-copy="${esc(g.shareUrl)}">Copy link</button>
         </div>
       </div>
     </div>
   </article>`;
 }
 
-function renderShowcase() {
-  const sub = $('showcase-sub');
-  const grid = $('hack-games');
+function renderEntries() {
+  const status = $('entries-status');
+  const grid = $('entry-grid');
   if (!grid) return;
 
+  if (state.loading) {
+    if (status) status.textContent = 'Loading merged entries from sootboot12-hub/tunl-hack...';
+    grid.innerHTML = `<div class="entry-state">
+      <div>
+        <h3>Loading entries</h3>
+        <p>Checking merged pull requests in sootboot12-hub/tunl-hack.</p>
+      </div>
+    </div>`;
+    return;
+  }
+
   renderCategories();
+
+  if (state.error) {
+    if (status) status.textContent = state.error;
+    grid.innerHTML = `<div class="entry-state is-error" role="alert">
+      <div>
+        <h3>Could not load entries</h3>
+        <p>${esc(state.error)}</p>
+      </div>
+      <button type="button" class="btn-secondary" id="btn-retry-entries">Try again</button>
+    </div>`;
+    $('btn-retry-entries')?.addEventListener('click', loadEntries);
+    return;
+  }
 
   const q = state.search.trim().toLowerCase();
   const visible = state.games.filter((g) => {
@@ -253,25 +265,35 @@ function renderShowcase() {
     return true;
   });
 
-  if (sub) {
-    if (state.error) {
-      sub.textContent = state.error;
-    } else if (!state.games.length) {
-      sub.innerHTML = 'No merged submissions yet — be the first to open a PR on <code>sootboot12-hub/tunl-hack</code>!';
+  if (status) {
+    if (!state.games.length) {
+      status.textContent = '0 merged entries so far. Open the first pull request on sootboot12-hub/tunl-hack.';
+    } else if (visible.length !== state.games.length) {
+      status.textContent = `Showing ${visible.length} of ${state.games.length} merged entries.`;
     } else {
-      sub.textContent = `${state.games.length} playable ${state.games.length === 1 ? 'submission' : 'submissions'} merged from tunl-hack — click any card to play in iframe.`;
+      status.textContent = `${state.games.length} merged ${state.games.length === 1 ? 'entry' : 'entries'} playable in iframe.`;
     }
   }
 
   if (!visible.length) {
     const filtered = state.games.length > 0 && (state.category !== 'All' || q);
-    grid.innerHTML = `<div class="hack-empty">
-      <h3>${filtered ? 'No matching submissions' : 'Be the First Game on the Board'}</h3>
-      <p>${filtered
-        ? 'Try clearing your search or category filter.'
-        : 'Push your HTML5 or WebGL game to GitHub Pages, test it inside the iframe builder below, and open a PR on sootboot12-hub/tunl-hack for a shot at $15,000.'}</p>
-      <a class="btn-cta" href="#submit-builder">${filtered ? 'Submit Your Game →' : 'Create Your Submission PR →'}</a>
+    grid.innerHTML = `<div class="entry-state">
+      <div>
+        <h3>${filtered ? 'No matching entries' : 'No merged entries yet'}</h3>
+        <p>${filtered
+          ? 'Clear your search or choose All to view every merged game.'
+          : 'Host your browser game on GitHub Pages, test it in the iframe workbench below, and open a PR on sootboot12-hub/tunl-hack.'}</p>
+      </div>
+      ${filtered
+        ? '<button type="button" class="btn-secondary" id="btn-clear-entries">Show all entries</button>'
+        : '<a class="btn-primary" href="#submit">Prepare a pull request</a>'}
     </div>`;
+    $('btn-clear-entries')?.addEventListener('click', () => {
+      state.category = 'All';
+      state.search = '';
+      if ($('entry-search')) $('entry-search').value = '';
+      renderEntries();
+    });
     return;
   }
 
@@ -294,8 +316,6 @@ function maybeAutoLaunch() {
   });
 }
 
-// ---------- Submission Builder & Iframe Tester ----------
-
 let slugTouched = false;
 let titleTouched = false;
 
@@ -303,11 +323,11 @@ function buildDraftPayload() {
   const rawUrl = $('f-url')?.value || '';
   const ghUrl = normalizeGhUrl(rawUrl);
   const info = ghUrl ? inferRepoFromPages(ghUrl) : null;
-  const title = ($('f-title')?.value || '').trim() || info?.suggestedTitle || 'My Awesome Game';
-  const slug = slugify(($('f-slug')?.value || '').trim() || info?.suggestedSlug || title) || 'my-awesome-game';
+  const title = ($('f-title')?.value || '').trim() || info?.suggestedTitle || 'Orbital Drift';
+  const slug = slugify(($('f-slug')?.value || '').trim() || info?.suggestedSlug || title) || 'orbital-drift';
   const creator = ($('f-creator')?.value || '').trim() || info?.owner || 'your-github-username';
   const category = $('f-category')?.value || 'Showcase & 3D';
-  const description = ($('f-desc')?.value || '').trim() || 'Fast-paced browser game built for the tunl Hackathon.';
+  const description = ($('f-desc')?.value || '').trim() || 'Arcade browser game built for tunl Agenton.';
   const screen = ($('f-screen')?.value || '').trim();
   const icon = ($('f-icon')?.value || '').trim();
   const multiplayer = Boolean($('f-mp')?.checked);
@@ -316,11 +336,11 @@ function buildDraftPayload() {
     slug,
     title,
     creator,
-    url: ghUrl || 'https://your-github-username.github.io/my-awesome-game/',
+    url: ghUrl || 'https://your-github-username.github.io/orbital-drift/',
     sourceUrl: info?.sourceUrl || `https://github.com/${creator}/${slug}`,
     category,
     description,
-    tags: multiplayer ? ['hackathon', 'multiplayer'] : ['hackathon'],
+    tags: multiplayer ? ['agenton', 'multiplayer'] : ['agenton'],
     multiplayer,
     ...(icon ? { icon } : {}),
     ...(screen ? { screen } : {}),
@@ -350,7 +370,7 @@ function setFormError(msg) {
 function validateForm({ requireAll = true } = {}) {
   const { payload, ghUrl, slug } = buildDraftPayload();
   if (!ghUrl) {
-    setFormError('Enter a valid GitHub Pages URL (e.g. https://username.github.io/my-game/ or username/my-game).');
+    setFormError('Enter a valid GitHub Pages URL such as https://username.github.io/my-game/ or username/my-game.');
     return null;
   }
   if (!requireAll) {
@@ -358,15 +378,15 @@ function validateForm({ requireAll = true } = {}) {
     return { payload, ghUrl, slug };
   }
   if (!$('f-title').value.trim() || $('f-title').value.trim().length < 2) {
-    setFormError('Enter your game title.');
+    setFormError('Enter a game title with at least 2 characters.');
     return null;
   }
-  if (!SLUG_RE.test(slug) || slug === 'gh' || slug === 'hackathon') {
-    setFormError('Slug must use lowercase letters, numbers, and hyphens (e.g. neon-drift).');
+  if (!SLUG_RE.test(slug) || RESERVED_SLUGS.has(slug)) {
+    setFormError('Use lowercase letters, numbers, and hyphens for the slug (for example orbital-drift).');
     return null;
   }
   if ($('f-desc').value.trim().length < 10) {
-    setFormError('Add a short description (at least 10 characters).');
+    setFormError('Write a short description of at least 10 characters.');
     return null;
   }
   for (const [label, val] of [['Screenshot URL', payload.screen], ['Icon URL', payload.icon]]) {
@@ -374,7 +394,7 @@ function validateForm({ requireAll = true } = {}) {
     try {
       const u = new URL(val);
       if (u.protocol !== 'https:' || (!GH_HOST_RE.test(u.hostname) && u.origin !== 'https://raw.githubusercontent.com')) {
-        setFormError(`${label} must be an HTTPS URL on *.github.io or raw.githubusercontent.com.`);
+        setFormError(`${label} must use HTTPS on *.github.io or raw.githubusercontent.com.`);
         return null;
       }
     } catch {
@@ -387,28 +407,28 @@ function validateForm({ requireAll = true } = {}) {
 }
 
 function wireEvents() {
-  $('hack-search')?.addEventListener('input', (ev) => {
+  $('entry-search')?.addEventListener('input', (ev) => {
     state.search = ev.target.value;
-    renderShowcase();
+    renderEntries();
   });
 
-  $('hack-refresh')?.addEventListener('click', async () => {
-    await loadSubmissions();
-    showToast('Refreshed submissions');
+  $('entries-refresh')?.addEventListener('click', async () => {
+    await loadEntries();
+    showToast('Entries refreshed');
   });
 
-  $('hack-cats')?.addEventListener('click', (ev) => {
+  $('entry-cats')?.addEventListener('click', (ev) => {
     const btn = ev.target.closest('[data-cat]');
     if (!btn) return;
     state.category = btn.dataset.cat;
-    renderShowcase();
+    renderEntries();
   });
 
-  $('hack-games')?.addEventListener('click', async (ev) => {
+  $('entry-grid')?.addEventListener('click', async (ev) => {
     const copyBtn = ev.target.closest('[data-copy]');
     if (!copyBtn) return;
     const ok = await copyText(copyBtn.dataset.copy);
-    showToast(ok ? 'Copied playable link' : 'Could not copy link');
+    showToast(ok ? 'Playable link copied' : 'Clipboard copy failed');
   });
 
   $('f-url')?.addEventListener('input', () => {
@@ -460,7 +480,7 @@ function wireEvents() {
   $('btn-copy-json')?.addEventListener('click', async () => {
     const text = $('json-preview')?.textContent || '';
     const ok = await copyText(text);
-    showToast(ok ? 'Copied submission JSON' : 'Could not copy JSON');
+    showToast(ok ? 'Submission JSON copied' : 'Clipboard copy failed');
   });
 
   $('pr-form')?.addEventListener('submit', (ev) => {
@@ -477,4 +497,4 @@ function wireEvents() {
 
 wireEvents();
 refreshJsonPreview();
-loadSubmissions();
+loadEntries();

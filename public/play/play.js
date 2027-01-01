@@ -616,7 +616,7 @@ async function loadCatalog(refresh = false) {
         screen: /^https:\/\//i.test(game.screen || '') ? game.screen : '',
         icon: /^https:\/\//i.test(game.icon || '') ? game.icon : '',
         multiplayer: Boolean(game.multiplayer),
-        tags: parseTags([...(Array.isArray(game.tags) ? game.tags : []), 'hackathon']),
+        tags: parseTags([...(Array.isArray(game.tags) ? game.tags : []), 'agenton']),
         playUrl: new URL(`/play/gh/?url=${encodeURIComponent(embedUrl)}`, location.origin).href,
         embedUrl,
         externalUrl,

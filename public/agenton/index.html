@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MJZBX3P4"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+  </script>
+  <meta name="referrer" content="no-referrer" />
+  <meta name="theme-color" content="#0c0d10" />
+  <title>tunl Agenton: $15,000 Browser Game Build-Off | tunl.ac</title>
+  <meta name="description" content="Build an HTML5 or WebGL browser game with your agent or by hand, host it on GitHub Pages, and open a pull request on sootboot12-hub/tunl-hack. First prize is $15,000." />
+  <link rel="canonical" href="https://tunl.ac/agenton/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="tunl.ac" />
+  <meta property="og:url" content="https://tunl.ac/agenton/" />
+  <meta property="og:title" content="tunl Agenton: $15,000 Browser Game Build-Off" />
+  <meta property="og:description" content="Ship a browser game on GitHub Pages and submit a pull request to sootboot12-hub/tunl-hack. Merged games run live inside tunl.ac." />
+  <meta property="og:image" content="https://tunl.ac/og-image.jpg?v=2" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="tunl Agenton: $15,000 Browser Game Build-Off" />
+  <meta name="twitter:description" content="Ship a browser game on GitHub Pages and open a pull request on tunl-hack. First prize is $15,000." />
+  <meta name="twitter:image" content="https://tunl.ac/og-image.jpg?v=2" />
+  <link rel="manifest" href="../manifest.webmanifest" />
+  <link rel="icon" href="../favicon.ico?v=2" sizes="48x48" />
+  <link rel="icon" href="../icons/icon.svg?v=2" type="image/svg+xml" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../icons/favicon-32x32.png?v=2" />
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png?v=2" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../icons/apple-touch-icon.png?v=2" />
+  <link rel="stylesheet" href="../play/game-badges.css?v=2" />
+  <link rel="stylesheet" href="../play/instant-player.css?v=4" />
+  <link rel="stylesheet" href="./agenton.css?v=1" />
+  <script type="module" src="../play/instant-player.js?v=6"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="shell header-bar">
+      <a class="brand" href="../">
+        <img src="../icons/icon.svg" alt="" width="28" height="28" />
+        <span class="brand-name">tunl.ac</span>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="brand-area">agenton</span>
+      </a>
+      <nav class="header-nav" aria-label="Primary">
+        <a class="nav-item" href="../play/">Games</a>
+        <a class="nav-item" href="../rooms/">Rooms</a>
+        <a class="nav-item" href="../blog/">Blog</a>
+        <a class="nav-cta" href="https://github.com/sootboot12-hub/tunl-hack" target="_blank" rel="noopener">tunl-hack repo</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="shell">
+    <section class="masthead" aria-labelledby="agenton-title">
+      <div class="masthead-copy">
+        <h1 id="agenton-title">tunl Agenton</h1>
+        <p class="lead">
+          Build an HTML5 or WebGL game on your own or with an AI coding agent. Host the build on GitHub Pages and submit a pull request to
+          <a href="https://github.com/sootboot12-hub/tunl-hack" target="_blank" rel="noopener"><code>sootboot12-hub/tunl-hack</code></a>.
+          We merge approved entries straight into tunl's browser iframe catalog.
+        </p>
+        <div class="masthead-actions">
+          <a class="btn-primary" href="#submit">Prepare a pull request</a>
+          <a class="btn-secondary" href="#entries">Play merged entries</a>
+        </div>
+      </div>
+
+      <aside class="spec-ledger" aria-label="Agenton prize and format">
+        <div class="prize-block">
+          <span class="ledger-label">First place prize</span>
+          <strong class="prize-figure">$15,000</strong>
+        </div>
+        <dl class="ledger-rows">
+          <div class="ledger-row">
+            <dt>Hosting</dt>
+            <dd>Public HTTPS GitHub Pages</dd>
+          </div>
+          <div class="ledger-row">
+            <dt>Submission</dt>
+            <dd>One JSON file via pull request on <code>tunl-hack</code></dd>
+          </div>
+          <div class="ledger-row">
+            <dt>Playback</dt>
+            <dd>Sandboxed iframe player on tunl.ac</dd>
+          </div>
+          <div class="ledger-row">
+            <dt>Builders</dt>
+            <dd>Solo devs, teams, or coding agents</dd>
+          </div>
+        </dl>
+      </aside>
+    </section>
+
+    <section id="entries" class="band" aria-labelledby="entries-heading">
+      <div class="band-head">
+        <div class="band-title-group">
+          <h2 id="entries-heading">Merged entries</h2>
+          <p id="entries-status" class="band-sub" role="status">Loading merged entries from sootboot12-hub/tunl-hack...</p>
+        </div>
+        <div class="entries-toolbar">
+          <label class="sr-only" for="entry-search">Filter entries</label>
+          <input id="entry-search" class="toolbar-input" type="search" inputmode="search" placeholder="Search title, creator, or genre" autocomplete="off" />
+          <button type="button" id="entries-refresh" class="btn-secondary btn-compact">Refresh</button>
+        </div>
+      </div>
+
+      <div id="entry-cats" class="cat-strip" role="group" aria-label="Filter entries by category"></div>
+      <div id="entry-grid" class="entry-grid" aria-live="polite"></div>
+    </section>
+
+    <section id="submit" class="band" aria-labelledby="submit-heading">
+      <div class="band-head">
+        <div class="band-title-group">
+          <h2 id="submit-heading">Test your iframe and open a PR</h2>
+          <p class="band-sub">
+            Preview your GitHub Pages game inside the same sandbox tunl uses for Playgama embeds, then generate your submission file for
+            <code>sootboot12-hub/tunl-hack</code>.
+          </p>
+        </div>
+      </div>
+
+      <div class="workbench">
+        <form id="pr-form" class="panel form-panel" novalidate>
+          <div class="field">
+            <label for="f-url">GitHub Pages URL <span class="req" aria-hidden="true">*</span></label>
+            <input id="f-url" type="url" inputmode="url" autocomplete="url" placeholder="https://username.github.io/my-game/ or username/my-game" required />
+          </div>
+
+          <div class="field-pair">
+            <div class="field">
+              <label for="f-title">Game title <span class="req" aria-hidden="true">*</span></label>
+              <input id="f-title" type="text" maxlength="80" autocomplete="off" placeholder="Orbital Drift" required />
+            </div>
+            <div class="field">
+              <label for="f-slug">Slug <span class="req" aria-hidden="true">*</span></label>
+              <input id="f-slug" type="text" maxlength="60" autocomplete="off" spellcheck="false" placeholder="orbital-drift" required />
+            </div>
+          </div>
+
+          <div class="field-pair">
+            <div class="field">
+              <label for="f-category">Category <span class="req" aria-hidden="true">*</span></label>
+              <select id="f-category">
+                <option value="Shooter">Shooter</option>
+                <option value="Arena &amp; PvP">Arena &amp; PvP</option>
+                <option value="Racing &amp; Drift">Racing &amp; Drift</option>
+                <option value="Parkour &amp; Rage">Parkour &amp; Rage</option>
+                <option value="Puzzle">Puzzle</option>
+                <option value="Sandbox &amp; World">Sandbox &amp; World</option>
+                <option value="Co-op &amp; Party">Co-op &amp; Party</option>
+                <option value="Showcase &amp; 3D" selected>Showcase &amp; 3D</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="f-creator">GitHub username</label>
+              <input id="f-creator" type="text" maxlength="40" autocomplete="username" spellcheck="false" placeholder="Inferred from URL" />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="f-desc">Short description <span class="req" aria-hidden="true">*</span></label>
+            <input id="f-desc" type="text" maxlength="240" autocomplete="off" placeholder="Controls and core loop in one or two sentences." required />
+          </div>
+
+          <div class="field-pair">
+            <div class="field">
+              <label for="f-screen">Screenshot URL <span class="opt">(optional 16:9)</span></label>
+              <input id="f-screen" type="url" inputmode="url" placeholder="https://user.github.io/game/screen.png" />
+            </div>
+            <div class="field">
+              <label for="f-icon">Icon URL <span class="opt">(optional square)</span></label>
+              <input id="f-icon" type="url" inputmode="url" placeholder="https://user.github.io/game/icon.png" />
+            </div>
+          </div>
+
+          <label class="check-row" for="f-mp">
+            <input id="f-mp" type="checkbox" />
+            <span>Supports multiplayer</span>
+          </label>
+
+          <div id="form-error" class="form-error hidden" role="alert"></div>
+
+          <div class="form-actions">
+            <button type="button" id="btn-test-iframe" class="btn-secondary">Test in player</button>
+            <button type="submit" id="btn-open-pr" class="btn-primary">Open PR on GitHub</button>
+          </div>
+        </form>
+
+        <div class="side-col">
+          <div class="panel code-panel">
+            <div class="code-head">
+              <code id="json-filename">submissions/my-game.json</code>
+              <button type="button" id="btn-copy-json" class="btn-secondary btn-compact">Copy JSON</button>
+            </div>
+            <pre id="json-preview" class="code-pre"></pre>
+          </div>
+
+          <div class="panel rules-panel">
+            <h3>Submission requirements</h3>
+            <ul class="rules-list">
+              <li>Host the built game on HTTPS GitHub Pages at <code>https://&lt;user&gt;.github.io/&lt;repo&gt;/</code>.</li>
+              <li>Use relative asset paths (<code>./game.js</code>, <code>./assets/...</code>) so project pages load cleanly.</li>
+              <li>Keep the build playable inside a sandboxed iframe (<code>allow-scripts allow-same-origin allow-pointer-lock allow-forms</code>) with no frame-busting scripts.</li>
+              <li>Add one file at <code>submissions/&lt;slug&gt;.json</code> in your pull request. Leave <code>submissions.json</code> untouched so GitHub Actions rebuilds it on merge.</li>
+              <li>CI checks your schema, fetches your live URL for HTTP 200, and verifies that response headers allow framing.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell footer-bar">
+      <span>tunl.ac Agenton</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="../">3D World</a>
+        <a href="../play/">Games</a>
+        <a href="https://github.com/sootboot12-hub/tunl-hack" target="_blank" rel="noopener">tunl-hack</a>
+        <a href="../rooms/">Rooms</a>
+        <a href="../blog/">Blog</a>
+        <a href="../terms/">Terms</a>
+        <a href="../privacy/">Privacy</a>
+        <a href="../contact/">Contact</a>
+      </nav>
+    </div>
+  </footer>
+
+  <div id="agenton-toast" class="toast hidden" role="status" aria-live="polite"></div>
+  <script type="module" src="./agenton.js?v=1"></script>
+</body>
+</html>

@@ -30,10 +30,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Refresh Playgama & Hackathon directories
+      - name: Refresh Playgama & Agenton directories
         run: |
           npm run sync:playgama || echo "::warning::Using the committed Playgama catalog because the refresh failed."
-          npm run sync:hackathon || echo "::warning::Skipping tunl-hack sync because the remote fetch failed."
+          npm run sync:agenton || echo "::warning::Skipping tunl-hack sync because the remote fetch failed."
           npm run test:playgama
 
       - name: Assemble static site bundle
@@ -55,8 +55,8 @@ jobs:
           SCULTA_WASM_HASH="$(sha256sum _site/vendor/sculta.wasm | cut -c1-10)"
           sed -E -i "s|landing\.css\?v=[0-9]+|landing.css?v=${VER}|g; s|landing\.js\?v=[0-9]+|landing.js?v=${VER}|g; s|instant-player\.css\?v=[0-9]+|instant-player.css?v=${VER}|g; s|instant-player\.js\?v=[0-9]+|instant-player.js?v=${VER}|g; s|v2\.1\.0|${BUILD_VER}|g" _site/index.html
           sed -E -i "s|play\.css\?v=[0-9]+|play.css?v=${VER}|g; s|play\.js\?v=[0-9]+|play.js?v=${VER}|g; s|instant-player\.css\?v=[0-9]+|instant-player.css?v=${VER}|g; s|instant-player\.js\?v=[0-9]+|instant-player.js?v=${VER}|g" _site/play/index.html
-          sed -E -i "s|hackathon\.css\?v=[0-9]+|hackathon.css?v=${VER}|g; s|hackathon\.js\?v=[0-9]+|hackathon.js?v=${VER}|g; s|instant-player\.css\?v=[0-9]+|instant-player.css?v=${VER}|g; s|instant-player\.js\?v=[0-9]+|instant-player.js?v=${VER}|g" _site/hackathon/index.html
-          sed -E -i "s#game-badges\.css\?v=[0-9]+#game-badges.css?v=${VER}#g" _site/index.html _site/play/index.html _site/play/*/index.html _site/hackathon/index.html
+          sed -E -i "s|agenton\.css\?v=[0-9]+|agenton.css?v=${VER}|g; s|agenton\.js\?v=[0-9]+|agenton.js?v=${VER}|g; s|instant-player\.css\?v=[0-9]+|instant-player.css?v=${VER}|g; s|instant-player\.js\?v=[0-9]+|instant-player.js?v=${VER}|g" _site/agenton/index.html
+          sed -E -i "s#game-badges\.css\?v=[0-9]+#game-badges.css?v=${VER}#g" _site/index.html _site/play/index.html _site/play/*/index.html _site/agenton/index.html
           sed -E -i "s#instant-player\.(js|css)\?v=[0-9]+#instant-player.\1?v=${VER}#g" _site/play/*/index.html
           sed -E -i "s#\./(playgama\.mjs|game-frame\.mjs|player\.js|game-badges\.js|game-activity\.mjs)'#./\1?v=${VER}'#g" _site/play/instant-player.js _site/play/player.js _site/play/play.js _site/play/game-badges.js _site/play/gh/index.html
           sed -i "s|\./live/runtime-config\.js|./live/runtime-config.js?v=${VER}|g; s|\./live/shared\.js|./live/shared.js?v=${VER}|g; s|\./live/providers\.js|./live/providers.js?v=${VER}|g; s|\./live/coord\.js|./live/coord.js?v=${VER}|g; s|\./live/mp-bridge\.js|./live/mp-bridge.js?v=${VER}|g; s|\./live/plugins\.js|./live/plugins.js?v=${VER}|g; s|\./live/playable-directory\.js|./live/playable-directory.js?v=${VER}|g; s|\./live/world-engine\.js|./live/world-engine.js?v=${VER}|g; s|\./live/sculta-worker\.js|./live/sculta-worker.js?v=${VER}|g; s|\./vendor/sculta-edge\.mjs|./vendor/sculta-edge.mjs?v=${SCULTA_JS_HASH}|g; s|\./vendor/sculta\.wasm|./vendor/sculta.wasm?v=${SCULTA_WASM_HASH}|g" _site/landing.js

@@ -53,14 +53,14 @@ for (const raw of data.games) {
   const slug = String(raw?.slug || '').trim().toLowerCase();
   const url = cleanGhUrl(raw?.url);
   const title = String(raw?.title || '').trim().slice(0, 80);
-  if (!SLUG_RE.test(slug) || slug === 'gh' || slug === 'hackathon' || !url || !title) continue;
+  if (!SLUG_RE.test(slug) || slug === 'gh' || slug === 'hackathon' || slug === 'agenton' || !url || !title) continue;
   if (bySlug.has(slug) && bySlug.get(slug).provider === 'Playgama') continue;
 
   const owner = new URL(url).hostname.replace(/\.github\.io$/i, '');
   const sourceUrl = /^https:\/\/github\.com\//i.test(raw?.sourceUrl || '') ? raw.sourceUrl : url;
   const icon = cleanImg(raw?.icon);
   const screen = cleanImg(raw?.screen || raw?.cover);
-  const tags = Array.isArray(raw?.tags) ? [...new Set([...raw.tags, 'hackathon', 'github-pages'])] : ['hackathon', 'github-pages'];
+  const tags = Array.isArray(raw?.tags) ? [...new Set([...raw.tags, 'agenton', 'github-pages'])] : ['agenton', 'github-pages'];
 
   const entry = {
     slug,
