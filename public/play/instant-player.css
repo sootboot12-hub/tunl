@@ -1,187 +1,109 @@
-/* Instant in-page Playgama player — zero page reload, immediate interactive iframe */
-body.pg-playing {
-  overflow: hidden;
-}
+body.pg-playing { overflow: hidden; }
 body.pg-playing > #app,
-body.pg-playing > main {
-  visibility: hidden;
-}
+body.pg-playing > main { visibility: hidden; }
 
-#pg-instant-player {
+.pg-player {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 0;
   margin: 0;
-  border: 0;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  padding: 0;
   width: 100%;
   height: 100vh;
   height: 100dvh;
   max-width: none;
   max-height: none;
+  border: 0;
+  overflow: hidden;
   background: #07070b;
   color: #f3f4f8;
-  font: 600 14px/1.2 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
-#pg-instant-player[open] {
+.pg-player[open], #pg-standalone {
   display: flex;
   flex-direction: column;
 }
-#pg-instant-player::backdrop {
-  background: #050508;
-}
-
-.pg-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 2px 10px;
-  background: #0d0d14;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-  flex: none;
-}
-.pg-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-right: auto;
-}
-.pg-brand img {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  object-fit: cover;
-  flex: none;
-  background: #181826;
-}
-.pg-brand img[hidden] {
-  display: none;
-}
-.pg-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  color: #f3f4f8;
-}
-.pg-btn {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 38px;
-  min-height: 36px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 9px;
-  background: transparent;
-  color: #e6e7f2;
-  text-decoration: none;
-  cursor: pointer;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-}
-.pg-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-  color: #fff;
-}
-.pg-btn:focus-visible {
-  outline: 2px solid #bf94ff;
-  outline-offset: 1px;
-}
-.pg-btn svg {
-  width: 18px;
-  height: 18px;
-  stroke: currentColor;
-  fill: none;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.pg-btn.pg-fs {
-  background: #7435cf;
-  color: #fff;
-}
-.pg-btn.pg-fs:hover {
-  background: #8541e7;
-}
-.pg-btn.pg-copied {
-  background: #155d43;
-  color: #fff;
-}
-.pg-btn[hidden] {
-  display: none;
-}
-
+.pg-player::backdrop { background: #07070b; }
 .pg-stage {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: #07070b;
   overflow: hidden;
+  background: #07070b;
 }
 .pg-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 0;
-  background-position: center;
-  background-size: cover;
-  filter: blur(22px) brightness(0.32);
+  background: center / cover no-repeat;
+  filter: blur(20px) brightness(.32);
   transform: scale(1.08);
   pointer-events: none;
 }
-.pg-stage.is-loading::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  margin: auto;
-  width: 28px;
-  height: 28px;
-  border: 3px solid rgba(255, 255, 255, 0.22);
-  border-top-color: #9147ff;
-  border-radius: 50%;
-  pointer-events: none;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .pg-stage.is-loading::after {
-    animation: pg-spin 0.65s linear infinite;
-  }
-  @keyframes pg-spin {
-    to { transform: rotate(360deg); }
-  }
-}
-/* Never hide or block pointer-events on the iframe: let Playgama paint & accept taps immediately. */
 .pg-stage iframe {
   position: absolute;
   inset: 0;
-  z-index: 1;
   display: block;
   width: 100%;
   height: 100%;
   border: 0;
   background: transparent;
 }
-.pg-exit-fs {
-  position: absolute;
-  top: max(6px, env(safe-area-inset-top));
-  right: max(6px, env(safe-area-inset-right));
-  z-index: 2;
-  background: rgba(13, 13, 20, 0.78);
-  border-radius: 50%;
-  min-width: 40px;
-  min-height: 40px;
-}
-.pg-stage:not(:fullscreen) .pg-exit-fs {
-  display: none;
-}
 
-@media (max-height: 500px) {
-  .pg-bar {
-    min-height: 34px;
-    padding: 0 6px;
-  }
-  .pg-btn {
-    min-height: 32px;
-    min-width: 34px;
+/* Reserve real space below the frame so the strip never covers game controls. */
+.pg-dock:not([hidden]) {
+  --tile: clamp(48px, 7.2vh, 68px);
+  --tile: clamp(48px, 7.2dvh, 68px);
+  position: relative;
+  display: flex;
+  flex: none;
+  box-sizing: content-box;
+  align-items: center;
+  gap: 7px;
+  height: var(--tile);
+  padding: 7px max(8px, env(safe-area-inset-right))
+    calc(7px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  background: #0d0c14;
+  border-top: 1px solid #ffffff1c;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+  scrollbar-width: none;
+}
+.pg-dock::-webkit-scrollbar { display: none; }
+.pg-tile {
+  flex: 0 0 var(--tile);
+  height: var(--tile);
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+  overflow: hidden;
+  scroll-snap-align: start;
+  border-radius: 9px;
+  background: #29243b;
+  box-shadow: 0 2px 0 #020205;
+  color: #fff;
+  font: 700 16px system-ui, sans-serif;
+  text-decoration: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.pg-tile:first-child { margin-left: auto; }
+.pg-tile:last-child { margin-right: auto; }
+.pg-tile img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.pg-tile:focus-visible { outline: 3px solid #b58aff; outline-offset: 2px; }
+.pg-tile:active { transform: scale(.94); }
+@media (hover: hover) {
+  .pg-tile:hover { outline: 2px solid #b58aff; outline-offset: 1px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pg-tile img { animation: pg-arrive .24s ease-out; }
+  @keyframes pg-arrive { from { opacity: .35; transform: scale(.9); } }
+}
+@media (max-height: 480px) {
+  .pg-dock:not([hidden]) {
+    --tile: 44px;
+    padding-top: 4px;
+    padding-bottom: calc(4px + env(safe-area-inset-bottom));
   }
 }

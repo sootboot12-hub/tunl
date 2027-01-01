@@ -31,6 +31,8 @@ const targets = [
   'play/play.js',
   'play/play.css',
   'play/instant-player.js',
+  'play/player.js',
+  'play/playgama.mjs',
   'play/instant-player.css',
 ];
 

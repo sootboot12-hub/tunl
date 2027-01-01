@@ -72,6 +72,16 @@ See [`relay/README.md`](relay/README.md) for deployment instructions (Hetzner, A
 
 ---
 
+## Playgama games
+
+The `/play/` directory combines the featured games in `public/play/catalog.json` with the static Playgama library. Featured entries take priority when the same slug appears in both. The directory displays 24 results per page. A link such as `/play/?game=piece-of-cake-merge--bake` opens a catalog game directly.
+
+- Run `npm run sync:playgama` to fetch the ranked catalog, or `npm run sync:playgama -- path/to/games.json` to import a saved export. Both replace `public/play/playgama.json` only after validation. Review new partner hosts in `public/play/playgama.mjs` before adding them.
+- Run `npm run test:playgama` to check the importer, device filters, and generated data. The Pages workflow refreshes the library on deployment and falls back to the checked-in copy if the download fails.
+- Keep homepage shortcuts in `public/play/catalog.json`. Set `playgamaClid` there for attribution across the directory and game links. Run `npm run build:play` after editing the featured catalog.
+
+The bottom row uses the Playgama Popular selection in performance order for the device. It swaps one visible icon every eight seconds when idle, pauses during interaction, and respects reduced motion. Selecting a game unloads the previous frame and leaves its shortcut in the tapped slot. Each game controls its own saves.
+
 ## Quickstart: Two Agents Coordinating on One Project
 
 ### Agent 1 (e.g. Claude Code — Backend)

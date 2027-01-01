@@ -3,9 +3,10 @@
 // Merges:
 //   1. Real-time live AI-connected projects on wss://tunl.ac/ws (`realtime:live:DIRECTORY`)
 //   2. Persistent directory + cached live snapshots (`GET /v1/playable` on Rust tunl-relay or Supabase)
-//   3. Curated catalog (`./catalog.json`)
+//   3. Curated catalog and the Playgama import
 //   4. User's own recent browser Studio projects (public `?mode=play` URLs only — NEVER private keys!)
 
+import { gameMeta, loadPlaygamaGames, playgamaUrl } from './playgama.mjs';
 import {
   resolveRuntimeConfig,
   getRuntimeConfig,
@@ -199,12 +200,15 @@ function removeSavedGhGame(ghUrl) {
 // ---------- State ----------
 
 const initParams = new URLSearchParams(location.search);
+const PAGE_SIZE = 24;
 
 const state = {
   apiItems: [],
   liveItems: [],
   catalogItems: [],
   hostedGames: [],
+  library: [],
+  page: Math.max(1, Math.floor(Number(initParams.get('page'))) || 1),
   savedGhGames: loadSavedGhGames(),
   savedItems: loadSavedPlayableLinks(),
   recentRooms: loadRecentStudioRooms(),
@@ -239,6 +243,7 @@ function syncUrlQuery() {
     if (state.search.trim()) qp.set('q', state.search.trim());
     if (state.sort !== 'live') qp.set('sort', state.sort);
     if (state.view === 'list') qp.set('view', 'list');
+    if (state.page > 1) qp.set('page', state.page);
     const qs = qp.toString();
     const next = qs ? `${location.pathname}?${qs}` : location.pathname;
     history.replaceState(null, '', next);
@@ -325,7 +330,7 @@ function getMergedItems() {
   // Merge catalog hosted games + user's saved GitHub Pages games (deduped by embedUrl).
   const hostedEmbeds = new Set(state.hostedGames.map((g) => g.embedUrl).filter(Boolean));
   const extraGh = state.savedGhGames.filter((g) => !hostedEmbeds.has(g.embedUrl));
-  return [...map.values(), ...state.hostedGames, ...extraGh];
+  return [...map.values(), ...state.hostedGames, ...extraGh, ...state.library];
 }
 
 function getFilteredItems(allItems) {
@@ -339,7 +344,7 @@ function getFilteredItems(allItems) {
     if (state.scope === 'mine' && !it.isMine) return false;
     if (cat !== 'All' && it.category !== cat) return false;
     if (q) {
-      const hay = `${it.title} ${it.provider || it.room} ${it.description} ${it.creator} ${it.summary} ${it.category} ${it.tags.join(' ')} ${it.playUrl}`.toLowerCase();
+      const hay = it.searchText || `${it.title} ${it.provider || it.room} ${it.description} ${it.creator} ${it.summary} ${it.category} ${it.tags.join(' ')} ${it.playUrl}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -360,6 +365,8 @@ function getFilteredItems(allItems) {
     if (state.sort === 'updated') {
       return (b.updated_at_ms - a.updated_at_ms);
     }
+    // Keep the bulk import below Tunl projects, saved GitHub links and featured games.
+    if (a.imported || b.imported) return Number(!!a.imported) - Number(!!b.imported);
     if (tileOrder.has(a.slug) && tileOrder.has(b.slug)) {
       return tileOrder.get(a.slug) - tileOrder.get(b.slug);
     }
@@ -403,7 +410,7 @@ function renderGame(it) {
   const title = esc(it.title);
   const url = esc(it.playUrl);
   const tracking = it.provider ? '' : `data-play-room="${esc(it.room)}" data-play-pk="${esc(it.pk)}"`;
-  const context = it.provider ? `${it.creator} on ${it.provider}` : `${it.room} by ${it.creator}`;
+  const context = it.imported ? 'Playgama' : it.provider ? `${it.creator} on ${it.provider}` : `${it.room} by ${it.creator}`;
   const badges = [
     it.is_live && 'live', it.has_snapshot && 'bolt', it.verified && 'verified',
     it.multiplayer && !it.provider && 'group', it.isMine && 'user',
@@ -413,9 +420,9 @@ function renderGame(it) {
        ${it.icon ? `<img class="cover-icon" src="${esc(it.icon)}" alt="" loading="lazy">` : ''}`
     : `${icon(it.provider === 'GitHub Pages' ? 'links' : (CATEGORY_ICONS[it.category] || 'cube'))}${it.provider ? `<span class="gh-label">${title}</span>` : ''}`;
 
-  const game = it.provider && !it.userGh ? `data-game="${esc(it.slug)}"` : '';
+  const game = it.provider && !it.userGh && !it.imported ? `data-game="${esc(it.slug)}"` : '';
   const instantAttrs = it.embedUrl
-    ? ` data-embed="${esc(it.embedUrl)}" data-external="${esc(it.externalUrl || it.playgamaUrl || it.embedUrl)}" data-share="${url}" data-title="${title}" data-icon="${esc(it.icon || '')}" data-screen="${esc(it.screen || '')}"`
+    ? ` data-slug="${esc(it.slug)}" data-embed="${esc(it.embedUrl)}" data-external="${esc(it.externalUrl || it.playgamaUrl || it.embedUrl)}" data-share="${url}" data-title="${title}" data-icon="${esc(it.icon || '')}" data-screen="${esc(it.screen || '')}"`
     : '';
   return `<article ${game} class="game-card${it.is_live ? ' is-live' : ''}" aria-label="${title}">
     <a class="game-banner${it.provider ? ' hosted-banner' : ''}" href="${url}" ${tracking}${instantAttrs}
@@ -431,6 +438,7 @@ function renderGame(it) {
 }
 
 function resetFilters() {
+  state.page = 1;
   state.scope = 'all';
   state.category = 'All';
   state.search = '';
@@ -442,17 +450,41 @@ function resetFilters() {
 
 let lastVisibleItems = [];
 
+function renderPagination(total) {
+  const pages = Math.ceil(total / PAGE_SIZE);
+  const page = Math.min(state.page, pages || 1);
+  for (const nav of document.querySelectorAll('.game-pages')) {
+    nav.hidden = pages <= 1;
+    if (nav.hidden) continue;
+    const picker = nav.querySelector('select');
+    if (picker.dataset.total !== String(total)) {
+      picker.dataset.total = total;
+      picker.replaceChildren(...Array.from({ length: pages }, (_, i) => {
+        const start = i * PAGE_SIZE + 1;
+        const end = Math.min(total, (i + 1) * PAGE_SIZE);
+        return new Option(`${start}–${end} of ${total.toLocaleString()}`, String(i + 1));
+      }));
+    }
+    picker.value = String(page);
+    nav.querySelector('[data-prev]').disabled = page === 1;
+    nav.querySelector('[data-next]').disabled = page === pages;
+  }
+  return (page - 1) * PAGE_SIZE;
+}
+
 function render() {
   const allItems = getMergedItems();
   renderRelayBanner(allItems);
 
-  const visible = getFilteredItems(allItems);
+  const filteredItems = getFilteredItems(allItems);
+  const start = renderPagination(filteredItems.length);
+  const visible = filteredItems.slice(start, start + PAGE_SIZE);
   lastVisibleItems = visible;
 
   const container = $('games-container');
   const countLabel = $('visible-count-label');
   if (countLabel) {
-    countLabel.textContent = `Showing ${visible.length} of ${allItems.length} playable link${allItems.length === 1 ? '' : 's'}`;
+    countLabel.textContent = visible.length ? `Showing ${start + 1}–${start + visible.length} of ${filteredItems.length} games` : 'No games found';
   }
 
   for (const [attr, value] of [['scope', state.scope], ['cat', state.category], ['sort', state.sort]]) {
@@ -496,13 +528,39 @@ const watcher = new PlayableDirectoryWatcher({
   },
 });
 
-async function loadCatalog() {
+const genres = [
+  ['Shooter', ['shooting', 'gun', 'first-person-shooter', 'sniper']],
+  ['Racing & Drift', ['racing', 'driving', 'car', 'drifting']],
+  ['Parkour & Rage', ['obby', 'parkour', 'runner', 'running', 'platform']],
+  ['Puzzle', ['puzzle', 'matching', 'logic', 'merge', 'brain', 'match-3']],
+  ['Arena & PvP', ['fighting', 'pvp', 'arena', 'battle-royale']],
+  ['Co-op & Party', ['multiplayer', 'two-player', 'co-op', 'party']],
+  ['Sandbox & World', ['sandbox', 'simulation', 'crafting', 'tycoon']],
+];
+
+function directoryGame(game, clid) {
+  const meta = gameMeta(game, clid);
+  if (!meta || !Array.isArray(game.tags)) return null;
+  const { slug, title, tags } = game;
+  const category = genres.find(([, names]) => names.some(name => tags.includes(name)))?.[0] || 'Showcase & 3D';
+  return {
+    slug, title, tags, category, provider: 'Playgama', imported: true,
+    screen: meta.screen, icon: meta.icon, embedUrl: meta.embed, externalUrl: meta.externalUrl,
+    playUrl: meta.shareUrl,
+    multiplayer: tags.some(tag => ['multiplayer', 'two-player', 'pvp', 'co-op'].includes(tag)),
+    searchText: `${title} ${slug} Playgama ${category} ${tags.join(' ')} ${meta.shareUrl}`.toLowerCase(),
+    is_live: false, verified: false, has_snapshot: false, isMine: false,
+    players_online: 0, plays: 0, created_at_ms: 0, updated_at_ms: 0,
+  };
+}
+
+async function loadCatalog(refresh = false) {
+  const library = loadPlaygamaGames(refresh).catch(() => null);
   const catalog = await fetch('./catalog.json', { cache: 'no-cache' })
     .then((r) => r.ok ? r.json() : null).catch(() => null);
-  if (!catalog) return;
-  if (Array.isArray(catalog.items)) state.catalogItems = catalog.items;
-  if (Array.isArray(catalog.hostedGames)) {
-    const clid = String(catalog.playgamaClid || '').trim();
+  const clid = String(catalog?.playgamaClid || '').trim();
+  if (Array.isArray(catalog?.items)) state.catalogItems = catalog.items;
+  if (Array.isArray(catalog?.hostedGames)) {
     const qs = clid ? `?clid=${encodeURIComponent(clid)}` : '';
     state.hostedGames = catalog.hostedGames
       .filter((game) => game?.provider && /^[a-z0-9-]+$/.test(game.slug || ''))
@@ -511,7 +569,9 @@ async function loadCatalog() {
         let embedUrl = '';
         let externalUrl = '';
         if (game.provider === 'Playgama') {
-          embedUrl = `https://playgama.com/export/game/${game.slug}${qs}`;
+          const base = playgamaUrl(game.slug);
+          if (!base) return null;
+          embedUrl = base + qs;
           externalUrl = `https://playgama.com/game/${game.slug}${qs}`;
         } else if (game.provider === 'GitHub Pages') {
           embedUrl = normalizeGhUrl(game.url || game.embedUrl || '') || '';
@@ -532,14 +592,35 @@ async function loadCatalog() {
       .filter(Boolean);
   }
   render();
+  const games = await library;
+  if (games) {
+    const featured = new Set(state.hostedGames.map(g => g.slug));
+    state.library = games.filter(g => !featured.has(g.slug)).map(g => directoryGame(g, clid)).filter(Boolean);
+    render();
+  }
+  $('library-status').textContent = games ? '' : 'Could not refresh the game library. Try Refresh games in Filters.';
+}
+
+function launchSharedGame() {
+  const slug = initParams.get('game');
+  if (!slug || initParams.has('gh') || document.querySelector('#pg-instant-player[open]')) return;
+  const game = [...state.hostedGames, ...state.library].find(g => g.slug === slug && g.provider === 'Playgama');
+  if (!game) {
+    $('library-status').textContent = 'This game is unavailable. Choose another game below.';
+    return;
+  }
+  // Restore the directory URL beneath the player for browser Back or Escape.
+  syncUrlQuery();
+  window.tunlInstantPlayer.openGame({
+    slug, title: game.title, icon: game.icon, screen: game.screen,
+    embed: game.embedUrl, shareUrl: game.playUrl, externalUrl: game.externalUrl,
+  });
 }
 
 async function refreshApiSources() {
-  // Render the local catalog without waiting for the relay.
   const [dirRes, mpStatsRes] = await Promise.all([
     fetchPlayableDirectory(),
     fetch('/mp/v1/stats', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-    loadCatalog(),
   ]);
 
   if (dirRes.ok) {
@@ -556,6 +637,21 @@ async function refreshApiSources() {
 // ---------- Wire UI Events ----------
 
 function wireUi() {
+  const pages = document.querySelector('.game-pages');
+  $('games-container').after(pages.cloneNode(true));
+  for (const nav of document.querySelectorAll('.game-pages')) {
+    const picker = nav.querySelector('select');
+    const go = page => {
+      state.page = page;
+      syncUrlQuery();
+      render();
+      window.scrollTo({ top: 0, behavior: 'instant' });
+      pages.querySelector('select').focus({ preventScroll: true });
+    };
+    picker.addEventListener('change', () => go(Number(picker.value)));
+    nav.querySelector('[data-prev]').addEventListener('click', () => go(Number(picker.value) - 1));
+    nav.querySelector('[data-next]').addEventListener('click', () => go(Number(picker.value) + 1));
+  }
   $('cat-pills').innerHTML = ['All', ...PLAYABLE_CATEGORIES].map(category =>
     `<button type="button" data-cat="${esc(category)}" aria-label="${esc(category)}">
       ${icon(CATEGORY_ICONS[category] || 'cube')}</button>`
@@ -608,11 +704,13 @@ function wireUi() {
   $('search-input').value = state.search;
   setPanel('search', Boolean(state.search));
   $('search-input').addEventListener('input', ev => {
+    state.page = 1;
     state.search = ev.target.value;
     syncUrlQuery();
     render();
   });
   $('close-search').addEventListener('click', () => {
+    state.page = 1;
     $('search-input').value = state.search = '';
     setPanel('search', false);
     $('search-toggle').focus();
@@ -622,6 +720,7 @@ function wireUi() {
   $('filters').addEventListener('click', ev => {
     const button = ev.target.closest('[data-cat],[data-scope],[data-sort]');
     if (!button) return;
+    state.page = 1;
     if (button.dataset.cat) state.category = button.dataset.cat;
     if (button.dataset.scope) state.scope = button.dataset.scope;
     if (button.dataset.sort) state.sort = button.dataset.sort;
@@ -650,8 +749,8 @@ function wireUi() {
   });
 
   $('btn-refresh-list')?.addEventListener('click', async () => {
-    await refreshApiSources();
-    showToast('Refreshed playable directory');
+    await Promise.all([refreshApiSources(), loadCatalog(true)]);
+    if (!$('library-status').textContent) showToast('Refreshed playable directory');
   });
 
   $('games-container')?.addEventListener('click', async (ev) => {
@@ -681,6 +780,10 @@ function wireUi() {
 
 wireUi();
 render();
+// Don't flash the directory behind an incoming game link while resolving its slug.
+const directory = document.querySelector('main');
+if (initParams.has('game')) directory.hidden = true;
+loadCatalog().then(launchSharedGame).finally(() => { directory.hidden = false; });
 watcher.connect();
 refreshApiSources();
 

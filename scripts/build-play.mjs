@@ -1,5 +1,6 @@
 // Run npm run build:play after adding a Playgama or GitHub Pages entry (or updating playgamaClid) in public/play/catalog.json.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { isPartnerExport, playgamaUrl } from '../public/play/playgama.mjs';
 
 const read = (path) => readFileSync(path, 'utf8');
 const catalog = JSON.parse(read('public/play/catalog.json'));
@@ -57,7 +58,9 @@ for (const game of hostedGames) {
 
   if (provider === 'Playgama') {
     if (!icon || !screen) throw new Error(`Playgama entry missing icon/screen: ${slug}`);
-    embedUrl = `https://playgama.com/export/game/${slug}${qs}`;
+    const base = playgamaUrl(slug);
+    if (!base) throw new Error(`Invalid game slug: ${slug}`);
+    embedUrl = base + qs;
     externalUrl = `https://playgama.com/game/${slug}${qs}`;
     preconnectLinks = [
       '  <link rel="preconnect" href="https://playgama.com" crossorigin />',
@@ -66,6 +69,7 @@ for (const game of hostedGames) {
       '  <link rel="dns-prefetch" href="https://securepubads.g.doubleclick.net" />',
     ].join('\n');
     iframeAttrs = 'referrerpolicy="origin"';
+    if (isPartnerExport(embedUrl)) iframeAttrs += ` sandbox="${GH_SANDBOX}"`;
   } else {
     embedUrl = validateGitHubPagesUrl(game.url || game.embedUrl || '');
     externalUrl = game.sourceUrl ? new URL(game.sourceUrl).href : embedUrl;
@@ -76,13 +80,9 @@ for (const game of hostedGames) {
 
   const ogImage = screen || 'https://tunl.ac/og-image.jpg?v=2';
   const backdropCss = screen
-    ? `background:url("${escape(screen)}") center/cover no-repeat;`
+    ? `background:url("${screen}") center/cover no-repeat;`
     : 'background:radial-gradient(640px 340px at 20% 0,rgba(145,71,255,.35),transparent 70%),#07070b;';
-  const iconHtml = icon
-    ? `<img src="${escape(icon)}" alt="" width="26" height="26" />`
-    : `<img src="../../icons/icon.svg?v=2" alt="" width="26" height="26" />`;
-
-  const rawVars = { preconnectLinks, iframeAttrs, backdropCss, iconHtml };
+  const rawVars = { preconnectLinks, iframeAttrs, backdropCss: escape(backdropCss) };
   const escVars = {
     ...game,
     creator: game.creator || (provider === 'GitHub Pages' ? new URL(embedUrl).hostname.replace(/\.github\.io$/i, '') : 'Creator'),

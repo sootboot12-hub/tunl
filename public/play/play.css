@@ -202,3 +202,26 @@ button[aria-pressed="true"], button[aria-expanded="true"] {
 @media (max-width: 630px) {
   .games-grid .game-card[data-game] button[data-copy-url] { left: 2px; }
 }
+
+#library-status:not(:empty) { margin: 12px auto; text-align: center; color: var(--muted); }
+.game-pages {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px auto;
+}
+.game-pages button:disabled { opacity: .32; cursor: default; }
+.game-pages [data-next] svg { transform: rotate(180deg); }
+.game-pages select {
+  color-scheme: dark;
+  color: var(--text);
+  background: #1d1c29;
+  border: 1px solid #ffffff15;
+  border-radius: 13px;
+  height: 40px;
+  padding-inline: 12px;
+  font: 600 14px var(--font);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}

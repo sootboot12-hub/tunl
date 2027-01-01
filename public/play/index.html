@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <script async src="https://www.googletagmanager.com/gtm.js?id=GTM-MJZBX3P4"></script>
   <script>
     window.dataLayer = window.dataLayer || [];
@@ -40,11 +40,11 @@
   <link rel="dns-prefetch" href="https://securepubads.g.doubleclick.net" />
   <link rel="stylesheet" href="../blog/blog.css" />
   <link rel="stylesheet" href="../icons/menu.css?v=1" />
-  <link rel="stylesheet" href="./play.css?v=2" />
+  <link rel="stylesheet" href="./play.css?v=3" />
   <link rel="stylesheet" href="./game-badges.css?v=1" />
-  <link rel="stylesheet" href="./instant-player.css?v=2" />
+  <link rel="stylesheet" href="./instant-player.css?v=3" />
   <script defer src="./game-badges.js?v=1"></script>
-  <script defer src="./instant-player.js?v=2"></script>
+  <script type="module" src="./instant-player.js?v=3"></script>
 </head>
 <body>
   <main>
@@ -113,9 +113,15 @@
     <h1 class="a11y-only">Playable games</h1>
     <div id="relay-status-text" class="a11y-only"></div>
     <div id="visible-count-label" role="status" class="a11y-only"></div>
+    <div id="library-status" role="status"></div>
+    <nav class="game-pages" aria-label="Game pages" hidden>
+      <button type="button" data-prev aria-label="Previous games"><svg aria-hidden="true"><use href="../icons/play.svg#back"/></svg></button>
+      <select aria-label="Choose game range"></select>
+      <button type="button" data-next aria-label="Next games"><svg aria-hidden="true"><use href="../icons/play.svg#back"/></svg></button>
+    </nav>
     <section id="games-container" data-game-row aria-label="Games"></section>
     <div id="play-toast" role="status" class="hidden"></div>
   </main>
-  <script type="module" src="./play.js?v=3"></script>
+  <script type="module" src="./play.js?v=4"></script>
 </body>
 </html>

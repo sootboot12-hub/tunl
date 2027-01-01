@@ -1,3 +1,6 @@
+import { isPartnerExport } from './playgama.mjs';
+import { mountDock } from './player.js';
+
 // Instant in-page game player for tunl.ac (homepage + /play/ catalog).
 // Supports Playgama embeds and GitHub Pages (*.github.io) game links with 1-tap launch.
 (() => {
@@ -16,7 +19,7 @@
   ].join('; ');
 
   // Omitting allow-top-navigation prevents embedded third-party GitHub Pages games from hijacking tunl.ac.
-  const GH_SANDBOX = [
+  const EXTERNAL_SANDBOX = [
     'allow-scripts',
     'allow-same-origin',
     'allow-pointer-lock',
@@ -69,6 +72,7 @@
     if (raw.startsWith('https://playgama.com/export/game/')) {
       return { kind: 'playgama', url: raw };
     }
+    if (isPartnerExport(raw)) return { kind: 'partner', url: raw };
     const gh = normalizeGitHubPagesUrl(raw);
     if (gh) return { kind: 'github', url: gh };
     return null;
@@ -120,127 +124,40 @@
 
   const supportsDialog = typeof HTMLDialogElement !== 'undefined' && Boolean(HTMLDialogElement.prototype.showModal);
   let dialog = null;
-  let stage = null;
-  let backdrop = null;
-  let iconEl = null;
-  let titleEl = null;
-  let shareBtn = null;
-  let extEl = null;
-  let fsBtn = null;
-  let currentShareUrl = '';
+  let unmountDock;
   let pushedHistory = false;
-
-  async function copyText(text) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      try {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.append(ta);
-        ta.select();
-        const ok = document.execCommand('copy');
-        ta.remove();
-        return Boolean(ok);
-      } catch {
-        return false;
-      }
-    }
-  }
+  const originalTitle = document.title;
 
   function ensureDialog() {
     if (dialog) return dialog;
     dialog = document.createElement('dialog');
     dialog.id = 'pg-instant-player';
-    dialog.setAttribute('aria-labelledby', 'pg-instant-title');
+    dialog.className = 'pg-player';
     dialog.innerHTML = `
-      <div class="pg-bar">
-        <button type="button" class="pg-btn" id="pg-close" aria-label="Back">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg>
-        </button>
-        <div class="pg-brand">
-          <img id="pg-icon" alt="" width="26" height="26" hidden />
-          <span class="pg-title" id="pg-instant-title"></span>
-        </div>
-        <button type="button" class="pg-btn" id="pg-share" aria-label="Copy tunl play link" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h12v12H9ZM5 15H3V3h12v2"/></svg>
-        </button>
-        <a class="pg-btn" id="pg-open-ext" target="_blank" rel="noopener" aria-label="Open original page">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4h7v7M10 14 20 4M10 5H4v15h15v-6"/></svg>
-        </a>
-        <button type="button" class="pg-btn pg-fs" id="pg-fs" aria-label="Full screen" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
-        </button>
-      </div>
-      <div class="pg-stage" id="pg-stage">
-        <div class="pg-backdrop" id="pg-backdrop" aria-hidden="true"></div>
-        <button type="button" class="pg-btn pg-exit-fs" id="pg-exit-fs" aria-label="Exit full screen">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4m16 0h-5V4M9 20v-5H4m16 0h-5v5"/></svg>
-        </button>
-      </div>
-    `;
+      <div class="pg-stage"><div class="pg-backdrop" aria-hidden="true"></div></div>
+      <nav class="pg-dock" aria-label="Switch games"></nav>`;
     document.body.append(dialog);
-
-    stage = dialog.querySelector('#pg-stage');
-    backdrop = dialog.querySelector('#pg-backdrop');
-    iconEl = dialog.querySelector('#pg-icon');
-    titleEl = dialog.querySelector('#pg-instant-title');
-    shareBtn = dialog.querySelector('#pg-share');
-    extEl = dialog.querySelector('#pg-open-ext');
-    fsBtn = dialog.querySelector('#pg-fs');
-
-    dialog.querySelector('#pg-close').addEventListener('click', () => closePlayer(true));
-    dialog.addEventListener('cancel', (ev) => {
-      ev.preventDefault();
+    dialog.addEventListener('cancel', event => {
+      event.preventDefault();
       closePlayer(true);
     });
-
-    shareBtn.addEventListener('click', async () => {
-      if (!currentShareUrl) return;
-      const ok = await copyText(currentShareUrl);
-      shareBtn.classList.toggle('pg-copied', ok);
-      setTimeout(() => shareBtn.classList.remove('pg-copied'), 1200);
-    });
-
-    if (document.fullscreenEnabled && stage.requestFullscreen) {
-      fsBtn.hidden = false;
-      fsBtn.addEventListener('click', async () => {
-        try { await stage.requestFullscreen(); }
-        catch { fsBtn.hidden = true; }
-      });
-    }
-    dialog.querySelector('#pg-exit-fs').addEventListener('click', () => {
-      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    });
-
     return dialog;
   }
 
-  function unmountFrame() {
-    stage?.querySelector('iframe')?.remove();
-    stage?.classList.remove('is-loading');
-  }
-
   function closePlayer(popHistory) {
-    if (!dialog || !dialog.open) return;
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    unmountFrame();
+    if (!dialog?.open) return;
+    unmountDock?.();
+    dialog.querySelector('iframe')?.remove();
     document.body.classList.remove('pg-playing');
+    document.title = originalTitle;
     dialog.close();
-    if (popHistory && pushedHistory && history.state?.pgInstant) {
-      pushedHistory = false;
-      history.back();
-    } else {
-      pushedHistory = false;
-    }
+    if (popHistory && pushedHistory && history.state?.pgInstant) history.back();
+    pushedHistory = false;
   }
 
   function resolveMeta(link) {
     const host = link.closest('[data-game]') || link;
-    const slug = link.dataset.game || host.dataset.game || '';
+    const slug = link.dataset.slug || link.dataset.game || host.dataset.game || '';
     const embedInfo = classifyEmbed(link.dataset.embed || '');
     if (!embedInfo) return null;
 
@@ -267,66 +184,80 @@
     };
   }
 
+  function mountFrame(player, meta) {
+    const info = classifyEmbed(meta.embed);
+    if (!info) return false;
+    warmForEmbed(info.url);
+    const stage = player.querySelector('.pg-stage');
+    const backdrop = stage.querySelector('.pg-backdrop');
+    const title = meta.title || meta.slug || 'Game';
+    player.setAttribute('aria-label', title);
+    document.title = `${title} | tunl.ac`;
+    backdrop.style.backgroundImage = meta.screen ? `url("${meta.screen.replaceAll('"', '%22')}")` : '';
+    const frame = document.createElement('iframe');
+    frame.title = title;
+    frame.allow = ALLOW;
+    frame.allowFullscreen = true;
+    frame.setAttribute('fetchpriority', 'high');
+    frame.referrerPolicy = info.kind === 'github' ? 'no-referrer' : 'origin';
+    if (info.kind !== 'playgama') frame.setAttribute('sandbox', EXTERNAL_SANDBOX);
+    frame.src = info.url;
+    // Unload the previous game, including its sound, before starting the next.
+    stage.querySelector('iframe')?.remove();
+    stage.append(frame);
+    return true;
+  }
+
+  function attachDock(player, initial) {
+    const standalone = player.id === 'pg-standalone';
+    unmountDock?.();
+    unmountDock = mountDock(player.querySelector('.pg-dock'), initial, game => {
+      if (!mountFrame(player, game)) return false;
+      try {
+        // Never stack one browser history entry per switch. On the homepage
+        // keep the original path so relative Studio assets still resolve.
+        if (standalone) history.replaceState(null, '', game.shareUrl);
+        else if (pushedHistory) history.replaceState({ pgInstant: game.slug }, '',
+          location.pathname === '/play/' ? game.shareUrl : location.href);
+      } catch { /* History may be unavailable in local previews. */ }
+      return true;
+    });
+  }
+
   function openGame(meta) {
     const info = classifyEmbed(meta?.embed || '');
     if (!info) return false;
     if (!supportsDialog) {
-      location.href = info.kind === 'github' ? buildGhShareUrl(info.url) : (meta.shareUrl || info.url);
+      location.href = info.kind === 'github' ? buildGhShareUrl(info.url) : info.url;
       return true;
     }
-
-    warmForEmbed(info.url);
     const dlg = ensureDialog();
-    unmountFrame();
-
-    const title = meta.title || (info.kind === 'github' ? titleFromGitHubUrl(info.url) : (meta.slug || 'Game'));
-    titleEl.textContent = title;
-    if (meta.icon) {
-      iconEl.src = meta.icon;
-      iconEl.hidden = false;
-    } else {
-      iconEl.removeAttribute('src');
-      iconEl.hidden = true;
-    }
-    backdrop.style.backgroundImage = meta.screen ? `url("${meta.screen.replaceAll('"', '%22')}")` : '';
-    extEl.href = meta.externalUrl || info.url;
-    extEl.setAttribute('aria-label', info.kind === 'github' ? `Open ${title} on GitHub Pages` : `Open ${title} on Playgama`);
-
-    currentShareUrl = meta.shareUrl || (info.kind === 'github' ? buildGhShareUrl(info.url) : '');
-    shareBtn.hidden = !currentShareUrl;
-
-    const frame = document.createElement('iframe');
-    frame.title = info.kind === 'github' ? `${title} on GitHub Pages` : `${title} on Playgama`;
-    frame.allow = ALLOW;
-    frame.allowFullscreen = true;
-    frame.setAttribute('fetchpriority', 'high');
-    if (info.kind === 'github') {
-      frame.referrerPolicy = 'no-referrer';
-      frame.setAttribute('sandbox', GH_SANDBOX);
-    } else {
-      frame.referrerPolicy = 'origin';
-    }
-    stage.classList.add('is-loading');
-    frame.addEventListener('load', () => {
-      if (frame.isConnected) stage.classList.remove('is-loading');
-    }, { once: true });
-    frame.src = info.url;
-    stage.append(frame);
-
+    mountFrame(dlg, meta);
+    attachDock(dlg, meta);
     document.body.classList.add('pg-playing');
     if (!dlg.open) dlg.showModal();
 
     try {
       if (location.protocol !== 'file:') {
-        if (pushedHistory && history.state?.pgInstant) {
-          history.replaceState({ pgInstant: meta.slug || info.url }, '');
-        } else {
-          history.pushState({ pgInstant: meta.slug || info.url }, '');
-          pushedHistory = true;
-        }
+        const url = location.pathname === '/play/' && info.kind !== 'github'
+          ? `/play/?game=${encodeURIComponent(meta.slug)}` : location.href;
+        const state = { pgInstant: meta.slug || info.url };
+        if (pushedHistory && history.state?.pgInstant) history.replaceState(state, '', url);
+        else history.pushState(state, '', url);
+        pushedHistory = true;
       }
-    } catch { /* History push is optional. */ }
+    } catch { /* History is optional. */ }
     return true;
+  }
+
+  // Generated featured pages start the initial iframe in HTML, before JS loads.
+  const standalone = document.getElementById('pg-standalone');
+  if (standalone) {
+    attachDock(standalone, {
+      ...standalone.dataset,
+      embed: standalone.querySelector('iframe').src,
+      shareUrl: location.href,
+    });
   }
 
   for (const evt of ['pointerenter', 'touchstart']) {
