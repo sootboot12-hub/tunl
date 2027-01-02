@@ -69,6 +69,11 @@ import { PLAYER } from './live/world-player.js';
 import { WorldProject, WorldStateStore } from './live/world-project.js';
 import { sampleTerrain } from './live/world-terrain.js';
 import { WorldModeration } from './live/world-moderation.js';
+import {
+  executeWebIntent,
+  parseInboundWebIntent,
+  initInboundLaunchQueue,
+} from './live/world-intents.js';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -159,7 +164,7 @@ const paramPlotCoord = (() => {
 })();
 
 if (paramRoom && !paramPk && !hashShortScalar && !paramRoom.startsWith('LIVE-')) {
-  location.replace(`./rooms/${location.search}${location.hash}`);
+  location.replace(new URL(`./rooms/${location.search}${location.hash}`, import.meta.url).href);
 }
 
 if (params.get('hud') === '0') {
@@ -1293,7 +1298,9 @@ async function bootHostMode() {
       list.textContent = filterQ ? 'No matching landmarks.' : 'The first build will appear here.';
       return;
     }
-    for (const build of entries) {
+    const MAX_MAP_ROWS = 120;
+    const shownEntries = entries.slice(0, MAX_MAP_ROWS);
+    for (const build of shownEntries) {
       const row = document.createElement('div');
       row.className = 'item-row' + (build.unsaved ? ' is-unsaved' : build.preview ? ' is-preview' : '');
       row.innerHTML = '<div class="item-meta"><div class="item-title"></div><div class="item-sub"></div></div><button type="button" class="btn secondary sm">Visit</button>';
@@ -1323,6 +1330,12 @@ async function bootHostMode() {
       };
       list.appendChild(row);
     }
+    if (entries.length > MAX_MAP_ROWS) {
+      const more = document.createElement('div');
+      more.className = 'empty-note';
+      more.textContent = `Showing ${MAX_MAP_ROWS} of ${entries.length} landmarks. Search to narrow results.`;
+      list.appendChild(more);
+    }
   }
   function joinWorld() {
     if (project) {
@@ -1332,6 +1345,12 @@ async function bootHostMode() {
     project = new WorldProject({
       identity: state.identity,
       initialFocus: paramPlotCoord ? [paramPlotCoord[0] * 38, paramPlotCoord[1] * 38] : [0, 0],
+      onBatchStart() {
+        cubeWorld?.beginBatch();
+      },
+      onBatchEnd() {
+        cubeWorld?.endBatch();
+      },
       onChange(key, build) {
         cubeWorld.applyBuild(key, build);
         clearTimeout(mapRefresh);
@@ -1768,7 +1787,7 @@ async function bootHostMode() {
   }
 
   function getAgentSessionUrl() {
-    const base = new URL('./ai.md', location.href).href;
+    const base = new URL('./ai.md', import.meta.url).href;
     const frag = [`k=${encodeURIComponent(encodeSessionScalar(state.identity))}`];
     if (state.coordCode && state.coordJoinKey) {
       frag.push(`c=${encodeURIComponent(state.coordCode)}`);
@@ -1779,13 +1798,13 @@ async function bootHostMode() {
   }
 
   function getMaskedAgentSessionUrl() {
-    const base = new URL('./ai.md', location.href).href;
+    const base = new URL('./ai.md', import.meta.url).href;
     const extra = state.coordCode ? `&c=${encodeURIComponent(state.coordCode)}&j=••••••` : '';
     return `${base}?r=${encodeURIComponent(state.roomCode)}${isSharedCubeMap ? '&world=1' : ''}#k=••••••••••••••••${extra}`;
   }
 
   function getShareUrl(mode = 'collective') {
-    const base = new URL('./', location.href).href;
+    const base = new URL('./', import.meta.url).href;
     if (isSharedCubeMap) {
       if (mode === 'obs') return base + '?world=1&hud=0';
       if (mode === 'playable') return base + '?world=1&mode=explore';
@@ -1916,7 +1935,8 @@ async function bootHostMode() {
     const listEl = $('ai-swarm-list');
     const codeEl = $('ai-swarm-code');
     const warBtn = $('btn-ai-war-room');
-    const warHref = state.coordCode ? `./rooms/?room=${encodeURIComponent(state.coordCode)}` : './rooms/';
+    const roomsBase = new URL('./rooms/', import.meta.url).href;
+    const warHref = state.coordCode ? `${roomsBase}?room=${encodeURIComponent(state.coordCode)}` : roomsBase;
     if (warBtn) {
       warBtn.href = warHref;
       warBtn.classList.toggle('hidden', !state.coordCode);
@@ -2349,7 +2369,8 @@ async function bootHostMode() {
     const stList = $('swarm-tasks-list');
     const warLink = $('swarm-warroom-link');
     if (warLink) {
-      warLink.href = state.coordCode ? `./rooms/?room=${encodeURIComponent(state.coordCode)}` : './rooms/';
+      const roomsBase = new URL('./rooms/', import.meta.url).href;
+      warLink.href = state.coordCode ? `${roomsBase}?room=${encodeURIComponent(state.coordCode)}` : roomsBase;
       warLink.classList.toggle('hidden', !state.coordCode);
     }
     if (stWrap && stList) {
@@ -2439,7 +2460,7 @@ async function bootHostMode() {
       });
     }
 
-    if (isSharedCubeMap) return renderBuildList();
+    if (isSharedCubeMap) return;
     const vEl = $('version-list');
     vEl.innerHTML = '';
     updateUndoRedoButtons();
@@ -2640,12 +2661,15 @@ async function bootHostMode() {
         }
         if (!wasKnown) {
           const roleSuffix = role ? ` (${role})` : '';
+          const readyNote = payload?.listening === false
+            ? 'bridge connected (waiting for AI terminal to poll /wait)'
+            : `ready for ${state.commandPrefix}!`;
           showToast(`${name}${roleSuffix} joined the swarm!`);
           pushChat({
             id: `agent-hi-${aid}-${Date.now()}`,
             displayName: name,
             color: '#38bdf8',
-            message: `Joined live session${roleSuffix} — ready for ${state.commandPrefix}!`,
+            message: `Joined live session${roleSuffix} — ${readyNote}`,
             source: 'agent',
             kind: 'system',
           });
@@ -3420,6 +3444,7 @@ async function bootHostMode() {
     const targetApiBase = state.coordApiBase;
     let taskId = null;
     let assignedTarget = parsed.targetAgent;
+    const clientRequestId = String(item.clientRequestId || item.id || '').trim();
     if (targetCoord && targetSecret) {
       try {
         const task = await createCoordTask({
@@ -3427,6 +3452,8 @@ async function bootHostMode() {
           hostSecret: targetSecret,
           apiBase: targetApiBase,
           title: parsed.cleanPrompt,
+          prompt: parsed.cleanPrompt,
+          clientRequestId,
           description: `Requested by @${item.author} via ${item.source || 'tunl'}`,
           assignee: parsed.targetAgent,
           autoAssign: !parsed.targetAgent && !parsed.isAll,
@@ -3600,8 +3627,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const px = pos?.x ?? 0;
       const pz = pos?.z ?? 0;
       await project.ensureArea(px, pz);
-      const detailed = project.snapshot(builder, { x: px, z: pz, detail: true });
-      const summary = project.snapshot(builder, { x: px, z: pz, detail: false });
+      const { nearbyDetailed, nearbySummaries } = project.contextSnapshot(builder, { x: px, z: pz });
       const playerCtx = pos
         ? { position: pos.toArray().map((n) => Math.round(n * 100) / 100), facing: Math.round((cubeWorld.player.yaw || 0) * 1000) / 1000, height: PLAYER.height, radius: PLAYER.radius }
         : { position: [0, 0, 7], facing: 0, height: PLAYER.height, radius: PLAYER.radius };
@@ -3628,8 +3654,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         ].join(' '),
         userMessage: JSON.stringify({
           player: playerCtx,
-          nearbyDetailed: detailed.builds,
-          nearbySummaries: summary.builds.slice(0, 30),
+          nearbyDetailed,
+          nearbySummaries,
           request: prompt,
         }),
       });
@@ -4682,6 +4708,26 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     const dialogEl = $('world-dialog');
     const closeWorldDialog = () => dialogEl?.classList.add('hidden');
     $('world-dialog-close')?.addEventListener('click', closeWorldDialog);
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && dialogEl && !dialogEl.classList.contains('hidden')) {
+        closeWorldDialog();
+      }
+    });
+
+    // Capture native PWA install prompt & inbound Web App Intents (share_target, protocol_handlers, file_handlers)
+    let deferredPwaPrompt = null;
+    window.addEventListener('beforeinstallprompt', (ev) => {
+      ev.preventDefault();
+      deferredPwaPrompt = ev;
+    });
+    const inboundIntentState = {
+      ...parseInboundWebIntent(window.location.search),
+      launchedFiles: [],
+    };
+    initInboundLaunchQueue((files) => {
+      inboundIntentState.launchedFiles = files;
+      showToast(`Opened ${files.length} file(s) via File Handler: ${files.map((f) => f.name).join(', ')}`);
+    });
 
     const openWorldDialog = ({ speaker, text, choices = [], onChoice }) => {
       if (!dialogEl) return;
@@ -4716,6 +4762,87 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         doneBtn.onclick = closeWorldDialog;
         box.appendChild(doneBtn);
       }
+      dialogEl.classList.remove('hidden');
+    };
+
+    const openIntentNpcDialogUI = (npc) => {
+      if (!dialogEl || !npc) return;
+      $('world-dialog-speaker').textContent = `${npc.name} · ${npc.shortLabel}`;
+      $('world-dialog-text').textContent = npc.greeting || '';
+      const box = $('world-dialog-choices');
+      box.replaceChildren();
+
+      const meta = document.createElement('div');
+      meta.className = 'world-dialog-meta';
+      const cat = document.createElement('span');
+      cat.className = 'world-dialog-badge';
+      cat.style.borderColor = npc.color;
+      cat.style.color = npc.color;
+      cat.textContent = npc.category || 'WEB INTENT';
+      const api = document.createElement('span');
+      api.className = 'world-dialog-api mono';
+      api.textContent = npc.api || '';
+      meta.append(cat, api);
+      box.appendChild(meta);
+
+      let inputEl = null;
+      if (npc.input) {
+        inputEl = document.createElement('input');
+        inputEl.type = 'text';
+        inputEl.className = 'world-dialog-input';
+        inputEl.placeholder = npc.input.placeholder || '';
+        inputEl.value = npc.input.defaultValue || '';
+        inputEl.maxLength = 240;
+        box.appendChild(inputEl);
+      }
+
+      const resultEl = document.createElement('div');
+      resultEl.className = 'world-dialog-result hidden';
+
+      for (const act of npc.actions || []) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'world-dialog-choice intent-action';
+        btn.style.borderColor = `${npc.color}80`;
+        btn.textContent = `↗ ${act.label}`;
+        btn.onclick = () => {
+          // Run synchronously inside click handler so browser user-gesture gates allow the intent!
+          const promise = executeWebIntent(act.id, {
+            inputValue: inputEl ? inputEl.value : '',
+            getPlayerPos: () => (cubeWorld?.player ? cubeWorld.player.position.toArray() : [0, 0, 7]),
+            getWorldCanvas: () => cubeWorld?.renderer?.domElement || null,
+            getInboundState: () => inboundIntentState,
+            setInboundShare: (sh) => { inboundIntentState.hasShare = true; inboundIntentState.share = sh; },
+            openConnectAi: () => $('btn-connect-ai')?.click(),
+            showToast,
+            triggerPwaInstall: async () => {
+              if (!deferredPwaPrompt) return null;
+              const p = deferredPwaPrompt;
+              deferredPwaPrompt = null;
+              p.prompt();
+              const choice = await p.userChoice.catch(() => ({ outcome: 'dismissed' }));
+              return choice?.outcome === 'accepted' ? 'Installed tunl.ac PWA with App Shortcuts!' : 'Install prompt dismissed.';
+            },
+          });
+          promise.then((res) => {
+            if (!res) return;
+            resultEl.textContent = res.message || '';
+            resultEl.classList.remove('hidden', 'ok', 'warn');
+            resultEl.classList.add(res.ok ? 'ok' : 'warn');
+          });
+        };
+        box.appendChild(btn);
+      }
+
+      box.appendChild(resultEl);
+
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'world-dialog-choice';
+      doneBtn.textContent = 'Keep Exploring';
+      doneBtn.onclick = closeWorldDialog;
+      box.appendChild(doneBtn);
+
       dialogEl.classList.remove('hidden');
     };
 
@@ -4765,7 +4892,9 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       },
       onBehaviorEvent(ev) {
         if (!ev) return;
-        if (ev.kind === 'dialog') {
+        if (ev.kind === 'intent_dialog') {
+          openIntentNpcDialogUI(ev.npc);
+        } else if (ev.kind === 'dialog') {
           openWorldDialog(ev);
         } else if (ev.kind === 'dialog_reply') {
           if (ev.giveItem) showToast(`Received ${ev.giveItem}`);
@@ -4785,7 +4914,16 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         }
       },
     });
-    cubeWorld.init().catch(() => showToast('This map needs WebGL 2. Enable graphics acceleration and reload.', true));
+    cubeWorld.init().then(() => {
+      if (inboundIntentState.at) {
+        cubeWorld.teleportTo(inboundIntentState.at);
+      }
+      if (inboundIntentState.hasShare) {
+        showToast('Share Target received! Walk to Inbox Catcher to inspect.');
+      } else if (inboundIntentState.protocol) {
+        showToast(`Protocol intent received: ${inboundIntentState.protocol.slice(0, 48)}`);
+      }
+    }).catch(() => showToast('This map needs WebGL 2. Enable graphics acceleration and reload.', true));
     joinWorld();
     worldState = new WorldStateStore({
       playerId: cubeWorld.playerId,
@@ -4812,30 +4950,53 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     if (miniWrap && miniCanvas) {
       miniWrap.classList.remove('hidden');
       const mctx = miniCanvas.getContext('2d');
+      const bgCanvas = document.createElement('canvas');
+      bgCanvas.width = miniCanvas.width;
+      bgCanvas.height = miniCanvas.height;
+      const bgCtx = bgCanvas.getContext('2d');
+      let lastBgKey = '';
+      let lastFrameKey = '';
       const drawMinimap = () => {
-        if (!cubeWorld || !mctx || miniWrap.classList.contains('hidden')) return;
+        if (!cubeWorld || !mctx || document.hidden || miniWrap.classList.contains('hidden')) return;
         const st = cubeWorld.getMinimapState();
         const w = miniCanvas.width;
         const h = miniCanvas.height;
         const px = st.player.x;
         const pz = st.player.z;
 
-        // Low-res biome background (17x17 blocks -> <0.3ms!)
-        const cells = 17;
-        const cw = w / cells;
-        const ch = h / cells;
-        for (let ix = 0; ix < cells; ix++) {
-          for (let iz = 0; iz < cells; iz++) {
-            const wx = px + ((ix + 0.5) / cells - 0.5) * MINI_RANGE * 2;
-            const wz = pz + ((iz + 0.5) / cells - 0.5) * MINI_RANGE * 2;
-            const t = sampleTerrain(wx, wz, st.stamps);
-            const r = Math.round(t.color[0] * 175);
-            const g = Math.round(t.color[1] * 175);
-            const b = Math.round(t.color[2] * 175);
-            mctx.fillStyle = `rgb(${r},${g},${b})`;
-            mctx.fillRect(ix * cw, iz * ch, Math.ceil(cw), Math.ceil(ch));
+        const qx = Math.round(px / 3) * 3;
+        const qz = Math.round(pz / 3) * 3;
+        const bgKey = `${qx},${qz},${cubeWorld._terrainStampVersion || 0},${w}x${h}`;
+        const agentSig = st.agents.map((a) => `${Math.round(a.x)},${Math.round(a.z)},${a.active ? 1 : 0}`).join(';');
+        const intentSig = (st.intentNpcs || []).map((n) => `${Math.round(n.x / 2)},${Math.round(n.z / 2)}`).join(';');
+        const frameKey = `${bgKey}|${Math.round(px)},${Math.round(pz)},${Math.round(st.player.yaw * 50)}|${st.builds.length}|${agentSig}|${intentSig}`;
+        if (frameKey === lastFrameKey) return;
+        lastFrameKey = frameKey;
+
+        // Cache low-res biome background until player moves >= 3m or terrain stamps change
+        if (bgKey !== lastBgKey && bgCtx) {
+          lastBgKey = bgKey;
+          if (bgCanvas.width !== w || bgCanvas.height !== h) {
+            bgCanvas.width = w;
+            bgCanvas.height = h;
+          }
+          const cells = 17;
+          const cw = w / cells;
+          const ch = h / cells;
+          for (let ix = 0; ix < cells; ix++) {
+            for (let iz = 0; iz < cells; iz++) {
+              const wx = px + ((ix + 0.5) / cells - 0.5) * MINI_RANGE * 2;
+              const wz = pz + ((iz + 0.5) / cells - 0.5) * MINI_RANGE * 2;
+              const t = sampleTerrain(wx, wz, st.stamps);
+              const r = Math.round(t.color[0] * 175);
+              const g = Math.round(t.color[1] * 175);
+              const b = Math.round(t.color[2] * 175);
+              bgCtx.fillStyle = `rgb(${r},${g},${b})`;
+              bgCtx.fillRect(ix * cw, iz * ch, Math.ceil(cw), Math.ceil(ch));
+            }
           }
         }
+        mctx.drawImage(bgCanvas, 0, 0);
 
         // Crosshair ring
         mctx.strokeStyle = 'rgba(255,255,255,0.12)';
@@ -4857,6 +5018,19 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           mctx.beginPath();
           mctx.arc(mx, my, b.interactive ? 3.5 : 2.6, 0, Math.PI * 2);
           mctx.fill();
+        }
+
+        // Roaming Web App Intent NPCs (colored circles with crisp ring)
+        for (const npc of st.intentNpcs || []) {
+          const [mx, my] = toMini(npc.x, npc.z);
+          if (mx < -4 || mx > w + 4 || my < -4 || my > h + 4) continue;
+          mctx.fillStyle = npc.color || '#38bdf8';
+          mctx.beginPath();
+          mctx.arc(mx, my, 2.7, 0, Math.PI * 2);
+          mctx.fill();
+          mctx.strokeStyle = 'rgba(255,255,255,0.65)';
+          mctx.lineWidth = 0.7;
+          mctx.stroke();
         }
 
         // Living AI builder drones (cyan diamonds)
@@ -4968,7 +5142,7 @@ function getScultaWorker() {
   if (scultaWorkerFailed || typeof Worker === 'undefined') return null;
   if (scultaWorker) return scultaWorker;
   try {
-    const w = new Worker('./live/sculta-worker.js', { type: 'module' });
+    const w = new Worker(new URL('./live/sculta-worker.js', import.meta.url), { type: 'module' });
     w.addEventListener('message', (ev) => {
       const { id, glbBuffer, error } = ev.data || {};
       const entry = scultaWorkerPending.get(id);
@@ -4997,7 +5171,7 @@ async function getScultaEngineMainThread() {
   if (!scultaEnginePromise) {
     scultaEnginePromise = (async () => {
       const mod = await import('./vendor/sculta-edge.mjs');
-      const res = await fetch('./vendor/sculta.wasm');
+      const res = await fetch(new URL('./vendor/sculta.wasm', import.meta.url));
       if (!res.ok) throw new Error(`Failed to fetch Sculta WASM (${res.status})`);
       const wasmBytes = await res.arrayBuffer();
       return mod.loadSculta(wasmBytes);

@@ -13,6 +13,7 @@ import {
 } from './world-terrain.js';
 import { WorldPhysicsManager, stepVehicleDrive } from './world-physics.js';
 import { runSandboxedScript } from './world-script-vm.js';
+import { WEB_INTENT_NPCS } from './world-intents.js';
 const PLOT_STRIDE = 38;
 const CHUNK_PLOTS = 4;
 const FULL_RADIUS = 2;
@@ -177,7 +178,15 @@ export class SharedCubeWorld {
     // Procedural terrain & sculpting stamps
     this.terrainStamps = [];
     this._terrainStampFp = '';
+    this._terrainStampVersion = 0;
+    this._buildTerrainStamps = new Map();
+    this._stampsCacheDirty = false;
+    this._dirtyTerrainRegions = [];
     this._terrainCenterKey = '';
+    this._batchDepth = 0;
+    this._batchDirty = false;
+    this._terrainDirty = false;
+    this._expectedBuildCount = 0;
     this.terrainMesh = null;
     this.waterPlane = null;
     this.floraGroup = null;
@@ -196,8 +205,10 @@ export class SharedCubeWorld {
     this.playerScore = 0;
     this.inventory = new Map(); // item -> count
 
-    // Living AI builder drone avatars
+    // Living AI builder drone avatars & roaming Web App Intent NPCs
     this.agentAvatars = new Map();
+    this.intentNpcs = [];
+    this.intentNpcGroup = null;
 
     // Spatial networking
     this.chunkSubs = new Map(); // "cx,cz" -> sub
@@ -344,6 +355,7 @@ export class SharedCubeWorld {
     const startY = terrainWalkHeight(startX, startZ, this.terrainStamps);
     this.player.position.set(startX, startY, startZ);
     scene.add(this.player.rig.group);
+    this._initIntentNpcs();
     this._bindPlayerInput(renderer.domElement);
     this._syncRenderedRing();
     this._syncChunkSubscriptions();
@@ -361,17 +373,78 @@ export class SharedCubeWorld {
     this.playerName = String(name || 'Builder').slice(0, 24) || 'Builder';
   }
 
-  applyBuild(key, build) {
-    if (build.removed) this.builds.delete(key);
-    else this.builds.set(key, build);
-    const nextStamps = extractTerrainStamps(this.builds.values());
-    const nextFp = JSON.stringify(nextStamps);
-    const terrainChanged = nextFp !== this._terrainStampFp;
-    this.terrainStamps = nextStamps;
-    this._terrainStampFp = nextFp;
-    if (terrainChanged && this.scene) this._rebuildTerrain(true);
+  beginBatch() {
+    this._batchDepth++;
+  }
+
+  endBatch() {
+    if (this._batchDepth <= 0) return;
+    this._batchDepth--;
+    if (this._batchDepth === 0) this.flushPendingUpdates();
+  }
+
+  batch(fn) {
+    this.beginBatch();
+    try {
+      return fn();
+    } finally {
+      this.endBatch();
+    }
+  }
+
+  flushPendingUpdates() {
+    if (!this._batchDirty && !this._terrainDirty && !this._stampsCacheDirty) return;
+    const bypassedApply = this.builds.size !== this._expectedBuildCount;
+    this._expectedBuildCount = this.builds.size;
+    if (this._stampsCacheDirty || bypassedApply) {
+      this.terrainStamps = extractTerrainStamps(this.builds.values());
+      this._stampsCacheDirty = false;
+    }
+    const dirtyTerrain = this._terrainDirty || bypassedApply;
+    const dirtyRegions = bypassedApply ? null : this._dirtyTerrainRegions;
+    this._terrainDirty = false;
+    this._dirtyTerrainRegions = [];
+    this._batchDirty = false;
+    if (dirtyTerrain && this.scene) this._rebuildTerrain(true, dirtyRegions);
     this._syncRenderedRing();
     this._emitStats();
+  }
+
+  applyBuild(key, build) {
+    const hadKey = this.builds.has(key);
+    const nextStamps = (!build || build.removed || !Array.isArray(build.terrain) || build.terrain.length === 0)
+      ? null
+      : extractTerrainStamps([build]);
+    const prevEntry = this._buildTerrainStamps.get(key);
+    const nextFp = nextStamps ? JSON.stringify(nextStamps) : '';
+    const prevFp = prevEntry ? prevEntry.fp : '';
+
+    if (build.removed) {
+      this.builds.delete(key);
+      this._buildTerrainStamps.delete(key);
+      if (hadKey) this._expectedBuildCount--;
+    } else {
+      this.builds.set(key, build);
+      if (!hadKey) this._expectedBuildCount++;
+      if (nextStamps) this._buildTerrainStamps.set(key, { stamps: nextStamps, fp: nextFp });
+      else this._buildTerrainStamps.delete(key);
+    }
+
+    if (nextFp !== prevFp) {
+      this._terrainStampVersion++;
+      this._stampsCacheDirty = true;
+      this._terrainDirty = true;
+      if (prevEntry?.stamps) {
+        for (const s of prevEntry.stamps) this._dirtyTerrainRegions.push({ wx: s.wx, wz: s.wz, radius: s.radius });
+      }
+      if (nextStamps) {
+        for (const s of nextStamps) this._dirtyTerrainRegions.push({ wx: s.wx, wz: s.wz, radius: s.radius });
+      }
+    }
+
+    this._batchDirty = true;
+    if (this._batchDepth > 0) return;
+    this.flushPendingUpdates();
   }
 
   sampleTerrainAt(x, z) {
@@ -464,14 +537,60 @@ export class SharedCubeWorld {
     }
   }
 
-  _rebuildTerrain(force = false) {
+  _rebuildTerrain(force = false, dirtyRegions = null) {
     if (!this.scene || !this.THREE) return;
     const THREE = this.THREE;
     const fx = this.focusGx * PLOT_STRIDE;
     const fz = this.focusGz * PLOT_STRIDE;
     const centerKey = `${this.focusGx},${this.focusGz}`;
     if (!force && this._terrainCenterKey === centerKey && this.terrainMesh) return;
+    const canPatch = Boolean(
+      this.terrainMesh &&
+      this._terrainCenterKey === centerKey &&
+      Array.isArray(dirtyRegions) &&
+      dirtyRegions.length > 0 &&
+      dirtyRegions.length <= 24 &&
+      this.terrainMesh.geometry?.attributes?.position &&
+      this.terrainMesh.geometry?.attributes?.color
+    );
     this._terrainCenterKey = centerKey;
+
+    if (canPatch) {
+      const geo = this.terrainMesh.geometry;
+      const posAttr = geo.attributes.position;
+      const colorAttr = geo.attributes.color;
+      const colors = colorAttr.array;
+      const pad = (TERRAIN_MESH_SIZE / TERRAIN_SEGMENTS) * 1.1;
+      const regions = dirtyRegions.map((r) => {
+        const rad = r.radius + pad;
+        return { wx: r.wx, wz: r.wz, r2: rad * rad };
+      });
+      let updated = false;
+      for (let i = 0; i < posAttr.count; i++) {
+        const wx = fx + posAttr.getX(i);
+        const wz = fz + posAttr.getZ(i);
+        let hit = false;
+        for (let j = 0; j < regions.length; j++) {
+          const dx = wx - regions[j].wx;
+          const dz = wz - regions[j].wz;
+          if (dx * dx + dz * dz <= regions[j].r2) { hit = true; break; }
+        }
+        if (!hit) continue;
+        const s = sampleTerrain(wx, wz, this.terrainStamps);
+        posAttr.setY(i, s.height);
+        colors[i * 3] = s.color[0];
+        colors[i * 3 + 1] = s.color[1];
+        colors[i * 3 + 2] = s.color[2];
+        updated = true;
+      }
+      if (updated) {
+        posAttr.needsUpdate = true;
+        colorAttr.needsUpdate = true;
+        if (typeof geo.computeVertexNormals === 'function') geo.computeVertexNormals();
+      }
+      this._rebuildFlora(fx, fz);
+      return;
+    }
 
     if (this.terrainMesh) {
       this.scene.remove(this.terrainMesh);
@@ -518,53 +637,55 @@ export class SharedCubeWorld {
     this.groundPlane = mesh;
 
     if (this.waterPlane) this.waterPlane.position.set(fx, WATER_LEVEL, fz);
+    this._rebuildFlora(fx, fz);
+  }
 
-    // Rebuild wild trees & boulders around focus chunks (outside sanctuary & builds)
-    if (this.floraGroup) {
-      while (this.floraGroup.children.length > 0) {
-        this.floraGroup.remove(this.floraGroup.children[0]);
-      }
-      const anchors = [...this.builds.values()].map((b) => b.at).filter(Array.isArray);
-      const chunkSz = 76;
-      const cx0 = Math.floor(fx / chunkSz);
-      const cz0 = Math.floor(fz / chunkSz);
-      const trunkMat = this._getMat({ color: '#5c4033', roughness: 0.92, metalness: 0.02 });
-      const leafMatA = this._getMat({ color: '#1f5a32', roughness: 0.85, metalness: 0.02 });
-      const leafMatB = this._getMat({ color: '#2b6f3e', roughness: 0.85, metalness: 0.02 });
-      const rockMat = this._getMat({ color: '#5b636b', roughness: 0.9, metalness: 0.08 });
+  _rebuildFlora(fx, fz) {
+    if (!this.floraGroup || !this.THREE) return;
+    const THREE = this.THREE;
+    while (this.floraGroup.children.length > 0) {
+      this.floraGroup.remove(this.floraGroup.children[0]);
+    }
+    const anchors = [...this.builds.values()].map((b) => b.at).filter(Array.isArray);
+    const chunkSz = 76;
+    const cx0 = Math.floor(fx / chunkSz);
+    const cz0 = Math.floor(fz / chunkSz);
+    const trunkMat = this._getMat({ color: '#5c4033', roughness: 0.92, metalness: 0.02 });
+    const leafMatA = this._getMat({ color: '#1f5a32', roughness: 0.85, metalness: 0.02 });
+    const leafMatB = this._getMat({ color: '#2b6f3e', roughness: 0.85, metalness: 0.02 });
+    const rockMat = this._getMat({ color: '#5b636b', roughness: 0.9, metalness: 0.08 });
 
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const items = generateChunkFlora(cx0 + dx, cz0 + dz, chunkSz, this.terrainStamps, anchors);
-          for (const it of items) {
-            if (it.kind === 'pine') {
-              const tree = new THREE.Group();
-              tree.position.set(it.x, it.y, it.z);
-              tree.rotation.y = it.rotY;
-              tree.scale.set(it.scale, it.scale, it.scale);
-              const trunk = new THREE.Mesh(this._getGeo('cylinder'), trunkMat);
-              trunk.position.y = 0.7;
-              trunk.scale.set(0.32, 1.4, 0.32);
-              trunk.castShadow = true;
-              const lower = new THREE.Mesh(this._getGeo('cone'), leafMatA);
-              lower.position.y = 2.0;
-              lower.scale.set(2.1, 2.3, 2.1);
-              lower.castShadow = true;
-              const upper = new THREE.Mesh(this._getGeo('cone'), leafMatB);
-              upper.position.y = 3.2;
-              upper.scale.set(1.45, 1.9, 1.45);
-              upper.castShadow = true;
-              tree.add(trunk, lower, upper);
-              this.floraGroup.add(tree);
-            } else {
-              const rock = new THREE.Mesh(this._getGeo('dodecahedron'), rockMat);
-              rock.position.set(it.x, it.y + it.scale * 0.3, it.z);
-              rock.rotation.set(0.3, it.rotY, 0.2);
-              rock.scale.set(it.scale * 1.15, it.scale * 0.78, it.scale * 0.95);
-              rock.castShadow = true;
-              rock.receiveShadow = true;
-              this.floraGroup.add(rock);
-            }
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const items = generateChunkFlora(cx0 + dx, cz0 + dz, chunkSz, this.terrainStamps, anchors);
+        for (const it of items) {
+          if (it.kind === 'pine') {
+            const tree = new THREE.Group();
+            tree.position.set(it.x, it.y, it.z);
+            tree.rotation.y = it.rotY;
+            tree.scale.set(it.scale, it.scale, it.scale);
+            const trunk = new THREE.Mesh(this._getGeo('cylinder'), trunkMat);
+            trunk.position.y = 0.7;
+            trunk.scale.set(0.32, 1.4, 0.32);
+            trunk.castShadow = true;
+            const lower = new THREE.Mesh(this._getGeo('cone'), leafMatA);
+            lower.position.y = 2.0;
+            lower.scale.set(2.1, 2.3, 2.1);
+            lower.castShadow = true;
+            const upper = new THREE.Mesh(this._getGeo('cone'), leafMatB);
+            upper.position.y = 3.2;
+            upper.scale.set(1.45, 1.9, 1.45);
+            upper.castShadow = true;
+            tree.add(trunk, lower, upper);
+            this.floraGroup.add(tree);
+          } else {
+            const rock = new THREE.Mesh(this._getGeo('dodecahedron'), rockMat);
+            rock.position.set(it.x, it.y + it.scale * 0.3, it.z);
+            rock.rotation.set(0.3, it.rotY, 0.2);
+            rock.scale.set(it.scale * 1.15, it.scale * 0.78, it.scale * 0.95);
+            rock.castShadow = true;
+            rock.receiveShadow = true;
+            this.floraGroup.add(rock);
           }
         }
       }
@@ -745,7 +866,9 @@ export class SharedCubeWorld {
       const next = needed.get(key);
       if (next && entry.build === next.build && entry.full === next.full) continue;
       if (this.activeVehicle && this.activeVehicle.entry === entry) {
-        this.exitVehicle();
+        if (!this.builds.has(key) || this.builds.get(key)?.removed) {
+          this.exitVehicle();
+        }
       }
       for (const bid of entry.physicsBodyIds || []) this.physics.removeBody(bid);
       this.scene.remove(entry.group);
@@ -1863,12 +1986,20 @@ export class SharedCubeWorld {
   }
 
   enterVehicle(buildId, vehicleId = null) {
-    for (const entry of this.rendered.values()) {
+    for (const [buildKey, entry] of this.rendered.entries()) {
       if (!entry.full || entry.build?.id !== buildId) continue;
       for (const vrt of entry.vehicleRuntimes || []) {
         if (vehicleId && vrt.id !== vehicleId) continue;
-        this.activeVehicle = { entry, rt: vrt };
-        this.physics.requestRapier();
+        // Detach occupied vehicle onto the root scene so garage LOD eviction never ejects the driver.
+        if (vrt.node && this.scene && vrt.node.parent !== this.scene) {
+          vrt.homeOriginX = vrt.originX;
+          vrt.homeOriginZ = vrt.originZ;
+          vrt.originX = 0;
+          vrt.originZ = 0;
+          vrt.node.position.set(vrt.x, vrt.y, vrt.z);
+          this.scene.add(vrt.node);
+        }
+        this.activeVehicle = { entry, buildKey, rt: vrt, detached: Boolean(this.scene) };
         if (this.player?.rig?.group) this.player.rig.group.visible = false;
         this.onVehicleChange({ driving: true, buildId, vehicleId: vrt.id, label: vrt.label, kind: vrt.kind, speed: 0 });
         for (const srt of entry.scriptRuntimes || []) {
@@ -1882,8 +2013,22 @@ export class SharedCubeWorld {
 
   exitVehicle() {
     if (!this.activeVehicle) return false;
-    const { rt } = this.activeVehicle;
+    const { entry, buildKey, rt, detached } = this.activeVehicle;
     this.activeVehicle = null;
+    if (detached && rt.node) {
+      const currentEntry = this.rendered.get(buildKey);
+      if (currentEntry && currentEntry === entry && entry.group) {
+        rt.originX = rt.homeOriginX ?? (entry.build?.at?.[0] || 0);
+        rt.originZ = rt.homeOriginZ ?? (entry.build?.at?.[1] || 0);
+        rt.node.position.set(rt.x - rt.originX, rt.y, rt.z - rt.originZ);
+        entry.group.add(rt.node);
+      } else if (this.scene && rt.node.parent === this.scene) {
+        // Garage left render range — keep parked at world position until removed or reloaded.
+        if (!this.builds.has(buildKey) || this.builds.get(buildKey)?.removed) {
+          this.scene.remove(rt.node);
+        }
+      }
+    }
     if (this.player) {
       const sideX = rt.x - Math.cos(rt.yaw) * 2.2;
       const sideZ = rt.z + Math.sin(rt.yaw) * 2.2;
@@ -1900,10 +2045,303 @@ export class SharedCubeWorld {
     if (this.activeVehicle) return this.exitVehicle();
     if (!this.activeInteract) return false;
     const a = this.activeInteract;
+    if (a.kind === 'intent_npc' && a.npc) return this.openIntentNpcDialog(a.npc.spec.id);
     if (a.kind === 'vehicle') return this.enterVehicle(a.buildId, a.vehicleId);
     if (a.kind === 'script') return Boolean(this._executeScript(a.entry, a.srt, this.elapsed));
     if (a.kind === 'npc' && a.behaviorId) return this.triggerBehavior(a.buildId, a.behaviorId);
     return this._executeBehavior(a.entry, a.rt, this.elapsed);
+  }
+
+  _initIntentNpcs() {
+    if (!this.THREE || !this.scene) return;
+    const THREE = this.THREE;
+    if (this.intentNpcGroup) {
+      this.scene.remove(this.intentNpcGroup);
+    }
+    this.intentNpcs = [];
+    const root = new THREE.Group();
+    root.name = 'web-intent-npcs';
+    this.scene.add(root);
+    this.intentNpcGroup = root;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+
+    for (let i = 0; i < WEB_INTENT_NPCS.length; i++) {
+      const spec = WEB_INTENT_NPCS[i];
+      const homeX = Number(spec.home?.[0]) || 0;
+      const homeZ = Number(spec.home?.[1]) || 0;
+      const startY = terrainWalkHeight(homeX, homeZ, this.terrainStamps);
+
+      const rig = createRig(THREE, spec.color, this.rigAssets);
+      const node = rig.group;
+      node.name = `intent-npc:${spec.id}`;
+      node.userData.intentNpcId = spec.id;
+      node.traverse((child) => {
+        if (child.isMesh) {
+          child.userData.intentNpcId = spec.id;
+          child.userData.solid = false;
+          if (isMobile) child.castShadow = false;
+        }
+      });
+
+      // Glowing ground halo so players can spot every Intent NPC across the meadow
+      const ringMat = this._getMat({
+        color: spec.color,
+        emissive: spec.color,
+        emissiveIntensity: 0.9,
+        opacity: 0.58,
+        roughness: 0.25,
+      });
+      if (ringMat && THREE.DoubleSide !== undefined) ringMat.side = THREE.DoubleSide;
+      const ring = new THREE.Mesh(this._getGeo('ring'), ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      ring.scale.set(1.25, 1.25, 1);
+      ring.position.y = 0.035;
+      ring.userData.intentNpcId = spec.id;
+      node.add(ring);
+
+      // Playful floating glowing toy orb orbiting each roaming NPC
+      const orbType = spec.category === 'INBOUND PWA'
+        ? 'icosahedron'
+        : spec.category === 'PICKER'
+          ? 'sphere'
+          : 'octahedron';
+      const orb = new THREE.Mesh(
+        this._getGeo(orbType),
+        this._getMat({
+          color: spec.color,
+          emissive: spec.color,
+          emissiveIntensity: 1.25,
+          roughness: 0.18,
+          metalness: 0.35,
+        }),
+      );
+      orb.scale.set(0.28, 0.28, 0.28);
+      orb.position.set(0.62, 1.55, 0);
+      orb.userData.intentNpcId = spec.id;
+      node.add(orb);
+
+      const badge = this._makeNameSprite(spec.shortLabel || spec.name, spec.color);
+      if (badge) {
+        badge.scale.set(2.55, 0.64, 1);
+        badge.position.y = 2.42;
+        badge.userData.intentNpcId = spec.id;
+        node.add(badge);
+      }
+
+      const initAngle = ((i * 2.399963) % (Math.PI * 2));
+      const initRad = 1.4 + (i % 3) * 0.85;
+      const startX = homeX + Math.cos(initAngle) * Math.min(initRad, spec.wanderRadius * 0.55);
+      const startZ = homeZ + Math.sin(initAngle) * Math.min(initRad, spec.wanderRadius * 0.55);
+      const startYaw = initAngle + Math.PI * 0.5;
+      node.position.set(startX, startY, startZ);
+      node.rotation.y = startYaw;
+      root.add(node);
+
+      const tgtAng = initAngle + 1.4;
+      const tgtRad = 1.6 + Math.random() * Math.max(1.2, spec.wanderRadius - 1.6);
+      this.intentNpcs.push({
+        spec,
+        node,
+        orb,
+        ring,
+        poseFn: rig.pose,
+        homeX,
+        homeZ,
+        x: startX,
+        y: startY,
+        z: startZ,
+        yaw: startYaw,
+        speed: spec.speed || 2.35,
+        curSpeed: 0,
+        wanderRadius: spec.wanderRadius || 4.8,
+        wanderTarget: [homeX + Math.cos(tgtAng) * tgtRad, homeZ + Math.sin(tgtAng) * tgtRad],
+        state: i % 3 === 0 ? 'play' : 'roam',
+        stateTimer: 1.5 + (i % 5) * 0.7,
+        playPhase: i * 1.17,
+        greetingBounce: 0,
+      });
+    }
+  }
+
+  openIntentNpcDialog(npcId) {
+    const npc = this.intentNpcs.find((n) => n.spec.id === npcId);
+    if (!npc) return false;
+    npc.greetingBounce = 0.55;
+    if (this.player?.position) {
+      const dx = this.player.position.x - npc.x;
+      const dz = this.player.position.z - npc.z;
+      npc.yaw = Math.atan2(-dx, -dz);
+    }
+    this.onBehaviorEvent({
+      kind: 'intent_dialog',
+      npc: npc.spec,
+      position: [npc.x, npc.y, npc.z],
+    });
+    return true;
+  }
+
+  getIntentNpc(npcId) {
+    return this.intentNpcs.find((n) => n.spec.id === npcId) || null;
+  }
+
+  _tickIntentNpcs(dt, p, nearest, nearestDist) {
+    const t = this.elapsed;
+    const list = this.intentNpcs;
+    const count = list.length;
+
+    for (let i = 0; i < count; i++) {
+      const npc = list[i];
+      const style = npc.spec.playStyle || 'hop';
+      const dPlayer = p ? Math.hypot(p.x - npc.x, p.z - npc.z) : Infinity;
+      const nearPlayer = dPlayer < 4.4;
+
+      if (npc.greetingBounce > 0) {
+        npc.greetingBounce = Math.max(0, npc.greetingBounce - dt);
+      }
+
+      let bounceY = 0;
+      let headPitch = 0;
+      let poseSpeed = 0;
+
+      if (nearPlayer && p) {
+        // Stop roaming, face the player, and do a friendly welcoming bounce!
+        const targetYaw = Math.atan2(-(p.x - npc.x), -(p.z - npc.z));
+        const diff = targetYaw - npc.yaw;
+        npc.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 8);
+        npc.curSpeed = 0;
+        bounceY = Math.abs(Math.sin(t * 5.2 + npc.playPhase)) * 0.14;
+        if (npc.greetingBounce > 0) bounceY += Math.sin((npc.greetingBounce / 0.55) * Math.PI) * 0.34;
+        headPitch = -0.08 + Math.sin(t * 3.4 + npc.playPhase) * 0.08;
+        poseSpeed = 0.65;
+      } else {
+        npc.stateTimer -= dt;
+        if (npc.state === 'play') {
+          npc.curSpeed = 0;
+          if (style === 'hop') {
+            bounceY = Math.abs(Math.sin(t * 6.4 + npc.playPhase)) * 0.42;
+            poseSpeed = 1.9;
+          } else if (style === 'twirl') {
+            npc.yaw += dt * 3.8;
+            bounceY = Math.abs(Math.sin(t * 4.5 + npc.playPhase)) * 0.2;
+            poseSpeed = 1.5;
+          } else if (style === 'groove') {
+            npc.yaw += Math.sin(t * 4.2 + npc.playPhase) * dt * 1.4;
+            bounceY = Math.abs(Math.sin(t * 5.8 + npc.playPhase)) * 0.18;
+            poseSpeed = 2.1;
+          } else if (style === 'chase') {
+            // Playfully circle around their own orbiting glowing toy orb
+            const orbitAng = t * 2.6 + npc.playPhase;
+            const ox = npc.x + Math.cos(orbitAng) * 0.9;
+            const oz = npc.z + Math.sin(orbitAng) * 0.9;
+            const targetYaw = Math.atan2(-(ox - npc.x), -(oz - npc.z));
+            const diff = targetYaw - npc.yaw;
+            npc.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 6);
+            bounceY = Math.abs(Math.sin(t * 6.0 + npc.playPhase)) * 0.24;
+            poseSpeed = 2.5;
+          } else {
+            // wave / dash playful pause
+            headPitch = Math.sin(t * 4.8 + npc.playPhase) * 0.2;
+            bounceY = Math.abs(Math.sin(t * 4.4 + npc.playPhase)) * 0.16;
+            poseSpeed = 1.1;
+          }
+
+          if (npc.stateTimer <= 0) {
+            npc.state = 'roam';
+            npc.stateTimer = 3.2 + Math.random() * 4.2;
+            const ang = Math.random() * Math.PI * 2;
+            const rad = 1.4 + Math.random() * Math.max(1.2, npc.wanderRadius - 1.4);
+            npc.wanderTarget = [npc.homeX + Math.cos(ang) * rad, npc.homeZ + Math.sin(ang) * rad];
+          }
+        } else {
+          // Roaming playfully across their home patch
+          const [tx, tz] = npc.wanderTarget;
+          let dx = tx - npc.x;
+          let dz = tz - npc.z;
+          const dist = Math.hypot(dx, dz);
+
+          if (dist < 0.75 || npc.stateTimer <= 0) {
+            npc.state = 'play';
+            npc.stateTimer = 1.7 + Math.random() * 2.2;
+            npc.curSpeed = 0;
+          } else {
+            // Soft separation from nearby Intent NPCs so they never stack
+            let sepX = 0;
+            let sepZ = 0;
+            for (let j = 0; j < count; j++) {
+              if (i === j) continue;
+              const o = list[j];
+              const sdx = npc.x - o.x;
+              const sdz = npc.z - o.z;
+              const sd = Math.hypot(sdx, sdz);
+              if (sd > 0.01 && sd < 2.2) {
+                const push = (2.2 - sd) / 2.2;
+                sepX += (sdx / sd) * push * 1.4;
+                sepZ += (sdz / sd) * push * 1.4;
+              }
+            }
+            dx = dx / dist + sepX;
+            dz = dz / dist + sepZ;
+            const mLen = Math.hypot(dx, dz) || 1;
+            dx /= mLen;
+            dz /= mLen;
+
+            const speedMul = style === 'dash' ? 1.25 : style === 'hop' ? 1.05 : 1.0;
+            const stepSpeed = npc.speed * speedMul;
+            const step = Math.min(dist, stepSpeed * dt);
+            npc.x += dx * step;
+            npc.z += dz * step;
+            const targetYaw = Math.atan2(-dx, -dz);
+            const diff = targetYaw - npc.yaw;
+            npc.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 7);
+            npc.curSpeed = stepSpeed;
+            poseSpeed = stepSpeed;
+
+            if (style === 'hop') {
+              bounceY = Math.abs(Math.sin(t * 6.2 + npc.playPhase)) * 0.28;
+            } else if (style === 'groove') {
+              bounceY = Math.abs(Math.sin(t * 5.2 + npc.playPhase)) * 0.1;
+            }
+          }
+        }
+      }
+
+      npc.y = terrainWalkHeight(npc.x, npc.z, this.terrainStamps);
+      npc.node.position.set(npc.x, npc.y + bounceY, npc.z);
+      npc.node.rotation.y = npc.yaw;
+      if (npc.poseFn) npc.poseFn(dt, poseSpeed, headPitch, false);
+
+      // Keep ground halo grounded while NPC hops & orbit the floating toy orb
+      if (npc.ring) {
+        npc.ring.position.y = 0.035 - bounceY;
+        const pulse = nearPlayer ? 1.38 + Math.sin(t * 6) * 0.1 : 1.22;
+        npc.ring.scale.set(pulse, pulse, 1);
+      }
+      if (npc.orb) {
+        const orbAng = t * (nearPlayer ? 3.8 : 2.1) + npc.playPhase;
+        const orbRad = style === 'chase' ? 0.92 : 0.66;
+        npc.orb.position.set(
+          Math.cos(orbAng) * orbRad,
+          1.62 + Math.sin(t * 3.6 + npc.playPhase) * 0.22 - bounceY * 0.35,
+          Math.sin(orbAng) * orbRad,
+        );
+        npc.orb.rotation.y = t * 2.4 + npc.playPhase;
+        npc.orb.rotation.x = t * 1.5;
+      }
+
+      if (!this.activeVehicle && p && dPlayer <= 4.4 && dPlayer < nearestDist) {
+        nearestDist = dPlayer;
+        nearest = {
+          kind: 'intent_npc',
+          npc,
+          buildId: 'intent-plaza',
+          behaviorId: npc.spec.id,
+          title: npc.spec.name,
+          label: `Talk to ${npc.spec.name} · ${npc.spec.shortLabel}`,
+        };
+      }
+    }
+
+    return { nearest, nearestDist };
   }
 
   triggerBehavior(buildId, behaviorId = null) {
@@ -2151,6 +2589,12 @@ export class SharedCubeWorld {
       }
     }
 
+    if (this.intentNpcs.length > 0) {
+      const res = this._tickIntentNpcs(dt, p, nearest, nearestDist);
+      nearest = res.nearest;
+      nearestDist = res.nearestDist;
+    }
+
     if (this._solidsDirty) this._refreshSolids();
 
     const nextKey = this.activeVehicle
@@ -2347,6 +2791,13 @@ export class SharedCubeWorld {
         x: d.group.position.x,
         z: d.group.position.z,
         active: Date.now() < d.beamUntil,
+      })),
+      intentNpcs: this.intentNpcs.map((n) => ({
+        id: n.spec.id,
+        name: n.spec.shortLabel,
+        color: n.spec.color,
+        x: n.x,
+        z: n.z,
       })),
       stamps: this.terrainStamps,
       timeMode: this.timeMode,
@@ -2577,6 +3028,25 @@ export class SharedCubeWorld {
     ray.setFromCamera(ndc, this.camera);
     const hits = ray.intersectObjects(this.scene.children, true);
     for (const h of hits) {
+      let intentNode = h.object;
+      while (intentNode && !intentNode.userData?.intentNpcId) intentNode = intentNode.parent;
+      if (intentNode?.userData?.intentNpcId) {
+        const npc = this.getIntentNpc(intentNode.userData.intentNpcId);
+        if (npc) {
+          const dist = this.player?.position
+            ? Math.hypot(this.player.position.x - npc.x, this.player.position.z - npc.z)
+            : 0;
+          if (dist <= 5.5) {
+            this.openIntentNpcDialog(npc.spec.id);
+          } else {
+            this.onBehaviorEvent({
+              kind: 'toast',
+              text: `Walk closer to talk to ${npc.spec.name} (${Math.round(dist)}m away)`,
+            });
+          }
+          return;
+        }
+      }
       let node = h.object;
       while (node && !node.userData?.buildKey) node = node.parent;
       const build = this.builds.get(node?.userData?.buildKey);

@@ -7,10 +7,42 @@
   "scope": "./",
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
+  "launch_handler": {
+    "client_mode": ["focus-existing", "auto"]
+  },
   "orientation": "any",
   "background_color": "#09090b",
   "theme_color": "#9147ff",
   "categories": ["games", "entertainment", "developer"],
+  "share_target": {
+    "action": "./?world=1",
+    "method": "GET",
+    "params": {
+      "title": "share_title",
+      "text": "share_text",
+      "url": "share_url"
+    }
+  },
+  "protocol_handlers": [
+    {
+      "protocol": "web+tunl",
+      "url": "./?world=1&protocol=%s"
+    },
+    {
+      "protocol": "geo",
+      "url": "./?world=1&protocol=%s"
+    }
+  ],
+  "file_handlers": [
+    {
+      "action": "./?world=1",
+      "accept": {
+        "application/json": [".tunl", ".json"],
+        "application/geo+json": [".geojson"],
+        "application/gpx+xml": [".gpx"]
+      }
+    }
+  ],
   "icons": [
     {
       "src": "./icons/icon-192.png?v=2",
@@ -32,6 +64,18 @@
     }
   ],
   "shortcuts": [
+    {
+      "name": "Open World Intent Plaza",
+      "short_name": "Intents",
+      "url": "./?world=1&mode=explore",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png?v=2",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
     {
       "name": "New 3D Game Room",
       "short_name": "New Room",

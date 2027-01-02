@@ -68,7 +68,7 @@ jobs:
           sed -i "s|/vendor/three\.min\.js'|/vendor/three.min.js?v=${THREE_HASH}'|g; s|/vendor/rapier3d\.min\.js'|/vendor/rapier3d.min.js?v=${RAPIER_HASH}'|g" _site/live/agent.mjs
           sed -i "s|home\.js?v=5|home.js?v=${VER}|g" _site/rooms/index.html
           sed -i "s|tunl-v2\.0\.0|tunl-${VER}|g" _site/sw.js
-          sed -i "s|world-project\.js|world-project.js?v=${VER}|g; s|world-player\.js|world-player.js?v=${VER}|g" _site/landing.js _site/live/world-engine.js
+          sed -i "s|world-project\.js|world-project.js?v=${VER}|g; s|world-player\.js|world-player.js?v=${VER}|g; s|world-intents\.js|world-intents.js?v=${VER}|g" _site/landing.js _site/live/world-engine.js
           node scripts/minify-site.mjs _site
           touch _site/.nojekyll
 
