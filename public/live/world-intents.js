@@ -44,15 +44,52 @@ export function buildPhantomSolLaunch(amountSol = 0.1, {
   };
 }
 
+// Crisp 24x24 vector icon paths (used both for 3D floating village icon sprites & inline HUD SVGs)
+export const ICON_PATHS = Object.freeze({
+  phantom: 'M12 3C7.6 3 4 6.6 4 11v7.6c0 .8.9 1.2 1.5.7l1.8-1.4c.4-.3 1-.3 1.4 0l1.1.9c.4.3 1 .3 1.4 0l1.1-.9c.4-.3 1-.3 1.4 0l1.8 1.4c.6.5 1.5.1 1.5-.7V11c0-4.4-3.6-8-8-8Z M9.5 10.5a1.2 1.2 0 1 0 0 .01 M14.5 10.5a1.2 1.2 0 1 0 0 .01',
+  camera: 'M4 8h3l1.5-2h7L17 8h3a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5v-9A1.5 1.5 0 0 1 4 8Z M12 10.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7Z',
+  folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z',
+  share: 'M18 5a2.5 2.5 0 1 0 0 .01 M6 12a2.5 2.5 0 1 0 0 .01 M18 19a2.5 2.5 0 1 0 0 .01 M8.2 10.8l7.6-4.6 M8.2 13.2l7.6 4.6',
+  users: 'M9 11a3.5 3.5 0 1 0 0-7a3.5 3.5 0 1 0 0 7Z M3 20v-1.5A4.5 4.5 0 0 1 7.5 14h3A4.5 4.5 0 0 1 15 18.5V20 M16.5 4.5a3 3 0 0 1 0 6 M21 20v-1.5a4 4 0 0 0-3-3.8',
+  key: 'M8 14a4.5 4.5 0 1 1 3.8-6.9L21 7v3h-2.5v2.5H16v2h-3.6A4.5 4.5 0 0 1 8 14Z M7.5 10a1 1 0 1 0 0 .01',
+  clipboard: 'M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1Z M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2 M8.5 12h7 M8.5 16h5',
+  gps: 'M12 2v4 M12 18v4 M2 12h4 M18 12h4 M12 7a5 5 0 1 0 0 10a5 5 0 1 0 0-10Z M12 11a1 1 0 1 0 0 2a1 1 0 1 0 0-2Z',
+  wireless: 'M5 12.5a9.5 9.5 0 0 1 14 0 M8.2 15.5a5.5 5.5 0 0 1 7.6 0 M12 19a1.2 1.2 0 1 0 0 .01 M2.5 9.5a13.5 13.5 0 0 1 19 0',
+  bell: 'M18 15V10a6 6 0 1 0-12 0v5l-2 2.5h16L18 15Z M10 20a2.2 2.2 0 0 0 4 0',
+  music: 'M9 18V6l11-2v12 M9 18a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0Z M20 16a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0Z',
+  card: 'M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z M3 10h18 M7 15h4',
+  inbox: 'M4 5h16l1.5 9v5H2.5v-5L4 5Z M2.5 14h5l1.8 2.5h5.4L16.5 14h5 M12 7v5 M9.5 9.5L12 12l2.5-2.5',
+  bolt: 'M13 2L4.5 13.5H12L11 22l8.5-11.5H12L13 2Z',
+  link: 'M10 14a4 4 0 0 1 0-5.7l2.8-2.8a4 4 0 0 1 5.7 5.7l-1.4 1.4 M14 10a4 4 0 0 1 0 5.7l-2.8 2.8a4 4 0 0 1-5.7-5.7l1.4-1.4',
+  sparkle: 'M12 2l2.4 7.6L22 12l-7.6 2.4L12 22l-2.4-7.6L2 12l7.6-2.4L12 2Z',
+  map: 'M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 1 1 13 0c0 5.4-6.5 11-6.5 11Z M12 8a2.2 2.2 0 1 0 0 4.4a2.2 2.2 0 1 0 0-4.4Z',
+  launch: 'M14 4h6v6 M20 4l-9.5 9.5 M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5',
+  chat: 'M4 5h16a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 17H9l-5 3.5V6.5A1.5 1.5 0 0 1 4 5Z',
+  phone: 'M6.5 4h3l1.5 4-2 1.5a11 11 0 0 0 5.5 5.5l1.5-2 4 1.5v3A2 2 0 0 1 18 20C10.3 20 4 13.7 4 6a2 2 0 0 1 2.5-2Z',
+  sms: 'M4 5h16a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 20 17H9l-5 3.5V6.5A1.5 1.5 0 0 1 4 5Z M8.5 11h.01 M12 11h.01 M15.5 11h.01',
+  mail: 'M3 6h18v12H3V6Z M3 7l9 6 9-6',
+  calendar: 'M4 6h16v14H4V6Z M8 3v4 M16 3v4 M4 10h16 M8.5 14h2 M13.5 14h2',
+  gamepad: 'M6.5 9h11a4 4 0 0 1 3.8 5.2l-1 3a2.2 2.2 0 0 1-3.7.8L15 16H9l-1.6 2a2.2 2.2 0 0 1-3.7-.8l-1-3A4 4 0 0 1 6.5 9Z M7 12.5h3 M8.5 11v3 M15.5 12h.01 M17.5 13.5h.01',
+  crosshair: 'M12 3v4 M12 17v4 M3 12h4 M17 12h4 M12 6a6 6 0 1 0 0 12a6 6 0 1 0 0-12Z M12 11.5a.5.5 0 1 0 0 1',
+  car: 'M5 13l2-5h10l2 5v5h-2v-1.5H7V18H5v-5Z M7.5 14.5h.01 M16.5 14.5h.01',
+  cube: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3Z M12 12l8-4.5 M12 12v9 M12 12L4 7.5',
+  crown: 'M3 17l2-9 4.5 4L12 6l2.5 6L19 8l2 9H3Z M4 20h16',
+});
+
+export function iconSvgMarkup(iconKey, { size = 16, cls = 'ic' } = {}) {
+  const d = ICON_PATHS[iconKey] || ICON_PATHS.sparkle;
+  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+
 export const PLAYGAMA_ARCADE_GAMES = Object.freeze([
-  { id: 'pg-sniper-arena', slug: 'sniper-arena', name: 'Sniper Arena', shortLabel: '🎮 Sniper', color: '#f97316', playStyle: 'dash', home: [-4.8, 4.4], desc: 'Sharpshooter arena — talk to me to pop Sniper Arena open in a sub-frame!' },
-  { id: 'pg-mr-racer', slug: 'mr-racer-car-racing', name: 'MR RACER', shortLabel: '🎮 Racer', color: '#ef4444', playStyle: 'dash', home: [-7.6, 6.8], desc: 'High-speed street racing right inside a live sub-frame!' },
-  { id: 'pg-mine-3d', slug: 'mine-survival-creative', name: 'Mine 3D', shortLabel: '🎮 Mine 3D', color: '#22c55e', playStyle: 'hop', home: [7.6, 6.8], desc: 'Survival & creative block crafting — talk to play in-world!' },
-  { id: 'pg-barry-parkour', slug: 'barry-prison-parkour-escape', name: 'Barry Parkour', shortLabel: '🎮 Parkour', color: '#ec4899', playStyle: 'hop', home: [-5.2, 11.2], desc: 'Obby parkour escape — jump right into the sub-frame!' },
-  { id: 'pg-steal-egg', slug: 'steal-an-egg-3d', name: 'Steal an Egg 3D', shortLabel: '🎮 Egg 3D', color: '#eab308', playStyle: 'chase', home: [5.2, 11.2], desc: '3D egg heist chaos — play immediately in a floating sub-frame!' },
-  { id: 'pg-popping-candies', slug: 'popping-candies', name: 'Popping Candies', shortLabel: '🎮 Candies', color: '#f472b6', playStyle: 'groove', home: [-9.4, 11.0], desc: 'Cozy match-3 puzzle popping right inside our app!' },
-  { id: 'pg-block-blast', slug: 'block-blast-master', name: 'Block Blast', shortLabel: '🎮 Blocks', color: '#38bdf8', playStyle: 'twirl', home: [9.4, 11.0], desc: 'Addictive block-puzzle arcade sub-frame!' },
-  { id: 'pg-cube-ragdoll', slug: 'cube-playground-ragdoll-sandbox-3d', name: 'Cube Ragdoll 3D', shortLabel: '🎮 Ragdoll', color: '#a855f7', playStyle: 'wave', home: [4.6, 15.0], desc: 'Physics ragdoll sandbox 3D right in an embedded sub-frame!' },
+  { id: 'pg-sniper-arena', slug: 'sniper-arena', icon: 'crosshair', name: 'Sniper Arena', shortLabel: 'Sniper', color: '#f97316', playStyle: 'dash', home: [-4.8, 4.4], desc: 'Sharpshooter arena — talk to me to pop Sniper Arena open in a sub-frame!' },
+  { id: 'pg-mr-racer', slug: 'mr-racer-car-racing', icon: 'car', name: 'MR RACER', shortLabel: 'Racer', color: '#ef4444', playStyle: 'dash', home: [-7.6, 6.8], desc: 'High-speed street racing right inside a live sub-frame!' },
+  { id: 'pg-mine-3d', slug: 'mine-survival-creative', icon: 'cube', name: 'Mine 3D', shortLabel: 'Mine 3D', color: '#22c55e', playStyle: 'hop', home: [7.6, 6.8], desc: 'Survival & creative block crafting — talk to play in-world!' },
+  { id: 'pg-barry-parkour', slug: 'barry-prison-parkour-escape', icon: 'gamepad', name: 'Barry Parkour', shortLabel: 'Parkour', color: '#ec4899', playStyle: 'hop', home: [-5.2, 11.2], desc: 'Obby parkour escape — jump right into the sub-frame!' },
+  { id: 'pg-steal-egg', slug: 'steal-an-egg-3d', icon: 'gamepad', name: 'Steal an Egg 3D', shortLabel: 'Egg 3D', color: '#eab308', playStyle: 'chase', home: [5.2, 11.2], desc: '3D egg heist chaos — play immediately in a floating sub-frame!' },
+  { id: 'pg-popping-candies', slug: 'popping-candies', icon: 'gamepad', name: 'Popping Candies', shortLabel: 'Candies', color: '#f472b6', playStyle: 'groove', home: [-9.4, 11.0], desc: 'Cozy match-3 puzzle popping right inside our app!' },
+  { id: 'pg-block-blast', slug: 'block-blast-master', icon: 'cube', name: 'Block Blast', shortLabel: 'Blocks', color: '#38bdf8', playStyle: 'twirl', home: [9.4, 11.0], desc: 'Addictive block-puzzle arcade sub-frame!' },
+  { id: 'pg-cube-ragdoll', slug: 'cube-playground-ragdoll-sandbox-3d', icon: 'gamepad', name: 'Cube Ragdoll 3D', shortLabel: 'Ragdoll', color: '#a855f7', playStyle: 'wave', home: [4.6, 15.0], desc: 'Physics ragdoll sandbox 3D right in an embedded sub-frame!' },
 ]);
 
 // Parse chat commands like "walk to phantom for 0.2 sol", "@ai phantom", "walk to sniper"
@@ -86,6 +123,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   // ==================== PHANTOM SOL VILLAGER (Right at Village Entrance!) ====================
   {
     id: 'intent-phantom',
+    icon: 'phantom',
     tier: 1,
     returnsToApp: true,
     isPhantom: true,
@@ -111,6 +149,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   // ==================== TIER 1: RETURNS DIRECTLY TO OUR APP (Right near spawn!) ====================
   {
     id: 'intent-camera',
+    icon: 'camera',
     tier: 1,
     returnsToApp: true,
     storyStep: 1,
@@ -134,6 +173,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-files',
+    icon: 'folder',
     tier: 1,
     returnsToApp: true,
     storyStep: 2,
@@ -156,6 +196,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-share',
+    icon: 'share',
     tier: 1,
     returnsToApp: true,
     storyStep: 3,
@@ -179,6 +220,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-contacts',
+    icon: 'users',
     tier: 1,
     returnsToApp: true,
     storyStep: 4,
@@ -200,6 +242,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-passkey',
+    icon: 'key',
     tier: 1,
     returnsToApp: true,
     storyStep: 7,
@@ -222,6 +265,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-clipboard',
+    icon: 'clipboard',
     tier: 1,
     returnsToApp: true,
     storyStep: 5,
@@ -244,6 +288,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-gps-wake',
+    icon: 'gps',
     tier: 1,
     returnsToApp: true,
     storyStep: 6,
@@ -266,6 +311,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-hardware',
+    icon: 'wireless',
     tier: 1,
     returnsToApp: true,
     storyStep: 8,
@@ -290,6 +336,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-notifications',
+    icon: 'bell',
     tier: 1,
     returnsToApp: true,
     storyStep: 9,
@@ -313,6 +360,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-media',
+    icon: 'music',
     tier: 1,
     returnsToApp: true,
     storyStep: 10,
@@ -335,6 +383,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-payments',
+    icon: 'card',
     tier: 1,
     returnsToApp: true,
     storyStep: 11,
@@ -361,6 +410,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   // ==================== TIER 2: INBOUND ENTRY (Pulls Other Apps INTO Our App) ====================
   {
     id: 'intent-share-target',
+    icon: 'inbox',
     tier: 2,
     returnsToApp: true,
     storyStep: 12,
@@ -383,6 +433,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-shortcuts',
+    icon: 'bolt',
     tier: 2,
     returnsToApp: true,
     storyStep: 13,
@@ -405,6 +456,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-file-handler',
+    icon: 'folder',
     tier: 2,
     returnsToApp: true,
     storyStep: 14,
@@ -427,6 +479,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-protocols',
+    icon: 'link',
     tier: 2,
     returnsToApp: true,
     storyStep: 15,
@@ -449,6 +502,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-webmcp',
+    icon: 'sparkle',
     tier: 2,
     returnsToApp: true,
     storyStep: 16,
@@ -474,6 +528,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   // ==================== TIER 3: ONE-WAY OUTBOUND (Outer Meadow Ring) ====================
   {
     id: 'intent-maps',
+    icon: 'map',
     tier: 3,
     returnsToApp: false,
     name: 'Geo Guide',
@@ -495,6 +550,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-android-uri',
+    icon: 'launch',
     tier: 3,
     returnsToApp: false,
     name: 'Intent Runner',
@@ -516,6 +572,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-chat-apps',
+    icon: 'chat',
     tier: 3,
     returnsToApp: false,
     name: 'Chat Envoy',
@@ -536,6 +593,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-phone',
+    icon: 'phone',
     tier: 3,
     returnsToApp: false,
     name: 'Phone Operator',
@@ -555,6 +613,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-sms',
+    icon: 'sms',
     tier: 3,
     returnsToApp: false,
     name: 'SMS Courier',
@@ -574,6 +633,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-mail',
+    icon: 'mail',
     tier: 3,
     returnsToApp: false,
     name: 'Mail Postman',
@@ -593,6 +653,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-calendar',
+    icon: 'calendar',
     tier: 3,
     returnsToApp: false,
     name: 'Calendar Keeper',
@@ -614,6 +675,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   // ==================== PLAYGAMA ARCADE SUB-FRAME VILLAGERS ====================
   ...PLAYGAMA_ARCADE_GAMES.map((g) => ({
     id: g.id,
+    icon: g.icon || 'gamepad',
     tier: 1,
     returnsToApp: true,
     isPlaygama: true,
@@ -634,6 +696,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
   })),
   {
     id: 'pg-arcade-hub',
+    icon: 'crown',
     tier: 1,
     returnsToApp: true,
     isPlaygamaHub: true,

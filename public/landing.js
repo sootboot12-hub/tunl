@@ -71,6 +71,7 @@ import { sampleTerrain } from './live/world-terrain.js';
 import { WorldModeration } from './live/world-moderation.js';
 import {
   PLAYGAMA_ARCADE_GAMES,
+  iconSvgMarkup,
   executeWebIntent,
   parseInboundWebIntent,
   initInboundLaunchQueue,
@@ -4691,20 +4692,44 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const coins = worldState ? worldState.coins : 0;
       const invObj = worldState ? worldState.inventory : Object.fromEntries(cubeWorld.inventory);
       const items = Object.entries(invObj).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k));
-      const parts = [];
+      scorePill.replaceChildren();
       if (cubeWorld.getStoryProgress) {
         const prog = cubeWorld.getStoryProgress();
-        const nextName = prog.currentNpc ? prog.currentNpc.shortLabel : 'Complete!';
-        parts.push(`Village ${prog.completed}/${prog.total} → ${nextName}`);
+        const storySpan = document.createElement('span');
+        storySpan.className = 'score-story-chip';
+        storySpan.title = `Village Story ${prog.completed}/${prog.total}`;
+        storySpan.innerHTML = iconSvgMarkup('crown', { size: 14 });
+        const countEl = document.createElement('span');
+        countEl.textContent = `${prog.completed}/${prog.total}`;
+        storySpan.appendChild(countEl);
+        if (prog.currentNpc) {
+          const nextEl = document.createElement('span');
+          nextEl.className = 'score-next-ic';
+          nextEl.style.color = prog.currentNpc.color;
+          nextEl.innerHTML = iconSvgMarkup(prog.currentNpc.icon || 'sparkle', { size: 14 });
+          storySpan.appendChild(nextEl);
+        }
+        scorePill.appendChild(storySpan);
       }
-      if (sc > 0) parts.push(`★ ${sc}`);
-      if (coins > 0) parts.push(`🪙 ${coins}`);
-      if (items.length) parts.push(items.slice(-2).join(' · '));
-      if (!parts.length) {
+      if (sc > 0) {
+        const s = document.createElement('span');
+        s.textContent = `★ ${sc}`;
+        scorePill.appendChild(s);
+      }
+      if (coins > 0) {
+        const c = document.createElement('span');
+        c.textContent = `🪙 ${coins}`;
+        scorePill.appendChild(c);
+      }
+      if (items.length) {
+        const it = document.createElement('span');
+        it.textContent = items.slice(-2).join(' · ');
+        scorePill.appendChild(it);
+      }
+      if (!scorePill.childNodes.length) {
         scorePill.classList.add('hidden');
         return;
       }
-      scorePill.textContent = parts.join(' · ');
       scorePill.classList.remove('hidden');
     };
 
@@ -4740,12 +4765,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     let cachedPlaygamaCatalog = null;
     let activeSubFrameSlug = '';
 
+    const EXPAND_SVG = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+    const SHRINK_SVG = '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/></svg>';
+
     const closePlaygamaSubFrame = () => {
       if (!subFrameEl || subFrameEl.classList.contains('hidden')) return;
       subFrameStage?.querySelector('iframe')?.remove();
       subFrameEl.classList.add('hidden');
       subFrameEl.classList.remove('expanded');
-      if (subFrameExpandBtn) subFrameExpandBtn.textContent = 'Expand';
+      if (subFrameExpandBtn) subFrameExpandBtn.innerHTML = EXPAND_SVG;
       activeSubFrameSlug = '';
     };
 
@@ -4785,7 +4813,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     subFrameExpandBtn?.addEventListener('click', () => {
       if (!subFrameEl) return;
       const expanded = subFrameEl.classList.toggle('expanded');
-      subFrameExpandBtn.textContent = expanded ? 'Window' : 'Expand';
+      subFrameExpandBtn.innerHTML = expanded ? SHRINK_SVG : EXPAND_SVG;
     });
 
     const openPlaygamaHubDialogUI = (npc) => {
@@ -4934,9 +4962,17 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
     const openIntentNpcDialogUI = (npc, opts = {}) => {
       if (!dialogEl || !npc) return;
-      $('world-dialog-speaker').textContent = npc.storyTitle
-        ? `${npc.storyTitle} (${npc.name})`
-        : `${npc.name} · ${npc.shortLabel}`;
+      const speakerEl = $('world-dialog-speaker');
+      if (speakerEl) {
+        speakerEl.replaceChildren();
+        const ic = document.createElement('span');
+        ic.className = 'dialog-speaker-ic';
+        ic.style.color = npc.color;
+        ic.innerHTML = iconSvgMarkup(npc.icon || 'sparkle', { size: 17 });
+        const nm = document.createElement('span');
+        nm.textContent = npc.name || '';
+        speakerEl.append(ic, nm);
+      }
       $('world-dialog-text').textContent = opts.introNote || npc.greeting || '';
       const box = $('world-dialog-choices');
       box.replaceChildren();
@@ -5088,7 +5124,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         if (!prompt) {
           interactBtn.classList.add('hidden');
         } else {
-          $('world-interact-label').textContent = prompt.label;
+          const icWrap = $('world-interact-icon');
+          if (icWrap) {
+            icWrap.style.color = prompt.color || '#38bdf8';
+            icWrap.innerHTML = iconSvgMarkup(prompt.icon || 'chat', { size: 18 });
+          }
+          $('world-interact-label').textContent = prompt.label || 'Interact';
+          interactBtn.setAttribute('aria-label', prompt.label || 'Talk');
+          interactBtn.title = prompt.label || 'Talk';
           interactBtn.classList.remove('hidden');
         }
       },

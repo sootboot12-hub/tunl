@@ -13,7 +13,7 @@ import {
 } from './world-terrain.js';
 import { WorldPhysicsManager, stepVehicleDrive } from './world-physics.js';
 import { runSandboxedScript } from './world-script-vm.js';
-import { WEB_INTENT_NPCS } from './world-intents.js';
+import { WEB_INTENT_NPCS, ICON_PATHS } from './world-intents.js';
 import { buildStoryVillage, createVillagerRig, loadVillageTextures } from './world-village.js';
 const PLOT_STRIDE = 38;
 const CHUNK_PLOTS = 4;
@@ -2228,9 +2228,9 @@ export class SharedCubeWorld {
       orb.userData.intentNpcId = spec.id;
       node.add(orb);
 
-      const badge = this._makeNameSprite(spec.shortLabel || spec.name, spec.color);
+      const badge = this._makeIconSprite(spec.icon || 'sparkle', spec.color);
       if (badge) {
-        badge.scale.set(2.55, 0.64, 1);
+        badge.scale.set(0.95, 0.95, 1);
         badge.position.y = 2.42;
         badge.userData.intentNpcId = spec.id;
         node.add(badge);
@@ -2328,9 +2328,9 @@ export class SharedCubeWorld {
     orb.position.set(0, 2.08, 0);
     node.add(orb);
 
-    const badge = this._makeNameSprite('My AI', color);
+    const badge = this._makeIconSprite('sparkle', color);
     if (badge) {
-      badge.scale.set(2.3, 0.58, 1);
+      badge.scale.set(0.98, 0.98, 1);
       badge.position.y = 2.55;
       node.add(badge);
     }
@@ -2969,6 +2969,8 @@ export class SharedCubeWorld {
           npc,
           buildId: 'intent-plaza',
           behaviorId: npc.spec.id,
+          icon: npc.spec.icon || 'sparkle',
+          color: npc.spec.color,
           title: npc.spec.name,
           label: `Talk to ${npc.spec.name} · ${npc.spec.shortLabel}`,
         };
@@ -3246,14 +3248,78 @@ export class SharedCubeWorld {
     if (nextKey !== this._lastInteractKey) {
       this._lastInteractKey = nextKey;
       if (this.activeVehicle) {
-        this.onInteractPrompt({ buildId: this.activeVehicle.rt.build.id, label: `Exit ${this.activeVehicle.rt.label}` });
+        this.onInteractPrompt({ buildId: this.activeVehicle.rt.build.id, icon: 'car', color: '#38bdf8', label: `Exit ${this.activeVehicle.rt.label}` });
       } else {
-        this.onInteractPrompt(nearest ? { buildId: nearest.buildId, behaviorId: nearest.behaviorId || nearest.vehicleId, label: nearest.label, title: nearest.title } : null);
+        this.onInteractPrompt(nearest ? {
+          buildId: nearest.buildId,
+          behaviorId: nearest.behaviorId || nearest.vehicleId,
+          icon: nearest.icon || (nearest.kind === 'vehicle' ? 'car' : 'chat'),
+          color: nearest.color || '#38bdf8',
+          label: nearest.label,
+          title: nearest.title,
+        } : null);
       }
     }
   }
 
   // ---------- Living AI Builder Drone Avatars ----------
+
+  _makeIconSprite(iconKey, colorHex) {
+    const THREE = this.THREE;
+    if (typeof document === 'undefined' || !THREE.CanvasTexture || !THREE.Sprite || !THREE.SpriteMaterial) return null;
+    try {
+      const c = document.createElement('canvas');
+      c.width = 128;
+      c.height = 128;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      // Soft glowing circular dark glass medallion
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(64, 64, 54, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.86)';
+      ctx.fill();
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = colorHex || '#38bdf8';
+      ctx.shadowColor = colorHex || '#38bdf8';
+      ctx.shadowBlur = 12;
+      ctx.stroke();
+      ctx.restore();
+
+      const d = ICON_PATHS[iconKey] || ICON_PATHS.sparkle;
+      if (typeof Path2D !== 'undefined') {
+        ctx.save();
+        ctx.translate(28, 28);
+        ctx.scale(3, 3);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.15;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        const path = new Path2D(d);
+        if (iconKey === 'sparkle' || iconKey === 'bolt' || iconKey === 'crown') {
+          ctx.fillStyle = colorHex || '#ffffff';
+          ctx.fill(path);
+        }
+        ctx.stroke(path);
+        ctx.restore();
+      } else {
+        ctx.beginPath();
+        ctx.arc(64, 64, 18, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      if (THREE.SRGBColorSpace && 'colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+      const sp = new THREE.Sprite(mat);
+      sp.scale.set(0.96, 0.96, 1);
+      sp.position.y = 2.4;
+      return sp;
+    } catch {
+      return null;
+    }
+  }
 
   _makeNameSprite(label, colorHex) {
     const THREE = this.THREE;
