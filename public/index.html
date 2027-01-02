@@ -152,6 +152,23 @@
         <p id="world-dialog-text" class="world-dialog-text"></p>
         <div id="world-dialog-choices" class="world-dialog-choices"></div>
       </div>
+      <!-- Embedded Playgama Sub-Frame Window (opened by talking to Playgama NPCs in the Village) -->
+      <section id="world-subframe" class="world-subframe hidden" role="dialog" aria-label="Playgama sub-frame">
+        <div class="world-subframe-bar">
+          <div class="world-subframe-title-wrap">
+            <span class="world-subframe-badge">SUB-FRAME</span>
+            <strong id="world-subframe-title">Playgama</strong>
+          </div>
+          <div class="world-subframe-actions">
+            <button type="button" id="world-subframe-shuffle" class="subframe-btn" title="Switch to another Playgama game">Shuffle</button>
+            <button type="button" id="world-subframe-expand" class="subframe-btn" title="Toggle expand">Expand</button>
+            <button type="button" id="world-subframe-close" class="icon-btn sm" aria-label="Close sub-frame">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div id="world-subframe-stage" class="world-subframe-stage"></div>
+      </section>
       <div id="world-minimap-wrap" class="world-minimap-wrap hidden" title="Click minimap to teleport · Press M to toggle">
         <canvas id="world-minimap" width="136" height="136"></canvas>
         <div id="world-coords" class="world-coords mono">0, 0</div>

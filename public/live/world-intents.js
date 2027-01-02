@@ -44,7 +44,18 @@ export function buildPhantomSolLaunch(amountSol = 0.1, {
   };
 }
 
-// Parse chat commands like "walk to phantom for 0.2 sol", "@ai phantom", "walk to camera"
+export const PLAYGAMA_ARCADE_GAMES = Object.freeze([
+  { id: 'pg-sniper-arena', slug: 'sniper-arena', name: 'Sniper Arena', shortLabel: '🎮 Sniper', color: '#f97316', playStyle: 'dash', home: [-4.8, 4.4], desc: 'Sharpshooter arena — talk to me to pop Sniper Arena open in a sub-frame!' },
+  { id: 'pg-mr-racer', slug: 'mr-racer-car-racing', name: 'MR RACER', shortLabel: '🎮 Racer', color: '#ef4444', playStyle: 'dash', home: [-7.6, 6.8], desc: 'High-speed street racing right inside a live sub-frame!' },
+  { id: 'pg-mine-3d', slug: 'mine-survival-creative', name: 'Mine 3D', shortLabel: '🎮 Mine 3D', color: '#22c55e', playStyle: 'hop', home: [7.6, 6.8], desc: 'Survival & creative block crafting — talk to play in-world!' },
+  { id: 'pg-barry-parkour', slug: 'barry-prison-parkour-escape', name: 'Barry Parkour', shortLabel: '🎮 Parkour', color: '#ec4899', playStyle: 'hop', home: [-5.2, 11.2], desc: 'Obby parkour escape — jump right into the sub-frame!' },
+  { id: 'pg-steal-egg', slug: 'steal-an-egg-3d', name: 'Steal an Egg 3D', shortLabel: '🎮 Egg 3D', color: '#eab308', playStyle: 'chase', home: [5.2, 11.2], desc: '3D egg heist chaos — play immediately in a floating sub-frame!' },
+  { id: 'pg-popping-candies', slug: 'popping-candies', name: 'Popping Candies', shortLabel: '🎮 Candies', color: '#f472b6', playStyle: 'groove', home: [-9.4, 11.0], desc: 'Cozy match-3 puzzle popping right inside our app!' },
+  { id: 'pg-block-blast', slug: 'block-blast-master', name: 'Block Blast', shortLabel: '🎮 Blocks', color: '#38bdf8', playStyle: 'twirl', home: [9.4, 11.0], desc: 'Addictive block-puzzle arcade sub-frame!' },
+  { id: 'pg-cube-ragdoll', slug: 'cube-playground-ragdoll-sandbox-3d', name: 'Cube Ragdoll 3D', shortLabel: '🎮 Ragdoll', color: '#a855f7', playStyle: 'wave', home: [4.6, 15.0], desc: 'Physics ragdoll sandbox 3D right in an embedded sub-frame!' },
+]);
+
+// Parse chat commands like "walk to phantom for 0.2 sol", "@ai phantom", "walk to sniper"
 export function parseAiWalkCommand(rawText = '') {
   const clean = String(rawText || '').trim();
   if (!clean) return null;
@@ -55,13 +66,13 @@ export function parseAiWalkCommand(rawText = '') {
     const amountSol = solMatch ? sanitizeSolAmount(solMatch[1], 0.1) : 0.1;
     return { npcId: 'intent-phantom', amountSol, autoLaunch: true };
   }
-  const walkMatch = lower.match(/^(?:@ai\s+)?(?:my\s+ai\s+)?(?:walk|go|run|head|talk)\s+(?:to\s+)?([a-z0-9/+\s-]{2,28})$/i);
+  const walkMatch = lower.match(/^(?:@ai\s+)?(?:my\s+ai\s+)?(?:walk|go|run|head|talk|play)\s+(?:to\s+)?([a-z0-9/+\s-]{2,28})$/i);
   if (!walkMatch) return null;
   const target = walkMatch[1].trim();
   for (const npc of WEB_INTENT_NPCS) {
-    const hay = `${npc.name} ${npc.shortLabel} ${npc.id}`.toLowerCase();
+    const hay = `${npc.name} ${npc.shortLabel} ${npc.id} ${npc.playgamaSlug || ''}`.toLowerCase();
     if (hay.includes(target)) {
-      return { npcId: npc.id, amountSol: null, autoLaunch: false };
+      return { npcId: npc.id, amountSol: null, autoLaunch: Boolean(npc.isPlaygama) };
     }
   }
   return null;
@@ -598,6 +609,46 @@ export const WEB_INTENT_NPCS = Object.freeze([
     actions: [
       { id: 'calendar_ics', label: 'Add Event to Calendar (.ics)' },
       { id: 'calendar_webcal', label: 'Open webcal:// Intent' },
+    ],
+  },
+  // ==================== PLAYGAMA ARCADE SUB-FRAME VILLAGERS ====================
+  ...PLAYGAMA_ARCADE_GAMES.map((g) => ({
+    id: g.id,
+    tier: 1,
+    returnsToApp: true,
+    isPlaygama: true,
+    playgamaSlug: g.slug,
+    name: g.name,
+    shortLabel: g.shortLabel,
+    category: 'PLAYGAMA SUB-FRAME',
+    api: `iframe · playgama/${g.slug}`,
+    color: g.color,
+    playStyle: g.playStyle,
+    home: g.home,
+    wanderRadius: 1.7,
+    speed: 2.25,
+    greeting: g.desc,
+    actions: [
+      { id: 'playgama_open_subframe', label: `Play ${g.name} in Sub-Frame` },
+    ],
+  })),
+  {
+    id: 'pg-arcade-hub',
+    tier: 1,
+    returnsToApp: true,
+    isPlaygamaHub: true,
+    name: 'Arcade Master',
+    shortLabel: '🎮 3300+ Games',
+    category: 'PLAYGAMA SUB-FRAME',
+    api: 'playgama.json · 3,342 games',
+    color: '#fbbf24',
+    playStyle: 'twirl',
+    home: [0, 12.6],
+    wanderRadius: 1.8,
+    speed: 2.2,
+    greeting: 'Welcome to the Playgama Arcade! Search any of our 3,342 games or shuffle a random one right inside a floating sub-frame.',
+    actions: [
+      { id: 'playgama_shuffle_subframe', label: 'Shuffle Random Game in Sub-Frame' },
     ],
   },
 ]);

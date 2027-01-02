@@ -70,11 +70,14 @@ import { WorldProject, WorldStateStore } from './live/world-project.js';
 import { sampleTerrain } from './live/world-terrain.js';
 import { WorldModeration } from './live/world-moderation.js';
 import {
+  PLAYGAMA_ARCADE_GAMES,
   executeWebIntent,
   parseInboundWebIntent,
   initInboundLaunchQueue,
   parseAiWalkCommand,
 } from './live/world-intents.js';
+import { GAME_ALLOW, GAME_SANDBOX } from './play/game-frame.mjs';
+import { playgamaUrl, isPartnerExport, loadPlaygamaGames } from './play/playgama.mjs';
 
 const $ = (id) => document.getElementById(id);
 const STORAGE_KEY = 'tunl_live_host_v1';
@@ -4728,9 +4731,143 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     const dialogEl = $('world-dialog');
     const closeWorldDialog = () => dialogEl?.classList.add('hidden');
     $('world-dialog-close')?.addEventListener('click', closeWorldDialog);
+
+    // Embedded Playgama Sub-Frame Controller (sandboxed iframe right inside our 3D village app)
+    const subFrameEl = $('world-subframe');
+    const subFrameStage = $('world-subframe-stage');
+    const subFrameTitle = $('world-subframe-title');
+    const subFrameExpandBtn = $('world-subframe-expand');
+    let cachedPlaygamaCatalog = null;
+    let activeSubFrameSlug = '';
+
+    const closePlaygamaSubFrame = () => {
+      if (!subFrameEl || subFrameEl.classList.contains('hidden')) return;
+      subFrameStage?.querySelector('iframe')?.remove();
+      subFrameEl.classList.add('hidden');
+      subFrameEl.classList.remove('expanded');
+      if (subFrameExpandBtn) subFrameExpandBtn.textContent = 'Expand';
+      activeSubFrameSlug = '';
+    };
+
+    const openPlaygamaSubFrame = ({ slug, title }) => {
+      if (!subFrameEl || !subFrameStage) return false;
+      const url = playgamaUrl(slug);
+      if (!url || (!url.startsWith('https://playgama.com/export/game/') && !isPartnerExport(url))) {
+        showToast('Game embed unavailable', true);
+        return false;
+      }
+      closeWorldDialog();
+      activeSubFrameSlug = slug;
+      if (subFrameTitle) subFrameTitle.textContent = title || slug;
+      const frame = document.createElement('iframe');
+      frame.title = title || slug;
+      frame.allow = GAME_ALLOW;
+      frame.allowFullscreen = true;
+      frame.referrerPolicy = 'origin';
+      frame.setAttribute('sandbox', GAME_SANDBOX);
+      frame.src = url;
+      subFrameStage.replaceChildren(frame);
+      subFrameEl.classList.remove('hidden');
+      return true;
+    };
+
+    const shufflePlaygamaSubFrame = () => {
+      const pool = Array.isArray(cachedPlaygamaCatalog) && cachedPlaygamaCatalog.length > 0
+        ? cachedPlaygamaCatalog.slice(0, 120)
+        : PLAYGAMA_ARCADE_GAMES.map((g) => ({ slug: g.slug, title: g.name }));
+      const choices = pool.filter((g) => g.slug !== activeSubFrameSlug);
+      const pick = choices[Math.floor(Math.random() * choices.length)] || pool[0];
+      if (pick) openPlaygamaSubFrame({ slug: pick.slug, title: pick.title || pick.name });
+    };
+
+    $('world-subframe-close')?.addEventListener('click', closePlaygamaSubFrame);
+    $('world-subframe-shuffle')?.addEventListener('click', shufflePlaygamaSubFrame);
+    subFrameExpandBtn?.addEventListener('click', () => {
+      if (!subFrameEl) return;
+      const expanded = subFrameEl.classList.toggle('expanded');
+      subFrameExpandBtn.textContent = expanded ? 'Window' : 'Expand';
+    });
+
+    const openPlaygamaHubDialogUI = (npc) => {
+      if (!dialogEl) return;
+      $('world-dialog-speaker').textContent = `${npc.name} · ${npc.shortLabel}`;
+      $('world-dialog-text').textContent = npc.greeting || '';
+      const box = $('world-dialog-choices');
+      box.replaceChildren();
+
+      const searchEl = document.createElement('input');
+      searchEl.type = 'text';
+      searchEl.className = 'world-dialog-input';
+      searchEl.placeholder = 'Search 3,300+ Playgama games (e.g. racer, parkour, merge)...';
+      searchEl.maxLength = 60;
+      box.appendChild(searchEl);
+
+      const listEl = document.createElement('div');
+      listEl.className = 'pg-hub-list';
+      box.appendChild(listEl);
+
+      const renderGames = (q = '') => {
+        const needle = q.trim().toLowerCase();
+        const source = Array.isArray(cachedPlaygamaCatalog) && cachedPlaygamaCatalog.length > 0
+          ? cachedPlaygamaCatalog
+          : PLAYGAMA_ARCADE_GAMES.map((g) => ({ slug: g.slug, title: g.name, tags: [] }));
+        const matches = needle
+          ? source.filter((g) => `${g.title} ${g.slug} ${(g.tags || []).join(' ')}`.toLowerCase().includes(needle)).slice(0, 12)
+          : source.slice(0, 8);
+        listEl.replaceChildren();
+        if (!matches.length) {
+          const empty = document.createElement('div');
+          empty.className = 'world-dialog-api';
+          empty.textContent = 'No matching Playgama games found.';
+          listEl.appendChild(empty);
+          return;
+        }
+        for (const g of matches) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'world-dialog-choice intent-action';
+          btn.style.borderColor = `${npc.color}80`;
+          btn.textContent = `🎮 ${g.title || g.slug}`;
+          btn.onclick = () => openPlaygamaSubFrame({ slug: g.slug, title: g.title || g.slug });
+          listEl.appendChild(btn);
+        }
+      };
+
+      searchEl.addEventListener('input', () => renderGames(searchEl.value));
+      renderGames('');
+
+      if (!cachedPlaygamaCatalog) {
+        loadPlaygamaGames()
+          .then((games) => {
+            cachedPlaygamaCatalog = games;
+            if (!dialogEl.classList.contains('hidden')) renderGames(searchEl.value);
+          })
+          .catch(() => {});
+      }
+
+      const shufBtn = document.createElement('button');
+      shufBtn.type = 'button';
+      shufBtn.className = 'world-dialog-choice';
+      shufBtn.textContent = '🎲 Shuffle Random Playgama Game';
+      shufBtn.onclick = () => shufflePlaygamaSubFrame();
+
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'world-dialog-choice';
+      doneBtn.textContent = 'Back to Village';
+      doneBtn.onclick = closeWorldDialog;
+      box.append(shufBtn, doneBtn);
+
+      dialogEl.classList.remove('hidden');
+    };
+
     window.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape' && dialogEl && !dialogEl.classList.contains('hidden')) {
-        closeWorldDialog();
+      if (ev.key === 'Escape') {
+        if (subFrameEl && !subFrameEl.classList.contains('hidden')) {
+          closePlaygamaSubFrame();
+        } else if (dialogEl && !dialogEl.classList.contains('hidden')) {
+          closeWorldDialog();
+        }
       }
     });
 
@@ -4958,6 +5095,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       onBehaviorEvent(ev) {
         if (!ev) return;
         if (ev.kind === 'ai_arrived_intent') {
+          if (ev.npc?.isPlaygama && ev.npc?.playgamaSlug) {
+            openPlaygamaSubFrame({ slug: ev.npc.playgamaSlug, title: ev.npc.name });
+            showToast(`My AI opened ${ev.npc.name} in a sub-frame!`);
+            return;
+          }
+          if (ev.npc?.isPlaygamaHub) {
+            openPlaygamaHubDialogUI(ev.npc);
+            return;
+          }
           const isPh = ev.npc?.id === 'intent-phantom';
           openIntentNpcDialogUI(ev.npc, {
             prefillInput: isPh ? (ev.amountSol ?? 0.1) : undefined,
@@ -4967,6 +5113,14 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
             autoActionId: isPh && ev.autoLaunch ? 'phantom_send_custom' : null,
           });
         } else if (ev.kind === 'intent_dialog') {
+          if (ev.npc?.isPlaygama && ev.npc?.playgamaSlug) {
+            openPlaygamaSubFrame({ slug: ev.npc.playgamaSlug, title: ev.npc.name });
+            return;
+          }
+          if (ev.npc?.isPlaygamaHub) {
+            openPlaygamaHubDialogUI(ev.npc);
+            return;
+          }
           openIntentNpcDialogUI(ev.npc);
         } else if (ev.kind === 'dialog') {
           openWorldDialog(ev);
