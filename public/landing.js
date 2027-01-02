@@ -4726,7 +4726,15 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     };
     initInboundLaunchQueue((files) => {
       inboundIntentState.launchedFiles = files;
-      showToast(`Opened ${files.length} file(s) via File Handler: ${files.map((f) => f.name).join(', ')}`);
+      for (const f of files.slice(0, 4)) {
+        cubeWorld?.spawnIntentProp({
+          kind: 'file',
+          title: f.name,
+          subtitle: `${Math.max(1, Math.round((f.size || 0) / 1024))} KB · LaunchQueue`,
+          color: '#34d399',
+        });
+      }
+      showToast(`Opened ${files.length} file(s) via File Handler — spawned in front of you!`);
     });
 
     const openWorldDialog = ({ speaker, text, choices = [], onChoice }) => {
@@ -4813,6 +4821,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
             getWorldCanvas: () => cubeWorld?.renderer?.domElement || null,
             getInboundState: () => inboundIntentState,
             setInboundShare: (sh) => { inboundIntentState.hasShare = true; inboundIntentState.share = sh; },
+            spawnIntentProp: (prop) => cubeWorld?.spawnIntentProp(prop),
             openConnectAi: () => $('btn-connect-ai')?.click(),
             showToast,
             triggerPwaInstall: async () => {
@@ -4919,8 +4928,21 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         cubeWorld.teleportTo(inboundIntentState.at);
       }
       if (inboundIntentState.hasShare) {
-        showToast('Share Target received! Walk to Inbox Catcher to inspect.');
+        const sh = inboundIntentState.share;
+        cubeWorld.spawnIntentProp({
+          kind: 'sign',
+          title: sh?.title || 'Shared Into Tunl',
+          subtitle: sh?.text || sh?.url || 'Share Target',
+          color: '#0ea5e9',
+        });
+        showToast('Share Target received — spawned a 3D Holo Sign right in front of you!');
       } else if (inboundIntentState.protocol) {
+        cubeWorld.spawnIntentProp({
+          kind: 'beacon',
+          title: 'Protocol Intent',
+          subtitle: inboundIntentState.protocol.slice(0, 64),
+          color: '#a78bfa',
+        });
         showToast(`Protocol intent received: ${inboundIntentState.protocol.slice(0, 48)}`);
       }
     }).catch(() => showToast('This map needs WebGL 2. Enable graphics acceleration and reload.', true));
@@ -5020,16 +5042,17 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           mctx.fill();
         }
 
-        // Roaming Web App Intent NPCs (colored circles with crisp ring)
+        // Roaming Web App Intent NPCs (Tier 1 & 2 brighter/larger near spawn, Tier 3 smaller on outer ring)
         for (const npc of st.intentNpcs || []) {
           const [mx, my] = toMini(npc.x, npc.z);
           if (mx < -4 || mx > w + 4 || my < -4 || my > h + 4) continue;
+          const r = npc.tier === 1 ? 3.2 : npc.tier === 2 ? 2.6 : 2.0;
           mctx.fillStyle = npc.color || '#38bdf8';
           mctx.beginPath();
-          mctx.arc(mx, my, 2.7, 0, Math.PI * 2);
+          mctx.arc(mx, my, r, 0, Math.PI * 2);
           mctx.fill();
-          mctx.strokeStyle = 'rgba(255,255,255,0.65)';
-          mctx.lineWidth = 0.7;
+          mctx.strokeStyle = npc.tier === 1 ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.45)';
+          mctx.lineWidth = npc.tier === 1 ? 0.9 : 0.6;
           mctx.stroke();
         }
 

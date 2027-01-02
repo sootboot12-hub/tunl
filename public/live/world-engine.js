@@ -205,10 +205,13 @@ export class SharedCubeWorld {
     this.playerScore = 0;
     this.inventory = new Map(); // item -> count
 
-    // Living AI builder drone avatars & roaming Web App Intent NPCs
+    // Living AI builder drone avatars, roaming Web App Intent NPCs & returned-intent 3D props
     this.agentAvatars = new Map();
     this.intentNpcs = [];
     this.intentNpcGroup = null;
+    this.intentProps = [];
+    this.intentPropGroup = null;
+    this._intentPropSeq = 0;
 
     // Spatial networking
     this.chunkSubs = new Map(); // "cx,cz" -> sub
@@ -776,6 +779,8 @@ export class SharedCubeWorld {
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
     this.input.abort();
+    for (const pr of this.intentProps) { try { pr.cleanup?.(); } catch {} }
+    this.intentProps = [];
     for (const resource of this.rigAssets.values()) resource.dispose();
     for (const resource of [...this.geoCache.values(), ...this.matCache.values()]) resource.dispose();
     this.renderer?.dispose();
@@ -2084,27 +2089,29 @@ export class SharedCubeWorld {
       });
 
       // Glowing ground halo so players can spot every Intent NPC across the meadow
+      const isReturnTier = spec.tier === 1 || spec.tier === 2;
       const ringMat = this._getMat({
         color: spec.color,
         emissive: spec.color,
-        emissiveIntensity: 0.9,
-        opacity: 0.58,
+        emissiveIntensity: spec.tier === 1 ? 1.1 : isReturnTier ? 0.85 : 0.45,
+        opacity: spec.tier === 1 ? 0.72 : isReturnTier ? 0.56 : 0.34,
         roughness: 0.25,
       });
       if (ringMat && THREE.DoubleSide !== undefined) ringMat.side = THREE.DoubleSide;
       const ring = new THREE.Mesh(this._getGeo('ring'), ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.scale.set(1.25, 1.25, 1);
+      const ringScale = spec.tier === 1 ? 1.35 : 1.15;
+      ring.scale.set(ringScale, ringScale, 1);
       ring.position.y = 0.035;
       ring.userData.intentNpcId = spec.id;
       node.add(ring);
 
       // Playful floating glowing toy orb orbiting each roaming NPC
-      const orbType = spec.category === 'INBOUND PWA'
+      const orbType = spec.tier === 2
         ? 'icosahedron'
-        : spec.category === 'PICKER'
-          ? 'sphere'
-          : 'octahedron';
+        : spec.tier === 1
+          ? 'octahedron'
+          : 'sphere';
       const orb = new THREE.Mesh(
         this._getGeo(orbType),
         this._getMat({
@@ -2182,6 +2189,273 @@ export class SharedCubeWorld {
 
   getIntentNpc(npcId) {
     return this.intentNpcs.find((n) => n.spec.id === npcId) || null;
+  }
+
+  _makeHoloCardSprite(title, subtitle, colorHex) {
+    const THREE = this.THREE;
+    if (typeof document === 'undefined' || !THREE.CanvasTexture || !THREE.Sprite || !THREE.SpriteMaterial) return null;
+    try {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 192;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.88)';
+      ctx.strokeStyle = colorHex;
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect?.(10, 10, 492, 172, 24);
+      if (!ctx.roundRect) ctx.rect(10, 10, 492, 172);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '800 30px system-ui, sans-serif';
+      ctx.fillStyle = colorHex;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(title || 'Intent').slice(0, 28), 256, 62);
+
+      const sub = String(subtitle || '').trim();
+      if (sub) {
+        ctx.font = '600 22px system-ui, sans-serif';
+        ctx.fillStyle = '#f1f5f9';
+        const line1 = sub.slice(0, 38);
+        const line2 = sub.length > 38 ? sub.slice(38, 76) + (sub.length > 76 ? '…' : '') : '';
+        ctx.fillText(line1, 256, line2 ? 112 : 124);
+        if (line2) ctx.fillText(line2, 256, 146);
+      }
+
+      const tex = new THREE.CanvasTexture(c);
+      const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+      const sp = new THREE.Sprite(mat);
+      sp.scale.set(3.4, 1.28, 1);
+      return { sprite: sp, tex, mat };
+    } catch {
+      return null;
+    }
+  }
+
+  // Spawn a real 3D object right in front of the player when a round-trip/inbound Web App Intent returns!
+  spawnIntentProp({ kind = 'beacon', title = 'Returned Intent', subtitle = '', imageUrl = null, color = '#38bdf8' } = {}) {
+    if (!this.THREE || !this.scene) return null;
+    const THREE = this.THREE;
+    if (!this.intentPropGroup) {
+      this.intentPropGroup = new THREE.Group();
+      this.intentPropGroup.name = 'web-intent-props';
+      this.scene.add(this.intentPropGroup);
+    }
+
+    // Cap spawned props cleanly so repeated intent tests never bloat GPU memory
+    while (this.intentProps.length >= 24) {
+      const oldest = this.intentProps.shift();
+      if (oldest?.node) this.intentPropGroup.remove(oldest.node);
+      if (oldest?.cleanup) {
+        try { oldest.cleanup(); } catch {}
+      }
+    }
+
+    const col = cleanHex(color, '#38bdf8');
+    const seq = this._intentPropSeq++;
+    const p = this.player?.position || { x: 0, y: 0, z: 7 };
+    const yaw = this.player?.yaw || 0;
+    const fwdX = -Math.sin(yaw);
+    const fwdZ = -Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const spreadSlots = [0, -1.7, 1.7, -3.2, 3.2];
+    const sideOff = spreadSlots[seq % spreadSlots.length];
+    const distAhead = 3.2 + Math.floor((seq % 10) / 5) * 1.4;
+    const wx = clamp(p.x + fwdX * distAhead + rightX * sideOff, -19000, 19000, 0);
+    const wz = clamp(p.z + fwdZ * distAhead + rightZ * sideOff, -19000, 19000, 0);
+    const wy = terrainWalkHeight(wx, wz, this.terrainStamps);
+
+    const group = new THREE.Group();
+    group.name = `intent-prop:${kind}:${seq}`;
+    group.position.set(wx, wy, wz);
+    group.rotation.y = yaw;
+
+    const disposables = [];
+    const blobUrls = [];
+    let animPart = null;
+    let poseFn = null;
+
+    if (kind === 'photo' && imageUrl) {
+      // 3D Photo Frame displaying the real captured camera image or picked photo
+      const stand = new THREE.Mesh(
+        this._getGeo('cylinder'),
+        this._getMat({ color: '#1e293b', roughness: 0.45, metalness: 0.4 }),
+      );
+      stand.scale.set(0.14, 1.0, 0.14);
+      stand.position.y = 0.5;
+      group.add(stand);
+
+      const frame = new THREE.Mesh(
+        this._getGeo('box'),
+        this._getMat({ color: '#0f172a', emissive: col, emissiveIntensity: 0.4, roughness: 0.3, metalness: 0.5 }),
+      );
+      frame.scale.set(2.35, 1.75, 0.12);
+      frame.position.y = 1.85;
+      group.add(frame);
+
+      const photoMat = new THREE.MeshBasicMaterial
+        ? new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide })
+        : this._getMat({ color: '#ffffff' });
+      disposables.push(photoMat);
+      if (THREE.TextureLoader) {
+        try {
+          const tex = new THREE.TextureLoader().load(imageUrl);
+          if (THREE.SRGBColorSpace && 'colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
+          photoMat.map = tex;
+          photoMat.needsUpdate = true;
+          disposables.push(tex);
+        } catch {}
+      }
+      if (String(imageUrl).startsWith('blob:')) blobUrls.push(imageUrl);
+      const canvasPlane = new THREE.Mesh(this._getGeo('plane'), photoMat);
+      canvasPlane.scale.set(2.15, 1.55, 1);
+      canvasPlane.position.set(0, 1.85, 0.075);
+      group.add(canvasPlane);
+
+      const backPlane = new THREE.Mesh(this._getGeo('plane'), photoMat);
+      backPlane.scale.set(2.15, 1.55, 1);
+      backPlane.rotation.y = Math.PI;
+      backPlane.position.set(0, 1.85, -0.075);
+      group.add(backPlane);
+
+      const badge = this._makeNameSprite(String(title || 'Photo').slice(0, 20), col);
+      if (badge) {
+        badge.position.y = 3.1;
+        group.add(badge);
+      }
+      animPart = frame;
+    } else if (kind === 'friend') {
+      // Spawn a friendly bouncing 3D avatar wearing the picked Contact's name!
+      const rig = createRig(THREE, col, this.rigAssets);
+      rig.group.rotation.y = Math.PI; // face the player
+      group.add(rig.group);
+      poseFn = rig.pose;
+      const badge = this._makeNameSprite(String(title || 'Friend').slice(0, 20), col);
+      if (badge) {
+        badge.position.y = 2.4;
+        group.add(badge);
+      }
+    } else if (kind === 'file') {
+      // Glowing rotating 3D Data Holocube for opened files
+      const cube = new THREE.Mesh(
+        this._getGeo('box'),
+        this._getMat({ color: col, emissive: col, emissiveIntensity: 0.9, opacity: 0.72, roughness: 0.2, metalness: 0.4 }),
+      );
+      cube.scale.set(0.82, 0.82, 0.82);
+      cube.position.y = 1.25;
+      group.add(cube);
+      animPart = cube;
+
+      const card = this._makeHoloCardSprite(title, subtitle, col);
+      if (card) {
+        card.sprite.position.y = 2.6;
+        group.add(card.sprite);
+        disposables.push(card.tex, card.mat);
+      }
+    } else if (kind === 'sign') {
+      // Floating 3D Holo Signboard for Clipboard text or Share Target payload
+      const post = new THREE.Mesh(
+        this._getGeo('cylinder'),
+        this._getMat({ color: col, emissive: col, emissiveIntensity: 0.8, opacity: 0.5, roughness: 0.25 }),
+      );
+      post.scale.set(0.1, 1.35, 0.1);
+      post.position.y = 0.68;
+      group.add(post);
+
+      const card = this._makeHoloCardSprite(title, subtitle, col);
+      if (card) {
+        card.sprite.position.y = 2.05;
+        group.add(card.sprite);
+        disposables.push(card.tex, card.mat);
+        animPart = card.sprite;
+      }
+    } else {
+      // Glowing 3D Energy Beacon for GPS Lock, Passkey, NFC, Bluetooth, USB, Serial
+      const beam = new THREE.Mesh(
+        this._getGeo('cylinder'),
+        this._getMat({ color: col, emissive: col, emissiveIntensity: 1.2, opacity: 0.26, roughness: 0.2 }),
+      );
+      beam.scale.set(0.28, 3.2, 0.28);
+      beam.position.y = 1.6;
+      group.add(beam);
+
+      const crystal = new THREE.Mesh(
+        this._getGeo('octahedron'),
+        this._getMat({ color: col, emissive: col, emissiveIntensity: 1.4, roughness: 0.18, metalness: 0.4 }),
+      );
+      crystal.scale.set(0.55, 0.72, 0.55);
+      crystal.position.y = 1.45;
+      group.add(crystal);
+      animPart = crystal;
+
+      const card = this._makeHoloCardSprite(title, subtitle, col);
+      if (card) {
+        card.sprite.position.y = 2.7;
+        group.add(card.sprite);
+        disposables.push(card.tex, card.mat);
+      }
+    }
+
+    // Crisp ground halo under every spawned prop
+    const ringMat = this._getMat({ color: col, emissive: col, emissiveIntensity: 0.9, opacity: 0.55, roughness: 0.25 });
+    if (ringMat && THREE.DoubleSide !== undefined) ringMat.side = THREE.DoubleSide;
+    const halo = new THREE.Mesh(this._getGeo('ring'), ringMat);
+    halo.rotation.x = -Math.PI / 2;
+    halo.scale.set(1.15, 1.15, 1);
+    halo.position.y = 0.04;
+    group.add(halo);
+
+    group.scale.set(0.05, 0.05, 0.05);
+    this.intentPropGroup.add(group);
+
+    const prop = {
+      id: `prop-${seq}`,
+      kind,
+      title,
+      color: col,
+      x: wx,
+      y: wy,
+      z: wz,
+      node: group,
+      animPart,
+      poseFn,
+      age: 0,
+      phase: seq * 1.3,
+      cleanup: () => {
+        for (const d of disposables) { try { d.dispose?.(); } catch {} }
+        for (const u of blobUrls) { try { URL.revokeObjectURL(u); } catch {} }
+      },
+    };
+    this.intentProps.push(prop);
+    return prop;
+  }
+
+  _tickIntentProps(dt) {
+    const t = this.elapsed;
+    for (const pr of this.intentProps) {
+      pr.age += dt;
+      // Snappy spring pop-in on spawn
+      if (pr.age < 0.45) {
+        const k = Math.min(1, pr.age / 0.35);
+        const s = 1 - Math.pow(1 - k, 3) * Math.cos(k * Math.PI * 1.5);
+        const clampedS = Math.max(0.05, Math.min(1.08, s));
+        pr.node.scale.set(clampedS, clampedS, clampedS);
+      } else {
+        pr.node.scale.set(1, 1, 1);
+      }
+      if (pr.poseFn) {
+        const bounce = Math.abs(Math.sin(t * 5.0 + pr.phase)) * 0.22;
+        pr.node.position.y = pr.y + bounce;
+        pr.poseFn(dt, 1.5, 0, false);
+      } else if (pr.animPart && (pr.kind === 'file' || pr.kind === 'beacon')) {
+        pr.animPart.rotation.y += dt * 1.4;
+        pr.animPart.position.y = (pr.kind === 'file' ? 1.25 : 1.45) + Math.sin(t * 2.6 + pr.phase) * 0.14;
+      }
+    }
   }
 
   _tickIntentNpcs(dt, p, nearest, nearestDist) {
@@ -2594,6 +2868,9 @@ export class SharedCubeWorld {
       nearest = res.nearest;
       nearestDist = res.nearestDist;
     }
+    if (this.intentProps.length > 0) {
+      this._tickIntentProps(dt);
+    }
 
     if (this._solidsDirty) this._refreshSolids();
 
@@ -2794,6 +3071,7 @@ export class SharedCubeWorld {
       })),
       intentNpcs: this.intentNpcs.map((n) => ({
         id: n.spec.id,
+        tier: n.spec.tier || 3,
         name: n.spec.shortLabel,
         color: n.spec.color,
         x: n.x,

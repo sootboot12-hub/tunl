@@ -8,22 +8,65 @@ export const SAFELISTED_WEB_SCHEMES = Object.freeze([
   'sip', 'sms', 'smsto', 'ssh', 'tel', 'urn', 'webcal', 'wtai', 'xmpp',
 ]);
 
-// All 23 Web App Intents placed playfully across the flat Sanctuary Meadow (r <= 27m)
-// Player spawns at [0, 7] facing -Z, so the first wave is immediately visible roaming ahead.
+// All 23 Web App Intents prioritized by return-to-app capability around player spawn [0, 7] (facing -Z):
+//   Tier 1 (RETURNS TO APP, 5m-11m right in front of spawn): Round-trip OS sheets & pickers
+//   Tier 2 (OPENS OUR APP, 11m-16m mid ring): Inbound PWA entry points & WebMCP
+//   Tier 3 (LEAVES APP, 19m-26m outer ring): One-way external app handoffs
 export const WEB_INTENT_NPCS = Object.freeze([
-  // --- Wave 1: Everyday Outbound & Core Pickers (right ahead of spawn) ---
+  // ==================== TIER 1: RETURNS DIRECTLY TO OUR APP (Right near spawn!) ====================
+  {
+    id: 'intent-camera',
+    tier: 1,
+    returnsToApp: true,
+    name: 'Camera Snap',
+    shortLabel: 'Camera',
+    category: 'RETURNS TO APP',
+    api: '<input capture> / getUserMedia()',
+    color: '#ec4899',
+    playStyle: 'hop',
+    home: [-2.8, 1.4],
+    wanderRadius: 2.3,
+    speed: 2.1,
+    greeting: 'Take a photo and come right back! Your snapped photo spawns as a 3D photo frame right in front of you in the world.',
+    actions: [
+      { id: 'camera_capture_rear', label: 'Open Rear Camera → Spawn 3D Photo' },
+      { id: 'camera_capture_front', label: 'Open Selfie Camera → Spawn 3D Photo' },
+      { id: 'camera_stream_check', label: 'Test Live Camera Stream' },
+    ],
+  },
+  {
+    id: 'intent-files',
+    tier: 1,
+    returnsToApp: true,
+    name: 'File Archivist',
+    shortLabel: 'Files',
+    category: 'RETURNS TO APP',
+    api: 'showOpenFilePicker / Save',
+    color: '#06b6d4',
+    playStyle: 'chase',
+    home: [2.8, 1.4],
+    wanderRadius: 2.3,
+    speed: 2.1,
+    greeting: 'Pick any local photo or file and come right back — images appear as 3D frames and files spawn as glowing holocubes!',
+    actions: [
+      { id: 'file_open_picker', label: 'Open File Picker → Spawn in World' },
+      { id: 'file_save_snapshot', label: 'Save World Position JSON' },
+    ],
+  },
   {
     id: 'intent-share',
+    tier: 1,
+    returnsToApp: true,
     name: 'Share Scout',
     shortLabel: 'Share',
-    category: 'OUTBOUND',
+    category: 'RETURNS TO APP',
     api: 'navigator.share()',
     color: '#38bdf8',
     playStyle: 'hop',
-    home: [-5.5, -1.5],
-    wanderRadius: 4.5,
-    speed: 2.35,
-    greeting: 'Hey! Want to beam your spot in the Tunl Open World straight to any native app using the Web Share Sheet?',
+    home: [0, -0.8],
+    wanderRadius: 2.4,
+    speed: 2.2,
+    greeting: 'Pop the native Share Sheet without leaving the world — and send friends a deep link straight back to your spot!',
     input: { placeholder: 'Optional share note...', defaultValue: 'Come explore the Tunl Open World with me!' },
     actions: [
       { id: 'web_share_link', label: 'Open Native Share Sheet (Link)' },
@@ -31,54 +74,295 @@ export const WEB_INTENT_NPCS = Object.freeze([
     ],
   },
   {
+    id: 'intent-contacts',
+    tier: 1,
+    returnsToApp: true,
+    name: 'Contact Buddy',
+    shortLabel: 'Contacts',
+    category: 'RETURNS TO APP',
+    api: 'navigator.contacts.select()',
+    color: '#f43f5e',
+    playStyle: 'wave',
+    home: [-6.2, 0.2],
+    wanderRadius: 2.6,
+    speed: 2.1,
+    greeting: 'Pick friends from your native Android Contacts sheet — they return straight here and spawn as friendly 3D avatars beside you!',
+    actions: [
+      { id: 'pick_contacts', label: 'Open OS Contact Picker → Spawn Friends' },
+    ],
+  },
+  {
+    id: 'intent-passkey',
+    tier: 1,
+    returnsToApp: true,
+    name: 'Passkey Guard',
+    shortLabel: 'Passkey',
+    category: 'RETURNS TO APP',
+    api: 'WebAuthn + WebOTP',
+    color: '#a855f7',
+    playStyle: 'twirl',
+    home: [6.2, 0.2],
+    wanderRadius: 2.6,
+    speed: 2.05,
+    greeting: 'Biometric Passkey & SMS WebOTP! Native OS verification pops right over the world and hands the credential straight back.',
+    actions: [
+      { id: 'passkey_check', label: 'Check Passkey & WebOTP Support' },
+      { id: 'passkey_prompt', label: 'Trigger Native Passkey → Spawn Badge' },
+    ],
+  },
+  {
+    id: 'intent-clipboard',
+    tier: 1,
+    returnsToApp: true,
+    name: 'Clip Scribe',
+    shortLabel: 'Clipboard',
+    category: 'RETURNS TO APP',
+    api: 'navigator.clipboard',
+    color: '#84cc16',
+    playStyle: 'hop',
+    home: [-4.4, -3.6],
+    wanderRadius: 2.6,
+    speed: 2.25,
+    greeting: 'Paste from your clipboard without leaving! I turn your clipboard text into a glowing 3D holo sign right in front of you.',
+    actions: [
+      { id: 'clipboard_read', label: 'Read Clipboard → Spawn 3D Holo Sign' },
+      { id: 'clipboard_copy_spot', label: 'Copy Deep Link to This Spot' },
+    ],
+  },
+  {
+    id: 'intent-gps-wake',
+    tier: 1,
+    returnsToApp: true,
+    name: 'GPS Ranger',
+    shortLabel: 'GPS & Wake',
+    category: 'RETURNS TO APP',
+    api: 'geolocation + wakeLock',
+    color: '#2dd4bf',
+    playStyle: 'dash',
+    home: [4.4, -3.6],
+    wanderRadius: 2.8,
+    speed: 2.55,
+    greeting: 'Grab your live OS GPS fix and spawn a glowing GPS Beacon in front of you, or lock your screen awake while exploring!',
+    actions: [
+      { id: 'device_gps', label: 'Get Live GPS → Spawn 3D Beacon' },
+      { id: 'device_wakelock', label: 'Toggle Screen Wake Lock' },
+    ],
+  },
+  {
+    id: 'intent-hardware',
+    tier: 1,
+    returnsToApp: true,
+    name: 'Hardware Tinker',
+    shortLabel: 'NFC / BT',
+    category: 'RETURNS TO APP',
+    api: 'Web NFC / Bluetooth / USB / Serial',
+    color: '#3b82f6',
+    playStyle: 'chase',
+    home: [-8.6, -3.8],
+    wanderRadius: 2.8,
+    speed: 2.2,
+    greeting: 'Launch native OS pickers for NFC tags, Bluetooth, USB, or Serial — connected hardware spawns a live 3D device orb here!',
+    actions: [
+      { id: 'hw_nfc', label: 'Scan NFC Tag → Spawn Tag Beacon' },
+      { id: 'hw_bluetooth', label: 'Bluetooth Picker → Spawn Device Orb' },
+      { id: 'hw_usb', label: 'USB Picker → Spawn Device Orb' },
+      { id: 'hw_serial', label: 'Serial Picker → Spawn Device Orb' },
+    ],
+  },
+  {
+    id: 'intent-notifications',
+    tier: 1,
+    returnsToApp: true,
+    name: 'Bell Herald',
+    shortLabel: 'Alerts',
+    category: 'RETURNS TO APP',
+    api: 'Notification + setAppBadge()',
+    color: '#fb7185',
+    playStyle: 'hop',
+    home: [8.6, -3.8],
+    wanderRadius: 2.8,
+    speed: 2.3,
+    greeting: 'Send an OS Notification that focuses right back into Tunl when tapped, or update your PWA app icon badge!',
+    actions: [
+      { id: 'notify_send', label: 'Send OS Notification' },
+      { id: 'badge_set', label: 'Set App Icon Badge (3)' },
+      { id: 'badge_clear', label: 'Clear App Icon Badge' },
+    ],
+  },
+  {
+    id: 'intent-media',
+    tier: 1,
+    returnsToApp: true,
+    name: 'DJ Media',
+    shortLabel: 'Media DJ',
+    category: 'RETURNS TO APP',
+    api: 'navigator.mediaSession',
+    color: '#d946ef',
+    playStyle: 'groove',
+    home: [0, -5.8],
+    wanderRadius: 2.6,
+    speed: 2.35,
+    greeting: 'Play a live synth chord and wire your OS lock-screen Media Session controls so you stay connected right here!',
+    actions: [
+      { id: 'media_play', label: 'Play Synth + Lock-Screen Media' },
+      { id: 'media_stop', label: 'Stop Media Session' },
+    ],
+  },
+  {
+    id: 'intent-payments',
+    tier: 1,
+    returnsToApp: true,
+    name: 'Pay Merchant',
+    shortLabel: 'Pay Sheet',
+    category: 'RETURNS TO APP',
+    api: 'PaymentRequest (+ upi:// / solana:)',
+    color: '#8b5cf6',
+    playStyle: 'twirl',
+    home: [0, -9.2],
+    wanderRadius: 2.8,
+    speed: 2.25,
+    greeting: 'PaymentRequest pops a native Google Pay / Apple Pay sheet right inside our app! (UPI & Solana URIs also available below.)',
+    input: { placeholder: 'UPI ID or wallet address', defaultValue: 'demo@upi' },
+    actions: [
+      { id: 'pay_request_api', label: 'Open In-App PaymentRequest Check' },
+      { id: 'pay_upi', label: 'Launch UPI Intent (upi://pay)' },
+      { id: 'pay_solana', label: 'Launch Solana Pay (solana:)' },
+    ],
+  },
+
+  // ==================== TIER 2: INBOUND ENTRY (Pulls Other Apps INTO Our App) ====================
+  {
+    id: 'intent-share-target',
+    tier: 2,
+    returnsToApp: true,
+    name: 'Inbox Catcher',
+    shortLabel: 'Share Inbox',
+    category: 'OPENS OUR APP',
+    api: 'manifest share_target',
+    color: '#0ea5e9',
+    playStyle: 'hop',
+    home: [-7.2, -8.8],
+    wanderRadius: 3.0,
+    speed: 2.25,
+    greeting: 'Share from Maps, Photos, or Chrome into Tunl PWA! Anything shared to us spawns as a 3D holo sign right beside you.',
+    actions: [
+      { id: 'inbound_share_status', label: 'Inspect & Spawn Received Share' },
+      { id: 'inbound_share_sim', label: 'Simulate Share Target → Spawn Sign' },
+    ],
+  },
+  {
+    id: 'intent-shortcuts',
+    tier: 2,
+    returnsToApp: true,
+    name: 'Shortcut Dash',
+    shortLabel: 'Shortcuts',
+    category: 'OPENS OUR APP',
+    api: 'shortcuts + launch_handler + Deep Links',
+    color: '#fbbf24',
+    playStyle: 'dash',
+    home: [7.2, -8.8],
+    wanderRadius: 3.0,
+    speed: 2.75,
+    greeting: 'Long-press the installed Tunl icon for App Shortcuts, or click any deep link to focus right back into this world window!',
+    actions: [
+      { id: 'pwa_install_or_shortcuts', label: 'Install PWA / View Shortcuts' },
+      { id: 'clipboard_copy_spot', label: 'Copy Current Deep Link URL' },
+    ],
+  },
+  {
+    id: 'intent-file-handler',
+    tier: 2,
+    returnsToApp: true,
+    name: 'Trail Loader',
+    shortLabel: 'File Open',
+    category: 'OPENS OUR APP',
+    api: 'file_handlers + launchQueue',
+    color: '#34d399',
+    playStyle: 'chase',
+    home: [-11.5, -8.2],
+    wanderRadius: 3.2,
+    speed: 2.25,
+    greeting: 'Opening a .tunl, .gpx, .geojson, or .json file from your OS launches straight into Tunl via launchQueue and spawns it here!',
+    actions: [
+      { id: 'inbound_files_status', label: 'Check LaunchQueue Files' },
+      { id: 'file_open_picker', label: 'Open .tunl / .gpx / .json → Spawn' },
+    ],
+  },
+  {
+    id: 'intent-protocols',
+    tier: 2,
+    returnsToApp: true,
+    name: 'Protocol Mage',
+    shortLabel: 'Protocols',
+    category: 'OPENS OUR APP',
+    api: 'protocol_handlers / web+tunl://',
+    color: '#a78bfa',
+    playStyle: 'twirl',
+    home: [11.5, -8.2],
+    wanderRadius: 3.2,
+    speed: 2.2,
+    greeting: 'Click any web+tunl:// or geo: link and the browser routes straight back into our app! I also know all 24 safelisted schemes.',
+    actions: [
+      { id: 'protocol_register', label: 'Register web+tunl:// Handler' },
+      { id: 'protocol_list_24', label: 'Show All 24 Safelisted Schemes' },
+    ],
+  },
+  {
+    id: 'intent-webmcp',
+    tier: 2,
+    returnsToApp: true,
+    name: 'Agent Nova',
+    shortLabel: 'AI WebMCP',
+    category: 'OPENS OUR APP',
+    api: 'navigator.modelContext / MCP',
+    color: '#60a5fa',
+    playStyle: 'twirl',
+    home: [0, -13.6],
+    wanderRadius: 3.2,
+    speed: 2.4,
+    greeting: 'Browser AI agents call tools directly inside this live world via WebMCP (navigator.modelContext) and Tunl AI Link!',
+    actions: [
+      { id: 'webmcp_register', label: 'Register WebMCP World Tools' },
+      { id: 'open_connect_ai', label: 'Open Connect AI Agent Panel' },
+    ],
+  },
+
+  // ==================== TIER 3: ONE-WAY OUTBOUND (Outer Meadow Ring) ====================
+  {
     id: 'intent-maps',
+    tier: 3,
+    returnsToApp: false,
     name: 'Geo Guide',
-    shortLabel: 'Maps',
-    category: 'OUTBOUND',
+    shortLabel: 'Maps ↗',
+    category: 'EXTERNAL APP',
     api: 'geo: / maps:// / Google Maps',
     color: '#10b981',
     playStyle: 'chase',
-    home: [5.5, -1.5],
-    wanderRadius: 4.8,
-    speed: 2.45,
-    greeting: 'Exploring maps? I can fire a native geo: or Maps navigation intent straight from your browser!',
+    home: [-18.5, -13.0],
+    wanderRadius: 4.0,
+    speed: 2.35,
+    greeting: 'One-way handoff to external Maps apps via geo:, maps://, or Google Maps.',
     input: { placeholder: 'lat,lng or place name', defaultValue: '35.6762,139.6503' },
     actions: [
-      { id: 'maps_geo', label: 'Open geo: Native Maps Intent' },
+      { id: 'maps_geo', label: 'Open geo: Native Maps App' },
       { id: 'maps_google', label: 'Open in Google Maps' },
       { id: 'maps_apple', label: 'Open in Apple Maps (maps://)' },
     ],
   },
   {
-    id: 'intent-camera',
-    name: 'Camera Snap',
-    shortLabel: 'Camera',
-    category: 'PICKER',
-    api: '<input capture> / getUserMedia()',
-    color: '#ec4899',
-    playStyle: 'twirl',
-    home: [0, -6.2],
-    wanderRadius: 4.4,
-    speed: 2.3,
-    greeting: 'Say cheese! Talk to me anytime to pop open your device camera picker or test live camera capture.',
-    actions: [
-      { id: 'camera_capture_rear', label: 'Open Rear Camera Picker' },
-      { id: 'camera_capture_front', label: 'Open Selfie Camera Picker' },
-      { id: 'camera_stream_check', label: 'Request Live Camera Stream' },
-    ],
-  },
-  {
     id: 'intent-android-uri',
+    tier: 3,
+    returnsToApp: false,
     name: 'Intent Runner',
-    shortLabel: 'Intent://',
-    category: 'OUTBOUND',
+    shortLabel: 'Intent:// ↗',
+    category: 'EXTERNAL APP',
     api: 'intent://...#Intent;...;end',
     color: '#22c55e',
     playStyle: 'dash',
-    home: [-9.8, -5.8],
-    wanderRadius: 5.0,
-    speed: 2.9,
-    greeting: 'Chrome on Android understands raw intent:// URIs with package targeting and safe browser fallbacks!',
+    home: [18.5, -13.0],
+    wanderRadius: 4.0,
+    speed: 2.8,
+    greeting: 'Fires raw Chrome Android intent:// URIs to launch external native apps (falls back to web URL if not installed).',
     input: { placeholder: 'Search query or path', defaultValue: 'coffee near me' },
     actions: [
       { id: 'android_intent_maps', label: 'Fire Android Maps intent://' },
@@ -87,33 +371,39 @@ export const WEB_INTENT_NPCS = Object.freeze([
     ],
   },
   {
-    id: 'intent-contacts',
-    name: 'Contact Buddy',
-    shortLabel: 'Contacts',
-    category: 'PICKER',
-    api: 'navigator.contacts.select()',
-    color: '#f43f5e',
+    id: 'intent-chat-apps',
+    tier: 3,
+    returnsToApp: false,
+    name: 'Chat Envoy',
+    shortLabel: 'WhatsApp ↗',
+    category: 'EXTERNAL APP',
+    api: 'wa.me / tg://',
+    color: '#14b8a6',
     playStyle: 'wave',
-    home: [9.8, -5.8],
-    wanderRadius: 4.6,
-    speed: 2.2,
-    greeting: 'Need to invite friends? On Android Chrome I can launch the native OS Contact Picker safely without storing your address book.',
+    home: [-21.0, -3.0],
+    wanderRadius: 4.0,
+    speed: 2.35,
+    greeting: 'Hands off a prefilled world invite to external WhatsApp or Telegram apps.',
+    input: { placeholder: 'Message to send...', defaultValue: 'Join me in the Tunl 3D Open World!' },
     actions: [
-      { id: 'pick_contacts', label: 'Open OS Contact Picker' },
+      { id: 'open_whatsapp', label: 'Open WhatsApp (wa.me)' },
+      { id: 'open_telegram', label: 'Open Telegram (tg://)' },
     ],
   },
   {
     id: 'intent-phone',
+    tier: 3,
+    returnsToApp: false,
     name: 'Phone Operator',
-    shortLabel: 'Phone',
-    category: 'OUTBOUND',
+    shortLabel: 'Phone ↗',
+    category: 'EXTERNAL APP',
     api: 'tel: URI scheme',
     color: '#f59e0b',
     playStyle: 'groove',
-    home: [-4.5, -11.5],
-    wanderRadius: 4.6,
-    speed: 2.25,
-    greeting: 'Ring ring! Enter any number and I will hand it straight to your native Phone Dialer via tel:.',
+    home: [21.0, -3.0],
+    wanderRadius: 4.0,
+    speed: 2.2,
+    greeting: 'One-way handoff to your native Phone Dialer via tel:.',
     input: { placeholder: 'Phone number (e.g. +15550100)', defaultValue: '+15550100' },
     actions: [
       { id: 'open_tel', label: 'Open Phone Dialer (tel:)' },
@@ -121,16 +411,18 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-sms',
+    tier: 3,
+    returnsToApp: false,
     name: 'SMS Courier',
-    shortLabel: 'SMS',
-    category: 'OUTBOUND',
+    shortLabel: 'SMS ↗',
+    category: 'EXTERNAL APP',
     api: 'sms:?body= URI scheme',
     color: '#eab308',
     playStyle: 'dash',
-    home: [4.5, -11.5],
-    wanderRadius: 4.6,
-    speed: 2.65,
-    greeting: 'Quick text? I trigger the native SMS app composer with a prefilled message body!',
+    home: [-16.5, 14.5],
+    wanderRadius: 4.0,
+    speed: 2.55,
+    greeting: 'One-way handoff to your native SMS composer app.',
     input: { placeholder: 'SMS message body...', defaultValue: 'Meet me in tunl.ac open world!' },
     actions: [
       { id: 'open_sms', label: 'Open SMS Composer (sms:)' },
@@ -138,285 +430,41 @@ export const WEB_INTENT_NPCS = Object.freeze([
   },
   {
     id: 'intent-mail',
+    tier: 3,
+    returnsToApp: false,
     name: 'Mail Postman',
-    shortLabel: 'Mail',
-    category: 'OUTBOUND',
+    shortLabel: 'Mail ↗',
+    category: 'EXTERNAL APP',
     api: 'mailto: URI scheme',
     color: '#f97316',
     playStyle: 'hop',
-    home: [-12.5, -11.5],
-    wanderRadius: 5.0,
-    speed: 2.35,
-    greeting: 'Special delivery! Tap below to fire a mailto: intent straight into your default email app.',
+    home: [16.5, 14.5],
+    wanderRadius: 4.0,
+    speed: 2.3,
+    greeting: 'One-way handoff to your default email app via mailto:.',
     input: { placeholder: 'Recipient email (optional)', defaultValue: 'hello@tunl.ac' },
     actions: [
       { id: 'open_mailto', label: 'Compose Email (mailto:)' },
     ],
   },
-
-  // --- Wave 2: Chat Apps, Files, Payments, Calendar, Clipboard, GPS, Alerts, Passkey ---
-  {
-    id: 'intent-chat-apps',
-    name: 'Chat Envoy',
-    shortLabel: 'WhatsApp',
-    category: 'OUTBOUND',
-    api: 'wa.me / tg:// / facetime:',
-    color: '#14b8a6',
-    playStyle: 'wave',
-    home: [12.5, -11.5],
-    wanderRadius: 5.0,
-    speed: 2.4,
-    greeting: 'Want to drop a world invite in WhatsApp or Telegram? I handle messaging app deep-link intents!',
-    input: { placeholder: 'Message to send...', defaultValue: 'Join me in the Tunl 3D Open World!' },
-    actions: [
-      { id: 'open_whatsapp', label: 'Open WhatsApp Intent (wa.me)' },
-      { id: 'open_telegram', label: 'Open Telegram Intent (tg://)' },
-    ],
-  },
-  {
-    id: 'intent-files',
-    name: 'File Archivist',
-    shortLabel: 'Files',
-    category: 'PICKER',
-    api: 'showOpenFilePicker / Save',
-    color: '#06b6d4',
-    playStyle: 'chase',
-    home: [-15.5, -3.0],
-    wanderRadius: 5.2,
-    speed: 2.2,
-    greeting: 'I speak native File Open & File Save pickers! Pick any local file to inspect, or export your current world position.',
-    actions: [
-      { id: 'file_open_picker', label: 'Open File Picker' },
-      { id: 'file_save_snapshot', label: 'Save World Position JSON' },
-    ],
-  },
-  {
-    id: 'intent-payments',
-    name: 'Pay Merchant',
-    shortLabel: 'Pay / UPI',
-    category: 'OUTBOUND',
-    api: 'PaymentRequest / upi:// / solana:',
-    color: '#8b5cf6',
-    playStyle: 'twirl',
-    home: [15.5, -3.0],
-    wanderRadius: 5.2,
-    speed: 2.35,
-    greeting: 'Need a payment intent? Test UPI deep links, Solana Pay URIs, Bitcoin URIs, or the browser PaymentRequest sheet.',
-    input: { placeholder: 'UPI ID or wallet address', defaultValue: 'demo@upi' },
-    actions: [
-      { id: 'pay_upi', label: 'Launch UPI Intent (upi://pay)' },
-      { id: 'pay_solana', label: 'Launch Solana Pay (solana:)' },
-      { id: 'pay_request_api', label: 'Test PaymentRequest Sheet' },
-    ],
-  },
   {
     id: 'intent-calendar',
+    tier: 3,
+    returnsToApp: false,
     name: 'Calendar Keeper',
-    shortLabel: 'Calendar',
-    category: 'OUTBOUND',
+    shortLabel: 'Calendar ↗',
+    category: 'EXTERNAL APP',
     api: 'webcal:// & .ics Event Intent',
     color: '#6366f1',
     playStyle: 'groove',
-    home: [-9.0, -17.8],
-    wanderRadius: 5.0,
+    home: [0, -24.0],
+    wanderRadius: 4.0,
     speed: 2.15,
-    greeting: 'Schedule a Tunl build party! I generate a native .ics calendar event or launch a webcal:// subscription intent.',
+    greeting: 'Downloads an .ics meetup file or fires webcal:// to your external Calendar app.',
     input: { placeholder: 'Event title...', defaultValue: 'Tunl Open World Build Meetup' },
     actions: [
       { id: 'calendar_ics', label: 'Add Event to Calendar (.ics)' },
       { id: 'calendar_webcal', label: 'Open webcal:// Intent' },
-    ],
-  },
-  {
-    id: 'intent-clipboard',
-    name: 'Clip Scribe',
-    shortLabel: 'Clipboard',
-    category: 'PICKER',
-    api: 'navigator.clipboard',
-    color: '#84cc16',
-    playStyle: 'hop',
-    home: [0, -17.2],
-    wanderRadius: 5.0,
-    speed: 2.4,
-    greeting: 'Copy or paste across apps! I can copy a deep link to your exact 3D coordinates or read clipboard text.',
-    actions: [
-      { id: 'clipboard_copy_spot', label: 'Copy Deep Link to This Spot' },
-      { id: 'clipboard_read', label: 'Read Clipboard Text' },
-    ],
-  },
-  {
-    id: 'intent-gps-wake',
-    name: 'GPS Ranger',
-    shortLabel: 'GPS & Wake',
-    category: 'DEVICE',
-    api: 'geolocation + wakeLock',
-    color: '#2dd4bf',
-    playStyle: 'dash',
-    home: [9.0, -17.8],
-    wanderRadius: 5.2,
-    speed: 2.75,
-    greeting: 'Ready for an expedition? I invoke the OS Geolocation fix prompt and Screen Wake Lock so your screen never sleeps.',
-    actions: [
-      { id: 'device_gps', label: 'Get Live GPS Coordinates' },
-      { id: 'device_wakelock', label: 'Toggle Screen Wake Lock' },
-    ],
-  },
-  {
-    id: 'intent-notifications',
-    name: 'Bell Herald',
-    shortLabel: 'Alerts',
-    category: 'DEVICE',
-    api: 'Notification + setAppBadge()',
-    color: '#fb7185',
-    playStyle: 'hop',
-    home: [-16.5, -13.5],
-    wanderRadius: 5.0,
-    speed: 2.45,
-    greeting: 'Ding! Talk to me to request OS Notification permission, pop a real notification, or set a badge count on the app icon.',
-    actions: [
-      { id: 'notify_send', label: 'Send OS Notification' },
-      { id: 'badge_set', label: 'Set App Icon Badge (3)' },
-      { id: 'badge_clear', label: 'Clear App Icon Badge' },
-    ],
-  },
-  {
-    id: 'intent-passkey',
-    name: 'Passkey Guard',
-    shortLabel: 'Passkey',
-    category: 'PICKER',
-    api: 'WebAuthn + WebOTP',
-    color: '#a855f7',
-    playStyle: 'wave',
-    home: [16.5, -13.5],
-    wanderRadius: 5.0,
-    speed: 2.1,
-    greeting: 'Biometric & Passkey gatekeeper! I check platform authenticator support and can trigger the native Passkey prompt.',
-    actions: [
-      { id: 'passkey_check', label: 'Check Passkey & WebOTP Support' },
-      { id: 'passkey_prompt', label: 'Trigger Native Passkey Create' },
-    ],
-  },
-
-  // --- Wave 3: Hardware, Media, Inbound PWA Intents & AI WebMCP ---
-  {
-    id: 'intent-hardware',
-    name: 'Hardware Tinker',
-    shortLabel: 'NFC / BT',
-    category: 'DEVICE',
-    api: 'Web NFC / Bluetooth / USB / Serial',
-    color: '#3b82f6',
-    playStyle: 'chase',
-    home: [-17.0, 5.5],
-    wanderRadius: 5.2,
-    speed: 2.3,
-    greeting: 'Want to talk to real-world hardware? I launch native OS pickers for Web NFC tags, Bluetooth devices, USB, and Serial ports!',
-    actions: [
-      { id: 'hw_nfc', label: 'Scan NFC Tag (Android Chrome)' },
-      { id: 'hw_bluetooth', label: 'Open Bluetooth Device Picker' },
-      { id: 'hw_usb', label: 'Open USB Device Picker' },
-      { id: 'hw_serial', label: 'Open Serial Port Picker' },
-    ],
-  },
-  {
-    id: 'intent-media',
-    name: 'DJ Media',
-    shortLabel: 'Media DJ',
-    category: 'DEVICE',
-    api: 'navigator.mediaSession',
-    color: '#d946ef',
-    playStyle: 'groove',
-    home: [17.0, 5.5],
-    wanderRadius: 5.2,
-    speed: 2.55,
-    greeting: 'Drop a beat! I play a live synth chord and wire your OS lock-screen Media Session controls (Play / Pause / Next).',
-    actions: [
-      { id: 'media_play', label: 'Play Synth + Lock-Screen Media' },
-      { id: 'media_stop', label: 'Stop Media Session' },
-    ],
-  },
-  {
-    id: 'intent-share-target',
-    name: 'Inbox Catcher',
-    shortLabel: 'Share Inbox',
-    category: 'INBOUND PWA',
-    api: 'manifest share_target',
-    color: '#0ea5e9',
-    playStyle: 'hop',
-    home: [-11.5, 11.5],
-    wanderRadius: 5.0,
-    speed: 2.3,
-    greeting: 'Installed Tunl as a PWA? Other Android apps can share links & text straight into me via manifest share_target!',
-    actions: [
-      { id: 'inbound_share_status', label: 'Inspect Received Share Intent' },
-      { id: 'inbound_share_sim', label: 'Test Share Target URL (?share_text=)' },
-    ],
-  },
-  {
-    id: 'intent-protocols',
-    name: 'Protocol Mage',
-    shortLabel: 'Protocols',
-    category: 'INBOUND PWA',
-    api: 'protocol_handlers / web+tunl://',
-    color: '#a78bfa',
-    playStyle: 'twirl',
-    home: [11.5, 11.5],
-    wanderRadius: 5.0,
-    speed: 2.25,
-    greeting: 'I register custom web+tunl:// links and know all 24 HTML-safelisted browser protocol schemes!',
-    actions: [
-      { id: 'protocol_register', label: 'Register web+tunl:// Handler' },
-      { id: 'protocol_list_24', label: 'Show All 24 Safelisted Schemes' },
-    ],
-  },
-  {
-    id: 'intent-file-handler',
-    name: 'Trail Loader',
-    shortLabel: 'File Open',
-    category: 'INBOUND PWA',
-    api: 'file_handlers + launchQueue',
-    color: '#34d399',
-    playStyle: 'chase',
-    home: [-5.5, 15.5],
-    wanderRadius: 4.8,
-    speed: 2.35,
-    greeting: 'Tunl declares file_handlers for .tunl, .json, .geojson & .gpx! Double-click one in your OS or test opening one here.',
-    actions: [
-      { id: 'inbound_files_status', label: 'Check LaunchQueue Files' },
-      { id: 'file_open_picker', label: 'Open .tunl / .gpx / .json File' },
-    ],
-  },
-  {
-    id: 'intent-shortcuts',
-    name: 'Shortcut Dash',
-    shortLabel: 'Shortcuts',
-    category: 'INBOUND PWA',
-    api: 'shortcuts + launch_handler + Deep Links',
-    color: '#fbbf24',
-    playStyle: 'dash',
-    home: [5.5, 15.5],
-    wanderRadius: 4.8,
-    speed: 2.95,
-    greeting: 'Long-press the installed Tunl icon for OS App Shortcuts, or jump straight to any coordinate with a deep-link URL!',
-    actions: [
-      { id: 'pwa_install_or_shortcuts', label: 'Install PWA / View Shortcuts' },
-      { id: 'clipboard_copy_spot', label: 'Copy Current Deep Link URL' },
-    ],
-  },
-  {
-    id: 'intent-webmcp',
-    name: 'Agent Nova',
-    shortLabel: 'AI WebMCP',
-    category: 'AI INTENT',
-    api: 'navigator.modelContext / MCP',
-    color: '#60a5fa',
-    playStyle: 'twirl',
-    home: [0, -23.0],
-    wanderRadius: 5.5,
-    speed: 2.5,
-    greeting: 'Hello explorer! I expose Tunl Open World intents to browser AI agents via WebMCP (navigator.modelContext) and Tunl AI Link.',
-    actions: [
-      { id: 'webmcp_register', label: 'Register WebMCP World Tools' },
-      { id: 'open_connect_ai', label: 'Open Connect AI Agent Panel' },
     ],
   },
 ]);
@@ -645,7 +693,15 @@ export async function executeWebIntent(actionId, ctx = {}) {
         const mode = actionId === 'camera_capture_front' ? 'user' : 'environment';
         const file = await openNativeFileInput({ accept: 'image/*', capture: mode });
         if (!file) return { ok: true, message: 'Camera picker closed without capturing.' };
-        return { ok: true, message: `Captured ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB, ${file.type || 'image'}).` };
+        const imgUrl = URL.createObjectURL(file);
+        ctx.spawnIntentProp?.({
+          kind: 'photo',
+          title: file.name || 'Camera Photo',
+          subtitle: `${Math.max(1, Math.round(file.size / 1024))} KB · Camera`,
+          imageUrl: imgUrl,
+          color: '#ec4899',
+        });
+        return { ok: true, message: `Captured ${file.name} and spawned a 3D Photo Frame right in front of you!` };
       }
 
       case 'camera_stream_check': {
@@ -665,8 +721,11 @@ export async function executeWebIntent(actionId, ctx = {}) {
         }
         const picked = await navigator.contacts.select(['name', 'tel', 'email'], { multiple: true });
         if (!picked?.length) return { ok: true, message: 'No contacts selected.' };
-        const names = picked.map((c) => c.name?.[0] || c.tel?.[0] || c.email?.[0] || 'Contact').slice(0, 4);
-        return { ok: true, message: `Picked ${picked.length} contact(s): ${names.join(', ')}` };
+        const names = picked.map((c) => c.name?.[0] || c.tel?.[0] || c.email?.[0] || 'Friend').slice(0, 6);
+        for (const nm of names) {
+          ctx.spawnIntentProp?.({ kind: 'friend', title: nm, color: '#f43f5e' });
+        }
+        return { ok: true, message: `Spawned ${names.length} friend avatar(s) right beside you: ${names.join(', ')}` };
       }
 
       case 'open_tel': {
@@ -702,14 +761,32 @@ export async function executeWebIntent(actionId, ctx = {}) {
       }
 
       case 'file_open_picker': {
+        let file = null;
         if (typeof window.showOpenFilePicker === 'function') {
           const [handle] = await window.showOpenFilePicker({ multiple: false });
-          const file = await handle.getFile();
-          return { ok: true, message: `Opened ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB) via File System Access API.` };
+          file = await handle.getFile();
+        } else {
+          file = await openNativeFileInput({ accept: '*/*' });
         }
-        const file = await openNativeFileInput({ accept: '*/*' });
         if (!file) return { ok: true, message: 'File picker canceled.' };
-        return { ok: true, message: `Opened ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB).` };
+        const kb = Math.max(1, Math.round(file.size / 1024));
+        if ((file.type || '').startsWith('image/')) {
+          ctx.spawnIntentProp?.({
+            kind: 'photo',
+            title: file.name,
+            subtitle: `${kb} KB · Image File`,
+            imageUrl: URL.createObjectURL(file),
+            color: '#06b6d4',
+          });
+          return { ok: true, message: `Opened ${file.name} and spawned a 3D Photo Frame right in front of you!` };
+        }
+        let preview = `${kb} KB · ${file.type || 'file'}`;
+        try {
+          const txt = (await file.text()).trim().replace(/\s+/g, ' ').slice(0, 80);
+          if (txt) preview = txt;
+        } catch {}
+        ctx.spawnIntentProp?.({ kind: 'file', title: file.name, subtitle: preview, color: '#06b6d4' });
+        return { ok: true, message: `Opened ${file.name} (${kb} KB) and spawned a 3D File Holocube in front of you!` };
       }
 
       case 'file_save_snapshot': {
@@ -802,8 +879,10 @@ export async function executeWebIntent(actionId, ctx = {}) {
         if (!navigator.clipboard?.readText) {
           return { ok: false, message: 'Clipboard readText() is blocked or unavailable in this browser.' };
         }
-        const txt = await navigator.clipboard.readText();
-        return { ok: true, message: txt ? `Clipboard: "${txt.slice(0, 80)}"` : 'Clipboard is empty.' };
+        const txt = (await navigator.clipboard.readText()).trim();
+        if (!txt) return { ok: true, message: 'Clipboard is empty.' };
+        ctx.spawnIntentProp?.({ kind: 'sign', title: 'Clipboard Note', subtitle: txt.slice(0, 96), color: '#84cc16' });
+        return { ok: true, message: `Spawned 3D Holo Sign: "${txt.slice(0, 64)}"` };
       }
 
       case 'device_gps': {
@@ -812,7 +891,9 @@ export async function executeWebIntent(actionId, ctx = {}) {
           navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10_000 });
         });
         const { latitude, longitude, accuracy } = fix.coords;
-        return { ok: true, message: `GPS Lock: ${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracy)}m)` };
+        const coordText = `${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracy)}m)`;
+        ctx.spawnIntentProp?.({ kind: 'beacon', title: 'Live GPS Lock', subtitle: coordText, color: '#2dd4bf' });
+        return { ok: true, message: `GPS Lock ${coordText} — spawned a 3D GPS Beacon right in front of you!` };
       }
 
       case 'device_wakelock': {
@@ -885,7 +966,10 @@ export async function executeWebIntent(actionId, ctx = {}) {
             timeout: 30_000,
           },
         });
-        return { ok: true, message: cred ? `Passkey created! Credential ID: ${cred.id.slice(0, 18)}…` : 'Passkey dialog closed.' };
+        if (cred) {
+          ctx.spawnIntentProp?.({ kind: 'beacon', title: 'Passkey Verified', subtitle: `ID ${cred.id.slice(0, 14)}…`, color: '#a855f7' });
+        }
+        return { ok: true, message: cred ? `Passkey created & spawned 3D Verified Badge! (${cred.id.slice(0, 16)}…)` : 'Passkey dialog closed.' };
       }
 
       case 'hw_nfc': {
@@ -895,9 +979,11 @@ export async function executeWebIntent(actionId, ctx = {}) {
         const reader = new window.NDEFReader();
         await reader.scan();
         reader.onreading = (ev) => {
-          ctx.showToast?.(`NFC tag read! Serial: ${ev.serialNumber || 'detected'}`);
+          const serial = ev.serialNumber || 'NFC Tag';
+          ctx.spawnIntentProp?.({ kind: 'beacon', title: 'NFC Tag Read', subtitle: serial, color: '#3b82f6' });
+          ctx.showToast?.(`NFC tag read & spawned! (${serial})`);
         };
-        return { ok: true, message: 'Web NFC scanner active — tap an NFC tag to the back of your phone!' };
+        return { ok: true, message: 'Web NFC scanner active — tap an NFC tag to spawn a 3D Tag Beacon!' };
       }
 
       case 'hw_bluetooth': {
@@ -905,7 +991,9 @@ export async function executeWebIntent(actionId, ctx = {}) {
           return { ok: false, message: 'Web Bluetooth is unavailable on this browser.' };
         }
         const dev = await navigator.bluetooth.requestDevice({ acceptAllDevices: true });
-        return { ok: true, message: `Selected Bluetooth device: ${dev.name || dev.id}` };
+        const devName = dev.name || dev.id || 'Bluetooth Device';
+        ctx.spawnIntentProp?.({ kind: 'beacon', title: 'Bluetooth', subtitle: devName, color: '#3b82f6' });
+        return { ok: true, message: `Selected ${devName} and spawned a 3D Device Orb in front of you!` };
       }
 
       case 'hw_usb': {
@@ -913,7 +1001,9 @@ export async function executeWebIntent(actionId, ctx = {}) {
           return { ok: false, message: 'WebUSB is unavailable on this browser.' };
         }
         const dev = await navigator.usb.requestDevice({ filters: [] });
-        return { ok: true, message: `Selected USB device: ${dev.productName || dev.vendorId}` };
+        const devName = dev.productName || `USB ${dev.vendorId || ''}`.trim();
+        ctx.spawnIntentProp?.({ kind: 'beacon', title: 'WebUSB', subtitle: devName, color: '#3b82f6' });
+        return { ok: true, message: `Selected ${devName} and spawned a 3D Device Orb in front of you!` };
       }
 
       case 'hw_serial': {
@@ -922,7 +1012,9 @@ export async function executeWebIntent(actionId, ctx = {}) {
         }
         const port = await navigator.serial.requestPort();
         const info = port.getInfo?.() || {};
-        return { ok: true, message: `Selected Serial port (USB VID: ${info.usbVendorId || 'virtual'}).` };
+        const portName = info.usbVendorId ? `VID ${info.usbVendorId}` : 'Serial Port';
+        ctx.spawnIntentProp?.({ kind: 'beacon', title: 'Web Serial', subtitle: portName, color: '#3b82f6' });
+        return { ok: true, message: `Selected Serial port (${portName}) and spawned a 3D Device Orb!` };
       }
 
       case 'media_play': {
@@ -957,9 +1049,15 @@ export async function executeWebIntent(actionId, ctx = {}) {
       case 'inbound_share_status': {
         const received = ctx.getInboundState?.()?.share;
         if (received) {
-          return { ok: true, message: `Received Share Target → title="${received.title}" text="${received.text}" url="${received.url}"` };
+          ctx.spawnIntentProp?.({
+            kind: 'sign',
+            title: received.title || 'Shared Into Tunl',
+            subtitle: received.text || received.url || 'Share Target',
+            color: '#0ea5e9',
+          });
+          return { ok: true, message: `Spawned received Share Target in 3D → "${received.title || received.text || received.url}"` };
         }
-        return { ok: true, message: 'share_target is registered in manifest.webmanifest! Install Tunl PWA and share from any Android app to send data here.' };
+        return { ok: true, message: 'share_target is registered in manifest.webmanifest! Install Tunl PWA and share from any Android app to spawn it right here.' };
       }
 
       case 'inbound_share_sim': {
@@ -970,7 +1068,13 @@ export async function executeWebIntent(actionId, ctx = {}) {
         u.searchParams.set('share_url', 'https://tunl.ac/');
         window.history.replaceState({}, '', u.toString());
         ctx.setInboundShare?.({ title: 'Demo Pin', text: 'Shared via Web Share Target', url: 'https://tunl.ac/' });
-        return { ok: true, message: 'Simulated inbound share_target handoff — check Inbox Catcher or URL bar!' };
+        ctx.spawnIntentProp?.({
+          kind: 'sign',
+          title: 'Demo Pin',
+          subtitle: 'Shared via Web Share Target',
+          color: '#0ea5e9',
+        });
+        return { ok: true, message: 'Simulated inbound share_target and spawned a 3D Holo Sign right in front of you!' };
       }
 
       case 'protocol_register': {
