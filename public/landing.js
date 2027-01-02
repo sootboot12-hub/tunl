@@ -4754,11 +4754,19 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     renderModerationPanel();
 
     const dialogEl = $('world-dialog');
-    const closeWorldDialog = () => dialogEl?.classList.add('hidden');
+    const subFrameEl = $('world-subframe');
+    const syncAutoPause = () => {
+      // Only pause self-driving while a modal NPC dialog is open; keep cruising live behind Playgama sub-frames!
+      const dialogOpen = Boolean(dialogEl && !dialogEl.classList.contains('hidden'));
+      cubeWorld?.setAutoPaused?.(dialogOpen);
+    };
+    const closeWorldDialog = () => {
+      dialogEl?.classList.add('hidden');
+      syncAutoPause();
+    };
     $('world-dialog-close')?.addEventListener('click', closeWorldDialog);
 
     // Embedded Playgama Sub-Frame Controller (sandboxed iframe right inside our 3D village app)
-    const subFrameEl = $('world-subframe');
     const subFrameStage = $('world-subframe-stage');
     const subFrameTitle = $('world-subframe-title');
     const subFrameExpandBtn = $('world-subframe-expand');
@@ -4775,6 +4783,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       subFrameEl.classList.remove('expanded');
       if (subFrameExpandBtn) subFrameExpandBtn.innerHTML = EXPAND_SVG;
       activeSubFrameSlug = '';
+      syncAutoPause();
     };
 
     const openPlaygamaSubFrame = ({ slug, title }) => {
@@ -4796,6 +4805,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       frame.src = url;
       subFrameStage.replaceChildren(frame);
       subFrameEl.classList.remove('hidden');
+      syncAutoPause();
       return true;
     };
 
@@ -4887,6 +4897,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       box.append(shufBtn, doneBtn);
 
       dialogEl.classList.remove('hidden');
+      syncAutoPause();
     };
 
     window.addEventListener('keydown', (ev) => {
@@ -4956,6 +4967,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         box.appendChild(doneBtn);
       }
       dialogEl.classList.remove('hidden');
+      syncAutoPause();
     };
 
     const updateStoryHud = () => updateScoreBadge();
@@ -5066,11 +5078,23 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       box.appendChild(doneBtn);
 
       dialogEl.classList.remove('hidden');
+      syncAutoPause();
 
       if (opts.autoActionId) {
         runAction(opts.autoActionId);
       }
     };
+
+    const autoPilotBtn = $('world-autopilot');
+    if (autoPilotBtn) {
+      autoPilotBtn.classList.remove('hidden');
+      autoPilotBtn.addEventListener('click', () => {
+        if (!cubeWorld) return;
+        const on = cubeWorld.toggleAutoDrive();
+        autoPilotBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        showToast(on ? 'Self-driving ON — drag anywhere to steer' : 'Self-driving paused');
+      });
+    }
 
     const aiPhantomBtn = $('world-ai-phantom');
     if (aiPhantomBtn) {

@@ -2300,7 +2300,30 @@ body.kb-open #world-view { display: none; }
   background: rgba(65, 45, 110, 0.94);
   border-color: #ab9ff2;
 }
-body.kb-open .world-phantom-pill { display: none; }
+body.kb-open .world-phantom-pill,
+body.kb-open .world-autopilot-pill { display: none; }
+
+.world-autopilot-pill {
+  position: fixed;
+  top: calc(max(12px, env(safe-area-inset-top, 12px)) + 52px);
+  left: calc(max(12px, env(safe-area-inset-left, 12px)) + 88px);
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  justify-content: center;
+  color: #94a3b8;
+  cursor: pointer;
+  background: rgba(14, 18, 28, 0.8);
+  border-color: rgba(148, 163, 184, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+}
+.world-autopilot-pill .ic { width: 18px; height: 18px; }
+.world-autopilot-pill[aria-pressed="true"] {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.72);
+  background: rgba(12, 42, 34, 0.86);
+}
+.world-autopilot-pill:hover { border-color: #34d399; }
 
 /* Embedded Playgama Sub-Frame Window (stays right inside the 3D Intent Village!) */
 .world-subframe {

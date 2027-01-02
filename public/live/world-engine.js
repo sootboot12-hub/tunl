@@ -207,11 +207,24 @@ export class SharedCubeWorld {
     this.playerScore = 0;
     this.inventory = new Map(); // item -> count
 
-    // Living AI builder drone avatars, Story Village, My AI companion, roaming Intent NPCs & 3D props
+    // Living AI builder drone avatars, Story Village, My AI companion, Self-Driving cruise, Intent NPCs & 3D props
     this.agentAvatars = new Map();
     this.storyVillage = null;
     this.storyBeacon = null;
     this.aiCompanion = null;
+    this.autoDrive = true;
+    this.autoPaused = false;
+    this.steerOverrideUntil = 0;
+    this.autoTourIndex = 0;
+    this.autoDwellTimer = 0;
+    this.autoTapTargetId = null;
+    this._autoStuckTime = 0;
+    this.autoTourRoute = [
+      'intent-camera', 'intent-share', 'intent-phantom', 'intent-files',
+      'pg-sniper-arena', 'intent-contacts', 'intent-clipboard', 'intent-gps-wake',
+      'intent-passkey', 'intent-media', 'intent-share-target', 'intent-shortcuts',
+      'intent-webmcp', 'pg-mine-3d', 'pg-arcade-hub', 'pg-mr-racer',
+    ];
     this.visitedIntents = new Set();
     this.storyTargetNpcId = 'intent-camera';
     this.intentNpcs = [];
@@ -3710,6 +3723,150 @@ export class SharedCubeWorld {
     try { ev.currentTarget.setPointerCapture(ev.pointerId); } catch {}
   }
 
+  setAutoDrive(enabled) {
+    this.autoDrive = Boolean(enabled);
+    if (this.autoDrive) {
+      this.autoDwellTimer = 0;
+      this._autoStuckTime = 0;
+    } else {
+      this.autoTapTargetId = null;
+    }
+    return this.autoDrive;
+  }
+
+  toggleAutoDrive() {
+    return this.setAutoDrive(!this.autoDrive);
+  }
+
+  setAutoPaused(paused) {
+    this.autoPaused = Boolean(paused);
+  }
+
+  _computeAutoDrive(dt) {
+    if (!this.autoDrive || this.autoPaused || !this.player || this.activeVehicle) {
+      return { right: 0, ahead: 0 };
+    }
+    const p = this.player.position;
+    const t = this.elapsed;
+
+    // Gentle obstacle & perimeter avoidance helper: nudges yaw away from cottages, fountain & outer fence
+    const steerClear = () => {
+      let avoidX = 0;
+      let avoidZ = 0;
+      // Central fountain at (0, -2.2)
+      const fdx = p.x;
+      const fdz = p.z + 2.2;
+      const fDist = Math.hypot(fdx, fdz);
+      if (fDist > 0.01 && fDist < 2.25) {
+        const push = (2.25 - fDist) / 2.25;
+        avoidX += (fdx / fDist) * push * 2.2;
+        avoidZ += (fdz / fDist) * push * 2.2;
+      }
+      // Cottage solid boxes
+      for (const box of this.storyVillage?.solids || []) {
+        const cx = (box.min.x + box.max.x) * 0.5;
+        const cz = (box.min.z + box.max.z) * 0.5;
+        const rad = Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * 0.5 + 1.35;
+        const dx = p.x - cx;
+        const dz = p.z - cz;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.01 && d < rad) {
+          const push = (rad - d) / rad;
+          avoidX += (dx / d) * push * 2.4;
+          avoidZ += (dz / d) * push * 2.4;
+        }
+      }
+      // Keep gently inside the scenic village perimeter (radius 24.5m around [0, -2])
+      const vx = p.x;
+      const vz = p.z + 2.0;
+      const vDist = Math.hypot(vx, vz);
+      if (vDist > 24.5) {
+        const pull = Math.min(2.5, (vDist - 24.5) * 0.45);
+        avoidX -= (vx / vDist) * pull;
+        avoidZ -= (vz / vDist) * pull;
+      }
+      return { avoidX, avoidZ };
+    };
+
+    // Stuck-recovery: if blocked by a solid corner while self-driving, smoothly bank around it
+    if (this.player.speed < 0.35 && t > 1.0) {
+      this._autoStuckTime += dt;
+      if (this._autoStuckTime > 0.85) {
+        this.player.yaw = Math.atan2(Math.sin(this.player.yaw + 1.25), Math.cos(this.player.yaw + 1.25));
+        this.autoTourIndex = (this.autoTourIndex + 1) % this.autoTourRoute.length;
+        this._autoStuckTime = 0;
+      }
+    } else {
+      this._autoStuckTime = 0;
+    }
+
+    // Mode 0: User tapped a distant villager -> steer straight to them and open on arrival
+    if (this.autoTapTargetId) {
+      const tapNpc = this.getIntentNpc(this.autoTapTargetId);
+      if (!tapNpc) {
+        this.autoTapTargetId = null;
+      } else {
+        const dx = tapNpc.x - p.x;
+        const dz = tapNpc.z - p.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 3.1) {
+          this.autoTapTargetId = null;
+          this.openIntentNpcDialog(tapNpc.spec.id);
+          return { right: 0, ahead: 0 };
+        }
+        const { avoidX, avoidZ } = steerClear();
+        const desiredYaw = Math.atan2(-(dx / dist + avoidX), -(dz / dist + avoidZ));
+        const diff = desiredYaw - this.player.yaw;
+        this.player.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 4.2);
+        this.player.pitch += (0 - this.player.pitch) * Math.min(1, dt * 2.0);
+        return { right: 0, ahead: 0.92 };
+      }
+    }
+
+    // Mode 1: User steered the camera/keys -> keep cruising smoothly in the user's chosen direction!
+    if (t < this.steerOverrideUntil) {
+      const { avoidX, avoidZ } = steerClear();
+      if (Math.hypot(avoidX, avoidZ) > 0.15) {
+        const fx = -Math.sin(this.player.yaw) + avoidX * 0.6;
+        const fz = -Math.cos(this.player.yaw) + avoidZ * 0.6;
+        const desiredYaw = Math.atan2(-fx, -fz);
+        const diff = desiredYaw - this.player.yaw;
+        this.player.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 3.2);
+      }
+      return { right: 0, ahead: 0.78 };
+    }
+
+    // Mode 2: Continuous autonomous scenic village tour (never freezes or dead-stops!)
+    const route = this.autoTourRoute;
+    const targetId = route[this.autoTourIndex % route.length];
+    const targetNpc = this.getIntentNpc(targetId) || this.intentNpcs[0];
+    if (!targetNpc) return { right: 0, ahead: 0.72 };
+
+    const dx = targetNpc.x - p.x;
+    const dz = targetNpc.z - p.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist <= 3.0) {
+      // Smoothly bank onto the next villager without dead-stopping so the game keeps flowing!
+      this.autoTourIndex = (this.autoTourIndex + 1) % route.length;
+    }
+
+    const activeNpc = this.getIntentNpc(route[this.autoTourIndex % route.length]) || targetNpc;
+    const adx = activeNpc.x - p.x;
+    const adz = activeNpc.z - p.z;
+    const aDist = Math.max(0.01, Math.hypot(adx, adz));
+    const { avoidX, avoidZ } = steerClear();
+    const dirX = adx / aDist + avoidX;
+    const dirZ = adz / aDist + avoidZ;
+    const desiredYaw = Math.atan2(-dirX, -dirZ);
+    const diff = desiredYaw - this.player.yaw;
+    this.player.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 2.8);
+    // Keep camera gently level while self-driving
+    this.player.pitch += (0 - this.player.pitch) * Math.min(1, dt * 1.8);
+    // Glide slightly slower when passing close to a villager so tapping interact is effortless
+    return { right: 0, ahead: dist < 3.6 ? 0.56 : 0.76 };
+  }
+
   _onPointerMove(ev) {
     const p=this.walkPointer?.id===ev.pointerId ? this.walkPointer : this.lookPointer;
     if (!p || p.id!==ev.pointerId) return;
@@ -3720,9 +3877,18 @@ export class SharedCubeWorld {
       this.stick.x=dx/r;
       this.stick.z=-dy/r;
       if (this.joystick) this.joystick.firstElementChild.style.transform='translate('+(dx/r*30)+'px,'+(dy/r*30)+'px)';
+      this.steerOverrideUntil = this.elapsed + 4.0;
+      this.autoTapTargetId = null;
+      this.autoDwellTimer = 0;
     } else {
       p.x=ev.clientX; p.y=ev.clientY;
       this.player.look(dx,dy);
+      if (p.distance > 6) {
+        // Dragging camera immediately steers the self-driving heroine in that direction!
+        this.steerOverrideUntil = this.elapsed + 4.5;
+        this.autoTapTargetId = null;
+        this.autoDwellTimer = 0;
+      }
     }
   }
 
@@ -3755,6 +3921,10 @@ export class SharedCubeWorld {
             : 0;
           if (dist <= 5.5) {
             this.openIntentNpcDialog(npc.spec.id);
+          } else if (this.autoDrive && !this.autoPaused) {
+            this.autoTapTargetId = npc.spec.id;
+            this.steerOverrideUntil = 0;
+            this.autoDwellTimer = 0;
           } else {
             this.onBehaviorEvent({
               kind: 'toast',
@@ -3787,8 +3957,30 @@ export class SharedCubeWorld {
     this.elapsed += dt;
     if (this.player) {
       const down=(a,b) => Number(this.keys.has(a) || this.keys.has(b));
-      const right=down('d','arrowright') - down('a','arrowleft') + this.stick.x;
-      const ahead=down('w','arrowup') - down('s','arrowdown') + this.stick.z;
+      const manualRight=down('d','arrowright') - down('a','arrowleft') + this.stick.x;
+      const manualAhead=down('w','arrowup') - down('s','arrowdown') + this.stick.z;
+      const hasManual = Math.hypot(manualRight, manualAhead) > 0.06;
+      let right = manualRight;
+      let ahead = manualAhead;
+      if (hasManual) {
+        this.steerOverrideUntil = this.elapsed + 4.0;
+        this.autoTapTargetId = null;
+        this.autoDwellTimer = 0;
+        if (this.autoDrive && !this.autoPaused && !this.activeVehicle) {
+          // While self-driving is ON, A/D, Left/Right, or joystick left/right smoothly STEERS direction
+          // while keeping forward cruise rolling continuously!
+          if (Math.abs(manualRight) > 0.05) {
+            this.player.yaw -= manualRight * dt * 2.35;
+            this.player.yaw = Math.atan2(Math.sin(this.player.yaw), Math.cos(this.player.yaw));
+          }
+          right = 0;
+          ahead = manualAhead < -0.15 ? manualAhead : Math.max(0.78, manualAhead);
+        }
+      } else {
+        const autoMove = this._computeAutoDrive(dt);
+        right = autoMove.right;
+        ahead = autoMove.ahead;
+      }
 
       if (this.activeVehicle) {
         const vrt = this.activeVehicle.rt;
