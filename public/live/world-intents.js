@@ -2,17 +2,101 @@
 // Every standard Web App Intent (Outbound, System Picker, Device, Inbound PWA & AI)
 // lives in the Tunl Open World as a playful roaming NPC you walk up to and talk to.
 
+export const PHANTOM_SOL_ADDRESS = '4q2bkdJdnHxRiTUcH4MkNuUNNTjgwXQ2wZ2Wd4HYx9w3';
+export const PHANTOM_SHORT_ADDRESS = `${PHANTOM_SOL_ADDRESS.slice(0, 4)}…${PHANTOM_SOL_ADDRESS.slice(-4)}`;
+
 export const SAFELISTED_WEB_SCHEMES = Object.freeze([
   'bitcoin', 'ftp', 'ftps', 'geo', 'im', 'irc', 'ircs', 'magnet',
   'mailto', 'matrix', 'mms', 'news', 'nntp', 'openpgp4fpr', 'sftp',
   'sip', 'sms', 'smsto', 'ssh', 'tel', 'urn', 'webcal', 'wtai', 'xmpp',
 ]);
 
-// All 23 Web App Intents prioritized by return-to-app capability around player spawn [0, 7] (facing -Z):
-//   Tier 1 (RETURNS TO APP, 5m-11m right in front of spawn): Round-trip OS sheets & pickers
-//   Tier 2 (OPENS OUR APP, 11m-16m mid ring): Inbound PWA entry points & WebMCP
-//   Tier 3 (LEAVES APP, 19m-26m outer ring): One-way external app handoffs
+export function sanitizeSolAmount(raw, fallback = 0.1) {
+  const m = String(raw ?? '').match(/(\d+(?:\.\d+)?)/);
+  const n = m ? Number(m[1]) : Number(fallback);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(1000, Math.max(0.0001, Math.round(n * 10000) / 10000));
+}
+
+export function buildPhantomSolLaunch(amountSol = 0.1, {
+  address = PHANTOM_SOL_ADDRESS,
+  label = 'Tunl AI Village',
+  message = 'SOL from Tunl AI',
+  pageUrl = typeof window !== 'undefined' ? window.location.href : 'https://tunl.ac/',
+} = {}) {
+  const amt = sanitizeSolAmount(amountSol, 0.1);
+  const encLabel = encodeURIComponent(label);
+  const encMsg = encodeURIComponent(message);
+  let origin = 'https://tunl.ac';
+  try { origin = new URL(pageUrl).origin; } catch {}
+  const phantomBrowseUrl = `https://phantom.app/ul/browse/${encodeURIComponent(pageUrl)}?ref=${encodeURIComponent(origin)}`;
+  const solanaUri = `solana:${address}?amount=${amt}&label=${encLabel}&message=${encMsg}`;
+  const androidIntentUri = `intent://${address}?amount=${amt}&label=${encLabel}&message=${encMsg}#Intent;scheme=solana;package=app.phantom;S.browser_fallback_url=${encodeURIComponent(phantomBrowseUrl)};end`;
+  const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '');
+  return {
+    address,
+    amount: amt,
+    solanaUri,
+    androidIntentUri,
+    phantomBrowseUrl,
+    primaryHref: isAndroid ? androidIntentUri : solanaUri,
+    isAndroid,
+  };
+}
+
+// Parse chat commands like "walk to phantom for 0.2 sol", "@ai phantom", "walk to camera"
+export function parseAiWalkCommand(rawText = '') {
+  const clean = String(rawText || '').trim();
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  const hasPhantomIntent = /\bphantom\b/.test(lower) || /\b(?:walk|go|send|tip|open).*\bsol\b/.test(lower) || /\bsol\b.*\bphantom\b/.test(lower);
+  if (hasPhantomIntent) {
+    const solMatch = lower.match(/(\d+(?:\.\d+)?)\s*sol\b/) || lower.match(/\bfor\s+(\d+(?:\.\d+)?)\b/);
+    const amountSol = solMatch ? sanitizeSolAmount(solMatch[1], 0.1) : 0.1;
+    return { npcId: 'intent-phantom', amountSol, autoLaunch: true };
+  }
+  const walkMatch = lower.match(/^(?:@ai\s+)?(?:my\s+ai\s+)?(?:walk|go|run|head|talk)\s+(?:to\s+)?([a-z0-9/+\s-]{2,28})$/i);
+  if (!walkMatch) return null;
+  const target = walkMatch[1].trim();
+  for (const npc of WEB_INTENT_NPCS) {
+    const hay = `${npc.name} ${npc.shortLabel} ${npc.id}`.toLowerCase();
+    if (hay.includes(target)) {
+      return { npcId: npc.id, amountSol: null, autoLaunch: false };
+    }
+  }
+  return null;
+}
+
+// All 24 Web App Intents prioritized around player spawn [0, 7] (facing -Z):
+//   Tier 1 (RETURNS TO APP + Phantom SOL Shrine right near spawn): Round-trip OS sheets & pickers
+//   Tier 2 (OPENS OUR APP, mid ring): Inbound PWA entry points & WebMCP
+//   Tier 3 (LEAVES APP, outer ring): One-way external app handoffs
 export const WEB_INTENT_NPCS = Object.freeze([
+  // ==================== PHANTOM SOL VILLAGER (Right at Village Entrance!) ====================
+  {
+    id: 'intent-phantom',
+    tier: 1,
+    returnsToApp: true,
+    isPhantom: true,
+    name: 'Phantom',
+    shortLabel: 'Phantom SOL',
+    category: 'SOLANA · PHANTOM',
+    api: `solana:${PHANTOM_SHORT_ADDRESS} · app.phantom`,
+    color: '#ab9ff2',
+    playStyle: 'hop',
+    home: [3.4, 3.1],
+    wanderRadius: 1.5,
+    speed: 2.15,
+    greeting: `Phantom Wallet Shrine! Send SOL straight to ${PHANTOM_SHORT_ADDRESS} — or tap ⚡ AI → Phantom to watch your AI walk over and open Phantom for you.`,
+    input: { placeholder: 'SOL amount (e.g. 0.1)', defaultValue: '0.1' },
+    actions: [
+      { id: 'phantom_send_custom', label: 'Open Phantom App (Send SOL)' },
+      { id: 'phantom_send_005', label: 'Quick Send 0.05 SOL in Phantom' },
+      { id: 'phantom_send_025', label: 'Quick Send 0.25 SOL in Phantom' },
+      { id: 'phantom_browse_app', label: 'Open Village in Phantom Browser' },
+      { id: 'phantom_copy_addr', label: `Copy Wallet (${PHANTOM_SHORT_ADDRESS})` },
+    ],
+  },
   // ==================== TIER 1: RETURNS DIRECTLY TO OUR APP (Right near spawn!) ====================
   {
     id: 'intent-camera',
@@ -50,8 +134,8 @@ export const WEB_INTENT_NPCS = Object.freeze([
     api: 'showOpenFilePicker / Save',
     color: '#06b6d4',
     playStyle: 'chase',
-    home: [2.8, 1.5],
-    wanderRadius: 1.8,
+    home: [2.8, 0.2],
+    wanderRadius: 1.7,
     speed: 2.1,
     greeting: 'Pick any local photo or file and come right back — images appear as 3D frames and files spawn as glowing holocubes!',
     actions: [
@@ -371,6 +455,7 @@ export const WEB_INTENT_NPCS = Object.freeze([
     greeting: 'Browser AI agents call tools directly inside this live world via WebMCP (navigator.modelContext) and Tunl AI Link!',
     actions: [
       { id: 'webmcp_register', label: 'Register WebMCP World Tools' },
+      { id: 'ai_walk_to_phantom', label: 'Send My AI → Phantom for SOL' },
       { id: 'open_connect_ai', label: 'Open Connect AI Agent Panel' },
     ],
   },
@@ -868,11 +953,50 @@ export async function executeWebIntent(actionId, ctx = {}) {
         return { ok: true, message: `Fired UPI payment intent: ${uri}` };
       }
 
+      case 'phantom_send_custom':
+      case 'phantom_send_005':
+      case 'phantom_send_025': {
+        const amt = actionId === 'phantom_send_005'
+          ? 0.05
+          : actionId === 'phantom_send_025'
+            ? 0.25
+            : sanitizeSolAmount(inputVal, 0.1);
+        const launch = buildPhantomSolLaunch(amt, { pageUrl: spotUrl });
+        ctx.spawnIntentProp?.({
+          kind: 'beacon',
+          title: `Phantom · ${launch.amount} SOL`,
+          subtitle: PHANTOM_SHORT_ADDRESS,
+          color: '#ab9ff2',
+        });
+        triggerHiddenAnchor(launch.primaryHref);
+        return {
+          ok: true,
+          message: `Opening Phantom for ${launch.amount} SOL → ${PHANTOM_SHORT_ADDRESS} (${launch.isAndroid ? 'Android app.phantom intent' : 'solana: URI'})`,
+        };
+      }
+
+      case 'phantom_browse_app': {
+        const launch = buildPhantomSolLaunch(0.1, { pageUrl: spotUrl });
+        window.open(launch.phantomBrowseUrl, '_blank', 'noopener,noreferrer');
+        return { ok: true, message: 'Opened Tunl Intent Village inside Phantom in-app browser!' };
+      }
+
+      case 'phantom_copy_addr': {
+        await navigator.clipboard?.writeText(PHANTOM_SOL_ADDRESS);
+        return { ok: true, message: `Copied Solana wallet: ${PHANTOM_SOL_ADDRESS}` };
+      }
+
+      case 'ai_walk_to_phantom': {
+        const amt = sanitizeSolAmount(inputVal, 0.1);
+        ctx.sendAiToPhantom?.(amt);
+        return { ok: true, message: `Sent My AI walking to Phantom for ${amt} SOL!` };
+      }
+
       case 'pay_solana': {
-        const dest = encodeURIComponent(inputVal && inputVal.length > 20 ? inputVal : '11111111111111111111111111111111');
-        const uri = `solana:${dest}?amount=0.001&label=Tunl%20Open%20World`;
-        triggerHiddenAnchor(uri);
-        return { ok: true, message: `Fired Solana Pay URI: ${uri}` };
+        const dest = inputVal && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(inputVal) ? inputVal : PHANTOM_SOL_ADDRESS;
+        const launch = buildPhantomSolLaunch(0.1, { address: dest, pageUrl: spotUrl });
+        triggerHiddenAnchor(launch.primaryHref);
+        return { ok: true, message: `Opening Phantom for 0.1 SOL → ${dest.slice(0, 4)}…${dest.slice(-4)}` };
       }
 
       case 'pay_request_api': {

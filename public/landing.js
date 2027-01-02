@@ -73,6 +73,7 @@ import {
   executeWebIntent,
   parseInboundWebIntent,
   initInboundLaunchQueue,
+  parseAiWalkCommand,
 } from './live/world-intents.js';
 
 const $ = (id) => document.getElementById(id);
@@ -4551,6 +4552,20 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       applyPastedApiKey(detected);
       return;
     }
+    if (isSharedCubeMap && cubeWorld) {
+      const walkCmd = parseAiWalkCommand(raw);
+      if (walkCmd) {
+        const target = cubeWorld.sendAiToIntent(walkCmd.npcId, {
+          amountSol: walkCmd.amountSol ?? 0.1,
+          autoLaunch: walkCmd.autoLaunch,
+        });
+        if (target) {
+          const solNote = walkCmd.npcId === 'intent-phantom' ? ` for ${walkCmd.amountSol ?? 0.1} SOL` : '';
+          showToast(`My AI is walking to ${target.name}${solNote}...`);
+          return;
+        }
+      }
+    }
     if (raw.length > 400) {
       showToast('Message trimmed to 400 characters', true);
     }
@@ -4780,12 +4795,12 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
     const updateStoryHud = () => updateScoreBadge();
 
-    const openIntentNpcDialogUI = (npc) => {
+    const openIntentNpcDialogUI = (npc, opts = {}) => {
       if (!dialogEl || !npc) return;
       $('world-dialog-speaker').textContent = npc.storyTitle
         ? `${npc.storyTitle} (${npc.name})`
         : `${npc.name} · ${npc.shortLabel}`;
-      $('world-dialog-text').textContent = npc.greeting || '';
+      $('world-dialog-text').textContent = opts.introNote || npc.greeting || '';
       const box = $('world-dialog-choices');
       box.replaceChildren();
 
@@ -4808,7 +4823,9 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         inputEl.type = 'text';
         inputEl.className = 'world-dialog-input';
         inputEl.placeholder = npc.input.placeholder || '';
-        inputEl.value = npc.input.defaultValue || '';
+        inputEl.value = opts.prefillInput !== undefined && opts.prefillInput !== null
+          ? String(opts.prefillInput)
+          : (npc.input.defaultValue || '');
         inputEl.maxLength = 240;
         box.appendChild(inputEl);
       }
@@ -4818,45 +4835,51 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const nextHintEl = document.createElement('div');
       nextHintEl.className = 'world-dialog-story-next hidden';
 
+      const runAction = (actionId) => {
+        const promise = executeWebIntent(actionId, {
+          inputValue: inputEl ? inputEl.value : '',
+          getPlayerPos: () => (cubeWorld?.player ? cubeWorld.player.position.toArray() : [0, 0, 7]),
+          getWorldCanvas: () => cubeWorld?.renderer?.domElement || null,
+          getInboundState: () => inboundIntentState,
+          setInboundShare: (sh) => { inboundIntentState.hasShare = true; inboundIntentState.share = sh; },
+          spawnIntentProp: (prop) => cubeWorld?.spawnIntentProp(prop),
+          sendAiToPhantom: (amt) => {
+            closeWorldDialog();
+            cubeWorld?.sendAiToIntent('intent-phantom', { amountSol: amt, autoLaunch: true });
+            showToast(`My AI is walking to Phantom for ${amt} SOL...`);
+          },
+          openConnectAi: () => $('btn-connect-ai')?.click(),
+          showToast,
+          triggerPwaInstall: async () => {
+            if (!deferredPwaPrompt) return null;
+            const p = deferredPwaPrompt;
+            deferredPwaPrompt = null;
+            p.prompt();
+            const choice = await p.userChoice.catch(() => ({ outcome: 'dismissed' }));
+            return choice?.outcome === 'accepted' ? 'Installed tunl.ac PWA with App Shortcuts!' : 'Install prompt dismissed.';
+          },
+        });
+        promise.then((res) => {
+          if (!res) return;
+          resultEl.textContent = res.message || '';
+          resultEl.classList.remove('hidden', 'ok', 'warn');
+          resultEl.classList.add(res.ok ? 'ok' : 'warn');
+          const prog = cubeWorld?.markIntentVisited?.(npc.id);
+          updateStoryHud();
+          if (prog?.currentNpc) {
+            nextHintEl.textContent = `★ Follow the golden beacon to ${prog.currentNpc.name} (${prog.currentNpc.shortLabel}) · ${prog.completed}/${prog.total}`;
+            nextHintEl.classList.remove('hidden');
+          }
+        });
+      };
+
       for (const act of npc.actions || []) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'world-dialog-choice intent-action';
         btn.style.borderColor = `${npc.color}80`;
         btn.textContent = `↗ ${act.label}`;
-        btn.onclick = () => {
-          // Run synchronously inside click handler so browser user-gesture gates allow the intent!
-          const promise = executeWebIntent(act.id, {
-            inputValue: inputEl ? inputEl.value : '',
-            getPlayerPos: () => (cubeWorld?.player ? cubeWorld.player.position.toArray() : [0, 0, 7]),
-            getWorldCanvas: () => cubeWorld?.renderer?.domElement || null,
-            getInboundState: () => inboundIntentState,
-            setInboundShare: (sh) => { inboundIntentState.hasShare = true; inboundIntentState.share = sh; },
-            spawnIntentProp: (prop) => cubeWorld?.spawnIntentProp(prop),
-            openConnectAi: () => $('btn-connect-ai')?.click(),
-            showToast,
-            triggerPwaInstall: async () => {
-              if (!deferredPwaPrompt) return null;
-              const p = deferredPwaPrompt;
-              deferredPwaPrompt = null;
-              p.prompt();
-              const choice = await p.userChoice.catch(() => ({ outcome: 'dismissed' }));
-              return choice?.outcome === 'accepted' ? 'Installed tunl.ac PWA with App Shortcuts!' : 'Install prompt dismissed.';
-            },
-          });
-          promise.then((res) => {
-            if (!res) return;
-            resultEl.textContent = res.message || '';
-            resultEl.classList.remove('hidden', 'ok', 'warn');
-            resultEl.classList.add(res.ok ? 'ok' : 'warn');
-            const prog = cubeWorld?.markIntentVisited?.(npc.id);
-            updateStoryHud();
-            if (prog?.currentNpc) {
-              nextHintEl.textContent = `★ Follow the golden beacon to ${prog.currentNpc.name} (${prog.currentNpc.shortLabel}) · ${prog.completed}/${prog.total}`;
-              nextHintEl.classList.remove('hidden');
-            }
-          });
-        };
+        btn.onclick = () => runAction(act.id);
         box.appendChild(btn);
       }
 
@@ -4870,7 +4893,23 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       box.appendChild(doneBtn);
 
       dialogEl.classList.remove('hidden');
+
+      if (opts.autoActionId) {
+        runAction(opts.autoActionId);
+      }
     };
+
+    const aiPhantomBtn = $('world-ai-phantom');
+    if (aiPhantomBtn) {
+      aiPhantomBtn.classList.remove('hidden');
+      aiPhantomBtn.addEventListener('click', () => {
+        if (!cubeWorld) return;
+        const target = cubeWorld.sendAiToIntent('intent-phantom', { amountSol: 0.1, autoLaunch: true });
+        if (target) {
+          showToast('My AI is walking to Phantom for 0.1 SOL...');
+        }
+      });
+    }
 
     const interactBtn = $('world-interact');
     interactBtn?.addEventListener('click', () => cubeWorld?.triggerActiveInteraction());
@@ -4918,7 +4957,16 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       },
       onBehaviorEvent(ev) {
         if (!ev) return;
-        if (ev.kind === 'intent_dialog') {
+        if (ev.kind === 'ai_arrived_intent') {
+          const isPh = ev.npc?.id === 'intent-phantom';
+          openIntentNpcDialogUI(ev.npc, {
+            prefillInput: isPh ? (ev.amountSol ?? 0.1) : undefined,
+            introNote: isPh
+              ? `My AI walked up to Phantom! Launching Phantom for ${ev.amountSol ?? 0.1} SOL → 4q2b…x9w3 (or tap below if your browser prompts).`
+              : `My AI walked up to ${ev.npc?.name || 'the villager'}! Choose an intent action below.`,
+            autoActionId: isPh && ev.autoLaunch ? 'phantom_send_custom' : null,
+          });
+        } else if (ev.kind === 'intent_dialog') {
           openIntentNpcDialogUI(ev.npc);
         } else if (ev.kind === 'dialog') {
           openWorldDialog(ev);
@@ -5009,7 +5057,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         const bgKey = `${qx},${qz},${cubeWorld._terrainStampVersion || 0},${w}x${h}`;
         const agentSig = st.agents.map((a) => `${Math.round(a.x)},${Math.round(a.z)},${a.active ? 1 : 0}`).join(';');
         const intentSig = (st.intentNpcs || []).map((n) => `${Math.round(n.x / 2)},${Math.round(n.z / 2)}`).join(';');
-        const frameKey = `${bgKey}|${Math.round(px)},${Math.round(pz)},${Math.round(st.player.yaw * 50)}|${st.builds.length}|${agentSig}|${intentSig}`;
+        const aiSig = st.aiCompanion ? `${Math.round(st.aiCompanion.x)},${Math.round(st.aiCompanion.z)},${st.aiCompanion.walking ? 1 : 0}` : '';
+        const frameKey = `${bgKey}|${Math.round(px)},${Math.round(pz)},${Math.round(st.player.yaw * 50)}|${st.builds.length}|${agentSig}|${intentSig}|${aiSig}`;
         if (frameKey === lastFrameKey) return;
         lastFrameKey = frameKey;
 
@@ -5092,6 +5141,30 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           const sz = ag.active ? 5.5 : 4;
           mctx.fillRect(-sz / 2, -sz / 2, sz, sz);
           mctx.restore();
+        }
+
+        // Walkable My AI companion on minimap (bright cyan dot + path line when walking to Phantom/NPC)
+        if (st.aiCompanion) {
+          const [ax, ay] = toMini(st.aiCompanion.x, st.aiCompanion.z);
+          if (st.aiCompanion.walking && st.aiCompanion.targetNpcId) {
+            const tgt = (st.intentNpcs || []).find((n) => n.id === st.aiCompanion.targetNpcId);
+            if (tgt) {
+              const [tx, ty] = toMini(tgt.x, tgt.z);
+              mctx.strokeStyle = 'rgba(171, 159, 242, 0.85)';
+              mctx.lineWidth = 1.5;
+              mctx.beginPath();
+              mctx.moveTo(ax, ay);
+              mctx.lineTo(tx, ty);
+              mctx.stroke();
+            }
+          }
+          mctx.fillStyle = '#22d3ee';
+          mctx.beginPath();
+          mctx.arc(ax, ay, 3.6, 0, Math.PI * 2);
+          mctx.fill();
+          mctx.strokeStyle = '#ffffff';
+          mctx.lineWidth = 1;
+          mctx.stroke();
         }
 
         // Player directional arrow at center

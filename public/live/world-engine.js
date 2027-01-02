@@ -206,10 +206,11 @@ export class SharedCubeWorld {
     this.playerScore = 0;
     this.inventory = new Map(); // item -> count
 
-    // Living AI builder drone avatars, Story Village, roaming Intent NPCs & returned-intent 3D props
+    // Living AI builder drone avatars, Story Village, My AI companion, roaming Intent NPCs & 3D props
     this.agentAvatars = new Map();
     this.storyVillage = null;
     this.storyBeacon = null;
+    this.aiCompanion = null;
     this.visitedIntents = new Set();
     this.storyTargetNpcId = 'intent-camera';
     this.intentNpcs = [];
@@ -2251,6 +2252,193 @@ export class SharedCubeWorld {
       this.scene.add(beacon);
       this.storyBeacon = beacon;
     }
+
+    this._initAiCompanion();
+  }
+
+  _initAiCompanion() {
+    if (!this.THREE || !this.scene) return;
+    const THREE = this.THREE;
+    if (this.aiCompanion?.node) {
+      this.scene.remove(this.aiCompanion.node);
+    }
+    const color = '#22d3ee';
+    const rig = createVillagerRig(THREE, color, this.rigAssets);
+    const node = rig.group;
+    node.name = 'my-ai-companion';
+    node.traverse((child) => {
+      if (child.isMesh) {
+        child.userData.solid = false;
+        child.castShadow = false;
+      }
+    });
+
+    const ringMat = this._getMat({ color, emissive: color, emissiveIntensity: 1.25, opacity: 0.78, roughness: 0.2 });
+    if (ringMat && THREE.DoubleSide !== undefined) ringMat.side = THREE.DoubleSide;
+    const ring = new THREE.Mesh(this._getGeo('ring'), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.scale.set(1.25, 1.25, 1);
+    ring.position.y = 0.04;
+    node.add(ring);
+
+    const orb = new THREE.Mesh(
+      this._getGeo('octahedron'),
+      this._getMat({ color: '#ab9ff2', emissive: '#ab9ff2', emissiveIntensity: 1.4, roughness: 0.15 }),
+    );
+    orb.scale.set(0.24, 0.34, 0.24);
+    orb.position.set(0, 2.08, 0);
+    node.add(orb);
+
+    const badge = this._makeNameSprite('My AI', color);
+    if (badge) {
+      badge.scale.set(2.3, 0.58, 1);
+      badge.position.y = 2.55;
+      node.add(badge);
+    }
+
+    const p = this.player?.position || { x: 0, y: 0, z: 7 };
+    const sx = p.x - 1.7;
+    const sz = p.z - 1.5;
+    const sy = terrainWalkHeight(sx, sz, this.terrainStamps);
+    node.position.set(sx, sy, sz);
+    this.scene.add(node);
+
+    this.aiCompanion = {
+      node,
+      ring,
+      orb,
+      poseFn: rig.pose,
+      x: sx,
+      y: sy,
+      z: sz,
+      yaw: 0,
+      speed: 4.7,
+      greetingBounce: 0,
+      mission: null, // { npcId, amountSol, autoLaunch, arrived, holdTimer }
+    };
+  }
+
+  sendAiToIntent(npcId = 'intent-phantom', { amountSol = 0.1, autoLaunch = true } = {}) {
+    const target = this.getIntentNpc(npcId);
+    if (!target) return null;
+    if (!this.aiCompanion) this._initAiCompanion();
+    if (!this.aiCompanion) return null;
+    target.state = 'play';
+    target.stateTimer = Math.max(target.stateTimer || 0, 8.0);
+    this.aiCompanion.mission = {
+      npcId: target.spec.id,
+      amountSol,
+      autoLaunch: Boolean(autoLaunch),
+      arrived: false,
+      holdTimer: 0,
+    };
+    return target.spec;
+  }
+
+  _tickAiCompanion(dt, p) {
+    const ai = this.aiCompanion;
+    if (!ai || !ai.node) return;
+    const t = this.elapsed;
+    let poseSpeed = 0;
+    let bounceY = 0;
+
+    if (ai.greetingBounce > 0) ai.greetingBounce = Math.max(0, ai.greetingBounce - dt);
+
+    const m = ai.mission;
+    if (m) {
+      const target = this.getIntentNpc(m.npcId);
+      if (!target) {
+        ai.mission = null;
+      } else if (!m.arrived) {
+        const dx = target.x - ai.x;
+        const dz = target.z - ai.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 1.65) {
+          m.arrived = true;
+          m.holdTimer = 6.5;
+          ai.greetingBounce = 0.65;
+          target.greetingBounce = 0.65;
+          ai.yaw = Math.atan2(-dx, -dz);
+          target.yaw = Math.atan2(dx, dz);
+          this.onBehaviorEvent({
+            kind: 'ai_arrived_intent',
+            npc: target.spec,
+            amountSol: m.amountSol,
+            autoLaunch: m.autoLaunch,
+            position: [target.x, target.y, target.z],
+          });
+        } else {
+          let ux = dx / dist;
+          let uz = dz / dist;
+          const step = Math.min(dist - 1.35, ai.speed * dt);
+          if (step > 0) {
+            ai.x += ux * step;
+            ai.z += uz * step;
+          }
+          // Steer cleanly around central village fountain at (0, -2.2)
+          const fdx = ai.x;
+          const fdz = ai.z + 2.2;
+          const fDist = Math.hypot(fdx, fdz);
+          if (fDist > 0.001 && fDist < 1.7) {
+            ai.x = (fdx / fDist) * 1.7;
+            ai.z = -2.2 + (fdz / fDist) * 1.7;
+          }
+          const targetYaw = Math.atan2(-ux, -uz);
+          const diff = targetYaw - ai.yaw;
+          ai.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 10);
+          poseSpeed = ai.speed;
+          bounceY = Math.abs(Math.sin(t * 7.5)) * 0.14;
+        }
+      } else {
+        // Hold beside target villager while bouncing happily
+        const dx = target.x - ai.x;
+        const dz = target.z - ai.z;
+        const targetYaw = Math.atan2(-dx, -dz);
+        const diff = targetYaw - ai.yaw;
+        ai.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 8);
+        bounceY = Math.abs(Math.sin(t * 5.6)) * 0.18;
+        if (ai.greetingBounce > 0) bounceY += Math.sin((ai.greetingBounce / 0.65) * Math.PI) * 0.36;
+        poseSpeed = 1.2;
+        m.holdTimer -= dt;
+        if (m.holdTimer <= 0) ai.mission = null;
+      }
+    } else if (p) {
+      // Gently follow beside the player as they walk through the village
+      const pYaw = this.player?.yaw || 0;
+      const goalX = p.x - Math.cos(pYaw) * 1.75 + Math.sin(pYaw) * 1.1;
+      const goalZ = p.z + Math.sin(pYaw) * 1.75 + Math.cos(pYaw) * 1.1;
+      const dx = goalX - ai.x;
+      const dz = goalZ - ai.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 1.2) {
+        const moveSpeed = Math.min(ai.speed, 2.2 + dist * 0.65);
+        const step = Math.min(dist, moveSpeed * dt);
+        ai.x += (dx / dist) * step;
+        ai.z += (dz / dist) * step;
+        const targetYaw = Math.atan2(-dx, -dz);
+        const diff = targetYaw - ai.yaw;
+        ai.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 8);
+        poseSpeed = moveSpeed;
+      } else {
+        const diff = pYaw - ai.yaw;
+        ai.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 5);
+        bounceY = Math.abs(Math.sin(t * 3.4)) * 0.06;
+      }
+    }
+
+    ai.y = terrainWalkHeight(ai.x, ai.z, this.terrainStamps);
+    ai.node.position.set(ai.x, ai.y + bounceY, ai.z);
+    ai.node.rotation.y = ai.yaw;
+    if (ai.poseFn) ai.poseFn(dt, poseSpeed, 0);
+    if (ai.ring) {
+      ai.ring.position.y = 0.04 - bounceY;
+      const s = ai.mission ? 1.4 + Math.sin(t * 8) * 0.14 : 1.18;
+      ai.ring.scale.set(s, s, 1);
+    }
+    if (ai.orb) {
+      ai.orb.rotation.y = t * (ai.mission ? 4.5 : 2.0);
+      ai.orb.position.y = 2.08 + Math.sin(t * 4.2) * 0.14;
+    }
   }
 
   markIntentVisited(npcId) {
@@ -3001,6 +3189,9 @@ export class SharedCubeWorld {
       nearest = res.nearest;
       nearestDist = res.nearestDist;
     }
+    if (this.aiCompanion) {
+      this._tickAiCompanion(dt, p);
+    }
     if (this.intentProps.length > 0) {
       this._tickIntentProps(dt);
     }
@@ -3212,6 +3403,14 @@ export class SharedCubeWorld {
         x: n.x,
         z: n.z,
       })),
+      aiCompanion: this.aiCompanion
+        ? {
+            x: this.aiCompanion.x,
+            z: this.aiCompanion.z,
+            walking: Boolean(this.aiCompanion.mission && !this.aiCompanion.mission.arrived),
+            targetNpcId: this.aiCompanion.mission?.npcId || null,
+          }
+        : null,
       stamps: this.terrainStamps,
       timeMode: this.timeMode,
       timeOfDay: this.timeOfDay,
