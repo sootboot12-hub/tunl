@@ -42,6 +42,9 @@ const targets = [
   'play/instant-player.css',
   'agenton/agenton.js',
   'agenton/agenton.css',
+  'widget/widget.js',
+  'widget/widget.css',
+  'widget/embed.js',
 ];
 
 let totalBefore = 0;

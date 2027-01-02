@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>tunl.ac — Live Data Widget</title>
+  <meta name="description" content="Real-time telemetry, Supabase pings, leaderboard, 3D world builds, swarm stats, and live corner video feed from tunl.ac." />
+  <meta name="theme-color" content="#070911" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="icon" href="../icons/icon-192.png" />
+  <link rel="stylesheet" href="./widget.css" />
+</head>
+<body>
+  <main id="widget-root" class="widget-shell">
+    <header class="w-head">
+      <div class="w-brand">
+        <span id="w-live-dot" class="w-dot" aria-hidden="true"></span>
+        <h1>tunl.ac</h1>
+        <span id="w-mode-badge" class="w-tag">LIVE</span>
+      </div>
+      <div class="w-controls">
+        <span id="w-latency" class="w-mono w-muted">-- ms</span>
+        <button type="button" id="w-btn-refresh" class="w-btn" title="Refresh now" aria-label="Refresh now">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </button>
+        <button type="button" id="w-btn-json" class="w-btn" title="Toggle raw JSON" aria-label="Toggle raw JSON">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></svg>
+        </button>
+        <button type="button" id="w-btn-embed" class="w-btn" title="Copy embed code" aria-label="Copy embed code">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        </button>
+        <a href="../" class="w-btn w-btn-accent" title="Open tunl.ac 3D World" aria-label="Open tunl.ac">
+          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9.5 9.5M18 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5"/></svg>
+        </a>
+      </div>
+    </header>
+
+    <!-- KPI Strip -->
+    <section class="w-kpis" aria-label="Live totals">
+      <article id="kpi-pings-card" class="w-kpi w-kpi-supa">
+        <span class="w-kpi-label">Supabase Pings</span>
+        <strong id="kpi-pings" class="w-kpi-val w-mono">--</strong>
+      </article>
+      <article class="w-kpi">
+        <span class="w-kpi-label">Players</span>
+        <strong id="kpi-players" class="w-kpi-val w-mono">--</strong>
+      </article>
+      <article class="w-kpi">
+        <span class="w-kpi-label">Rooms</span>
+        <strong id="kpi-rooms" class="w-kpi-val w-mono">--</strong>
+      </article>
+      <article class="w-kpi">
+        <span class="w-kpi-label">Tasks / Msgs</span>
+        <strong id="kpi-tasks" class="w-kpi-val w-mono">--</strong>
+      </article>
+    </section>
+
+    <!-- Live Telemetry from Supabase Button -->
+    <section class="w-card w-telemetry" aria-label="Latest telemetry push">
+      <div class="w-card-head">
+        <h2>Latest Supabase Push</h2>
+        <span id="tel-age" class="w-mono w-muted">waiting...</span>
+      </div>
+      <div class="w-tel-grid">
+        <div class="w-tel-cell">
+          <span class="w-tel-k">Position (X, Y, Z)</span>
+          <strong id="tel-pos" class="w-mono">--</strong>
+        </div>
+        <div class="w-tel-cell">
+          <span class="w-tel-k">Heading (Yaw)</span>
+          <strong id="tel-yaw" class="w-mono">--</strong>
+        </div>
+        <div class="w-tel-cell">
+          <span class="w-tel-k">Active Intent</span>
+          <strong id="tel-intent" class="w-mono w-cyan">--</strong>
+        </div>
+        <div class="w-tel-cell">
+          <span class="w-tel-k">Mode / Visited</span>
+          <strong id="tel-mode" class="w-mono">--</strong>
+        </div>
+      </div>
+      <div id="w-events" class="w-events" aria-live="polite"></div>
+    </section>
+
+    <!-- Two-column main feeds -->
+    <div class="w-grid">
+      <!-- Live Leaderboard -->
+      <section class="w-card" aria-label="Player leaderboard">
+        <div class="w-card-head">
+          <h2>Leaderboard</h2>
+          <span id="lb-count" class="w-mono w-muted">0</span>
+        </div>
+        <ol id="w-leaderboard" class="w-list"></ol>
+      </section>
+
+      <!-- Live 3D World Builds -->
+      <section class="w-card" aria-label="Recent 3D world builds">
+        <div class="w-card-head">
+          <h2>3D World Builds</h2>
+          <span id="builds-count" class="w-mono w-muted">0</span>
+        </div>
+        <ul id="w-builds" class="w-list"></ul>
+      </section>
+    </div>
+
+    <!-- Corner Video + Relay Health Strip -->
+    <div class="w-grid w-grid-foot">
+      <section class="w-card w-video-card" aria-label="Live corner video stream">
+        <div class="w-card-head">
+          <h2>Corner Video Feed</h2>
+          <span id="vid-size" class="w-mono w-muted">--</span>
+        </div>
+        <div class="w-video-row">
+          <img id="vid-poster" class="w-vid-thumb" src="../assets/video/tunl-corner-poster.jpg" alt="Corner video preview" width="128" height="72" />
+          <div class="w-vid-meta">
+            <strong id="vid-title" class="w-vid-title">Loading video feed...</strong>
+            <span id="vid-sub" class="w-muted"></span>
+            <span id="vid-updated" class="w-mono w-muted"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="w-card w-health-card" aria-label="Relay & Supabase health">
+        <div class="w-card-head">
+          <h2>Endpoints</h2>
+          <span id="w-sync-clock" class="w-mono w-muted">--:--:--</span>
+        </div>
+        <div class="w-ep-list">
+          <div class="w-ep-row">
+            <span>Supabase State</span>
+            <strong id="ep-supa" class="w-mono w-status">--</strong>
+          </div>
+          <div class="w-ep-row">
+            <span>tunl.ac Relay</span>
+            <strong id="ep-relay" class="w-mono w-status">--</strong>
+          </div>
+          <div class="w-ep-row">
+            <span>Shared Keys</span>
+            <strong id="ep-keys" class="w-mono w-muted">--</strong>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Raw JSON Inspector (toggled by {} button) -->
+    <section id="w-raw-wrap" class="w-card w-raw-wrap hidden" aria-label="Raw JSON payload">
+      <div class="w-card-head">
+        <h2>Raw Supabase Payload</h2>
+        <button type="button" id="w-btn-copy-json" class="w-btn w-btn-sm">Copy JSON</button>
+      </div>
+      <pre id="w-raw-json" class="w-raw-json w-mono"></pre>
+    </section>
+
+    <div id="w-toast" class="w-toast hidden" role="status" aria-live="polite"></div>
+  </main>
+
+  <script type="module" src="./widget.js"></script>
+</body>
+</html>
