@@ -4673,14 +4673,19 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const coins = worldState ? worldState.coins : 0;
       const invObj = worldState ? worldState.inventory : Object.fromEntries(cubeWorld.inventory);
       const items = Object.entries(invObj).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k));
-      if (sc <= 0 && coins <= 0 && items.length === 0) {
-        scorePill.classList.add('hidden');
-        return;
-      }
       const parts = [];
+      if (cubeWorld.getStoryProgress) {
+        const prog = cubeWorld.getStoryProgress();
+        const nextName = prog.currentNpc ? prog.currentNpc.shortLabel : 'Complete!';
+        parts.push(`Village ${prog.completed}/${prog.total} → ${nextName}`);
+      }
       if (sc > 0) parts.push(`★ ${sc}`);
       if (coins > 0) parts.push(`🪙 ${coins}`);
       if (items.length) parts.push(items.slice(-2).join(' · '));
+      if (!parts.length) {
+        scorePill.classList.add('hidden');
+        return;
+      }
       scorePill.textContent = parts.join(' · ');
       scorePill.classList.remove('hidden');
     };
@@ -4773,9 +4778,13 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       dialogEl.classList.remove('hidden');
     };
 
+    const updateStoryHud = () => updateScoreBadge();
+
     const openIntentNpcDialogUI = (npc) => {
       if (!dialogEl || !npc) return;
-      $('world-dialog-speaker').textContent = `${npc.name} · ${npc.shortLabel}`;
+      $('world-dialog-speaker').textContent = npc.storyTitle
+        ? `${npc.storyTitle} (${npc.name})`
+        : `${npc.name} · ${npc.shortLabel}`;
       $('world-dialog-text').textContent = npc.greeting || '';
       const box = $('world-dialog-choices');
       box.replaceChildren();
@@ -4806,6 +4815,8 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
       const resultEl = document.createElement('div');
       resultEl.className = 'world-dialog-result hidden';
+      const nextHintEl = document.createElement('div');
+      nextHintEl.className = 'world-dialog-story-next hidden';
 
       for (const act of npc.actions || []) {
         const btn = document.createElement('button');
@@ -4838,17 +4849,23 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
             resultEl.textContent = res.message || '';
             resultEl.classList.remove('hidden', 'ok', 'warn');
             resultEl.classList.add(res.ok ? 'ok' : 'warn');
+            const prog = cubeWorld?.markIntentVisited?.(npc.id);
+            updateStoryHud();
+            if (prog?.currentNpc) {
+              nextHintEl.textContent = `★ Follow the golden beacon to ${prog.currentNpc.name} (${prog.currentNpc.shortLabel}) · ${prog.completed}/${prog.total}`;
+              nextHintEl.classList.remove('hidden');
+            }
           });
         };
         box.appendChild(btn);
       }
 
-      box.appendChild(resultEl);
+      box.append(resultEl, nextHintEl);
 
       const doneBtn = document.createElement('button');
       doneBtn.type = 'button';
       doneBtn.className = 'world-dialog-choice';
-      doneBtn.textContent = 'Keep Exploring';
+      doneBtn.textContent = 'Continue Along Village Path';
       doneBtn.onclick = closeWorldDialog;
       box.appendChild(doneBtn);
 
@@ -4924,6 +4941,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       },
     });
     cubeWorld.init().then(() => {
+      updateStoryHud();
       if (inboundIntentState.at) {
         cubeWorld.teleportTo(inboundIntentState.at);
       }
@@ -5042,16 +5060,23 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
           mctx.fill();
         }
 
-        // Roaming Web App Intent NPCs (Tier 1 & 2 brighter/larger near spawn, Tier 3 smaller on outer ring)
+        // Roaming Web App Intent NPCs (Story target gets golden ring, Tier 1 & 2 brighter near spawn)
         for (const npc of st.intentNpcs || []) {
           const [mx, my] = toMini(npc.x, npc.z);
           if (mx < -4 || mx > w + 4 || my < -4 || my > h + 4) continue;
-          const r = npc.tier === 1 ? 3.2 : npc.tier === 2 ? 2.6 : 2.0;
-          mctx.fillStyle = npc.color || '#38bdf8';
+          const r = npc.isStoryTarget ? 4.0 : npc.tier === 1 ? 3.2 : npc.tier === 2 ? 2.6 : 2.0;
+          if (npc.isStoryTarget) {
+            mctx.strokeStyle = '#fbbf24';
+            mctx.lineWidth = 1.6;
+            mctx.beginPath();
+            mctx.arc(mx, my, r + 2.4, 0, Math.PI * 2);
+            mctx.stroke();
+          }
+          mctx.fillStyle = npc.visited ? '#fbbf24' : (npc.color || '#38bdf8');
           mctx.beginPath();
           mctx.arc(mx, my, r, 0, Math.PI * 2);
           mctx.fill();
-          mctx.strokeStyle = npc.tier === 1 ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.45)';
+          mctx.strokeStyle = npc.tier === 1 || npc.isStoryTarget ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.45)';
           mctx.lineWidth = npc.tier === 1 ? 0.9 : 0.6;
           mctx.stroke();
         }
@@ -5088,7 +5113,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         }
       };
 
-      const miniTimer = setInterval(drawMinimap, 140);
+      const miniTimer = setInterval(drawMinimap, window.innerWidth < 768 ? 220 : 140);
       window.addEventListener('beforeunload', () => clearInterval(miniTimer));
       miniCanvas.addEventListener('click', (ev) => {
         const rect = miniCanvas.getBoundingClientRect();

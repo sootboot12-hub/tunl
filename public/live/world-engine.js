@@ -14,6 +14,7 @@ import {
 import { WorldPhysicsManager, stepVehicleDrive } from './world-physics.js';
 import { runSandboxedScript } from './world-script-vm.js';
 import { WEB_INTENT_NPCS } from './world-intents.js';
+import { buildStoryVillage, createVillagerRig } from './world-village.js';
 const PLOT_STRIDE = 38;
 const CHUNK_PLOTS = 4;
 const FULL_RADIUS = 2;
@@ -191,9 +192,9 @@ export class SharedCubeWorld {
     this.waterPlane = null;
     this.floraGroup = null;
 
-    // Living atmosphere (day/night cycle)
+    // Living atmosphere (bright sunny storybook village afternoon default)
     this.timeMode = 'auto'; // 'auto' | 'day' | 'sunset' | 'night' | 'fixed'
-    this.timeOfDay = 15.6;
+    this.timeOfDay = 14.2;
     this.hemiLight = null;
     this.rimLight = null;
     this.starField = null;
@@ -205,8 +206,12 @@ export class SharedCubeWorld {
     this.playerScore = 0;
     this.inventory = new Map(); // item -> count
 
-    // Living AI builder drone avatars, roaming Web App Intent NPCs & returned-intent 3D props
+    // Living AI builder drone avatars, Story Village, roaming Intent NPCs & returned-intent 3D props
     this.agentAvatars = new Map();
+    this.storyVillage = null;
+    this.storyBeacon = null;
+    this.visitedIntents = new Set();
+    this.storyTargetNpcId = 'intent-camera';
     this.intentNpcs = [];
     this.intentNpcGroup = null;
     this.intentProps = [];
@@ -250,14 +255,21 @@ export class SharedCubeWorld {
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    const camera = new THREE.PerspectiveCamera(63, w / h, 0.045, 420);
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    this._isMobile = isMobile;
+    const camera = new THREE.PerspectiveCamera(63, w / h, 0.045, isMobile ? 250 : 420);
     this.camera = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isMobile,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(w, h);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobile ? 1.5 : 2));
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isMobile && THREE.BasicShadowMap !== undefined
+      ? THREE.BasicShadowMap
+      : (THREE.PCFShadowMap ?? THREE.PCFSoftShadowMap);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.15;
     this.renderer = renderer;
@@ -265,7 +277,8 @@ export class SharedCubeWorld {
     this.container.innerHTML = '';
     this.container.appendChild(renderer.domElement);
 
-    if (THREE.RoomEnvironment && THREE.PMREMGenerator) {
+    // Skip expensive PMREM RoomEnvironment pass on mobile (saves ~350ms startup & per-pixel IBL cost)
+    if (!isMobile && THREE.RoomEnvironment && THREE.PMREMGenerator) {
       const pmrem = new THREE.PMREMGenerator(renderer);
       scene.environment = pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
       scene.environmentIntensity = 0.72;
@@ -273,14 +286,14 @@ export class SharedCubeWorld {
     }
 
     // ONE shared lighting rig for the entire world (zero per-plot shadow map explosion!)
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x2d3f2e, 0.92);
+    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x2d3f2e, isMobile ? 1.08 : 0.92);
     scene.add(hemi);
     this.hemiLight = hemi;
 
     const key = new THREE.DirectionalLight(0xfffbeb, 2.05);
     key.position.set(24, 42, 28);
     key.castShadow = true;
-    const shadowSize = window.innerWidth < 768 ? 1024 : 2048;
+    const shadowSize = isMobile ? 512 : 1024;
     key.shadow.mapSize.set(shadowSize, shadowSize);
     key.shadow.camera.near = 4;
     key.shadow.camera.far = 160;
@@ -352,6 +365,13 @@ export class SharedCubeWorld {
     this._rebuildTerrain(true);
     this._updateAtmosphere(this.timeOfDay, true);
 
+    this.storyVillage = buildStoryVillage(THREE, {
+      getGeo: (type) => this._getGeo(type),
+      getGroundY: (gx, gz) => terrainWalkHeight(gx, gz, this.terrainStamps),
+      isMobile,
+    });
+    if (this.storyVillage?.group) scene.add(this.storyVillage.group);
+
     this.player = new WorldPlayer(THREE, this.profile, this.rigAssets);
     const startX = this.focusGx * PLOT_STRIDE;
     const startZ = this.focusGz * PLOT_STRIDE + 7;
@@ -359,6 +379,7 @@ export class SharedCubeWorld {
     this.player.position.set(startX, startY, startZ);
     scene.add(this.player.rig.group);
     this._initIntentNpcs();
+    this._refreshSolids();
     this._bindPlayerInput(renderer.domElement);
     this._syncRenderedRing();
     this._syncChunkSubscriptions();
@@ -602,7 +623,8 @@ export class SharedCubeWorld {
       this.terrainMesh = null;
     }
 
-    const geo = new THREE.PlaneGeometry(TERRAIN_MESH_SIZE, TERRAIN_MESH_SIZE, TERRAIN_SEGMENTS, TERRAIN_SEGMENTS);
+    const segs = this._isMobile ? 48 : 72;
+    const geo = new THREE.PlaneGeometry(TERRAIN_MESH_SIZE, TERRAIN_MESH_SIZE, segs, segs);
     if (typeof geo.rotateX === 'function') geo.rotateX(-Math.PI / 2);
     const posAttr = geo.attributes?.position;
     let useVertexColors = false;
@@ -625,12 +647,17 @@ export class SharedCubeWorld {
       useVertexColors = true;
     }
 
-    const mat = new THREE.MeshStandardMaterial({
-      ...(useVertexColors ? { vertexColors: true } : { color: 0x264b2a }),
-      roughness: 0.9,
-      metalness: 0.04,
-      flatShading: true,
-    });
+    const mat = this._isMobile && THREE.MeshLambertMaterial
+      ? new THREE.MeshLambertMaterial({
+          ...(useVertexColors ? { vertexColors: true } : { color: 0x264b2a }),
+          flatShading: true,
+        })
+      : new THREE.MeshStandardMaterial({
+          ...(useVertexColors ? { vertexColors: true } : { color: 0x264b2a }),
+          roughness: 0.9,
+          metalness: 0.04,
+          flatShading: true,
+        });
     const mesh = new THREE.Mesh(geo, mat);
     if (!useVertexColors) mesh.rotation.x = -Math.PI / 2;
     mesh.position.set(fx, -0.02, fz);
@@ -647,50 +674,83 @@ export class SharedCubeWorld {
     if (!this.floraGroup || !this.THREE) return;
     const THREE = this.THREE;
     while (this.floraGroup.children.length > 0) {
-      this.floraGroup.remove(this.floraGroup.children[0]);
+      const child = this.floraGroup.children[0];
+      this.floraGroup.remove(child);
+      if (child.isInstancedMesh) child.dispose?.();
     }
     const anchors = [...this.builds.values()].map((b) => b.at).filter(Array.isArray);
     const chunkSz = 76;
     const cx0 = Math.floor(fx / chunkSz);
     const cz0 = Math.floor(fz / chunkSz);
-    const trunkMat = this._getMat({ color: '#5c4033', roughness: 0.92, metalness: 0.02 });
-    const leafMatA = this._getMat({ color: '#1f5a32', roughness: 0.85, metalness: 0.02 });
-    const leafMatB = this._getMat({ color: '#2b6f3e', roughness: 0.85, metalness: 0.02 });
-    const rockMat = this._getMat({ color: '#5b636b', roughness: 0.9, metalness: 0.08 });
+    const lambert = (color) => this._getMat({ color, roughness: 0.9, metalness: 0.02 });
+    const trunkMat = lambert('#5c4033');
+    const leafMatA = lambert('#1f5a32');
+    const leafMatB = lambert('#2b6f3e');
+    const rockMat = lambert('#5b636b');
 
+    const pines = [];
+    const rocks = [];
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         const items = generateChunkFlora(cx0 + dx, cz0 + dz, chunkSz, this.terrainStamps, anchors);
         for (const it of items) {
-          if (it.kind === 'pine') {
-            const tree = new THREE.Group();
-            tree.position.set(it.x, it.y, it.z);
-            tree.rotation.y = it.rotY;
-            tree.scale.set(it.scale, it.scale, it.scale);
-            const trunk = new THREE.Mesh(this._getGeo('cylinder'), trunkMat);
-            trunk.position.y = 0.7;
-            trunk.scale.set(0.32, 1.4, 0.32);
-            trunk.castShadow = true;
-            const lower = new THREE.Mesh(this._getGeo('cone'), leafMatA);
-            lower.position.y = 2.0;
-            lower.scale.set(2.1, 2.3, 2.1);
-            lower.castShadow = true;
-            const upper = new THREE.Mesh(this._getGeo('cone'), leafMatB);
-            upper.position.y = 3.2;
-            upper.scale.set(1.45, 1.9, 1.45);
-            upper.castShadow = true;
-            tree.add(trunk, lower, upper);
-            this.floraGroup.add(tree);
-          } else {
-            const rock = new THREE.Mesh(this._getGeo('dodecahedron'), rockMat);
-            rock.position.set(it.x, it.y + it.scale * 0.3, it.z);
-            rock.rotation.set(0.3, it.rotY, 0.2);
-            rock.scale.set(it.scale * 1.15, it.scale * 0.78, it.scale * 0.95);
-            rock.castShadow = true;
-            rock.receiveShadow = true;
-            this.floraGroup.add(rock);
-          }
+          // Keep the Intent Story Village clearing (r < 30m) free of wild flora
+          if (Math.hypot(it.x, it.z) < 30) continue;
+          if (it.kind === 'pine') pines.push(it);
+          else rocks.push(it);
         }
+      }
+    }
+
+    // Batch all wild pines & rocks into just 4 InstancedMesh draw calls (down from ~500!)
+    if (THREE.InstancedMesh && THREE.Object3D) {
+      const dummy = new THREE.Object3D();
+      if (pines.length > 0) {
+        const trunks = new THREE.InstancedMesh(this._getGeo('cylinder'), trunkMat, pines.length);
+        const lowers = new THREE.InstancedMesh(this._getGeo('cone'), leafMatA, pines.length);
+        const uppers = new THREE.InstancedMesh(this._getGeo('cone'), leafMatB, pines.length);
+        const cast = !this._isMobile;
+        trunks.castShadow = cast;
+        lowers.castShadow = cast;
+        uppers.castShadow = cast;
+        for (let i = 0; i < pines.length; i++) {
+          const it = pines[i];
+          const s = it.scale;
+          dummy.rotation.set(0, it.rotY, 0);
+          dummy.position.set(it.x, it.y + 0.7 * s, it.z);
+          dummy.scale.set(0.32 * s, 1.4 * s, 0.32 * s);
+          dummy.updateMatrix();
+          trunks.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(it.x, it.y + 2.0 * s, it.z);
+          dummy.scale.set(2.1 * s, 2.3 * s, 2.1 * s);
+          dummy.updateMatrix();
+          lowers.setMatrixAt(i, dummy.matrix);
+
+          dummy.position.set(it.x, it.y + 3.2 * s, it.z);
+          dummy.scale.set(1.45 * s, 1.9 * s, 1.45 * s);
+          dummy.updateMatrix();
+          uppers.setMatrixAt(i, dummy.matrix);
+        }
+        trunks.instanceMatrix.needsUpdate = true;
+        lowers.instanceMatrix.needsUpdate = true;
+        uppers.instanceMatrix.needsUpdate = true;
+        this.floraGroup.add(trunks, lowers, uppers);
+      }
+      if (rocks.length > 0) {
+        const rockInst = new THREE.InstancedMesh(this._getGeo('dodecahedron'), rockMat, rocks.length);
+        rockInst.castShadow = !this._isMobile;
+        rockInst.receiveShadow = !this._isMobile;
+        for (let i = 0; i < rocks.length; i++) {
+          const it = rocks[i];
+          dummy.position.set(it.x, it.y + it.scale * 0.3, it.z);
+          dummy.rotation.set(0.3, it.rotY, 0.2);
+          dummy.scale.set(it.scale * 1.15, it.scale * 0.78, it.scale * 0.95);
+          dummy.updateMatrix();
+          rockInst.setMatrixAt(i, dummy.matrix);
+        }
+        rockInst.instanceMatrix.needsUpdate = true;
+        this.floraGroup.add(rockInst);
       }
     }
   }
@@ -781,6 +841,7 @@ export class SharedCubeWorld {
     this.input.abort();
     for (const pr of this.intentProps) { try { pr.cleanup?.(); } catch {} }
     this.intentProps = [];
+    this.storyVillage?.dispose?.();
     for (const resource of this.rigAssets.values()) resource.dispose();
     for (const resource of [...this.geoCache.values(), ...this.matCache.values()]) resource.dispose();
     this.renderer?.dispose();
@@ -892,7 +953,7 @@ export class SharedCubeWorld {
   }
 
   _refreshSolids() {
-    this.solids = [];
+    this.solids = [...(this.storyVillage?.solids || [])];
     this._solidsDirty = false;
     for (const { group, full } of this.rendered.values()) {
       if (!full) continue;
@@ -2076,7 +2137,7 @@ export class SharedCubeWorld {
       const homeZ = Number(spec.home?.[1]) || 0;
       const startY = terrainWalkHeight(homeX, homeZ, this.terrainStamps);
 
-      const rig = createRig(THREE, spec.color, this.rigAssets);
+      const rig = createVillagerRig(THREE, spec.color, this.rigAssets);
       const node = rig.group;
       node.name = `intent-npc:${spec.id}`;
       node.userData.intentNpcId = spec.id;
@@ -2084,7 +2145,7 @@ export class SharedCubeWorld {
         if (child.isMesh) {
           child.userData.intentNpcId = spec.id;
           child.userData.solid = false;
-          if (isMobile) child.castShadow = false;
+          child.castShadow = false;
         }
       });
 
@@ -2151,6 +2212,7 @@ export class SharedCubeWorld {
         node,
         orb,
         ring,
+        badge,
         poseFn: rig.pose,
         homeX,
         homeZ,
@@ -2168,6 +2230,62 @@ export class SharedCubeWorld {
         greetingBounce: 0,
       });
     }
+
+    // Floating Golden Story Waypoint Beacon hovering above the current chapter's villager
+    if (!this.storyBeacon) {
+      const beacon = new THREE.Group();
+      beacon.name = 'story-waypoint-beacon';
+      const star = new THREE.Mesh(
+        this._getGeo('octahedron'),
+        this._getMat({ color: '#fbbf24', emissive: '#fbbf24', emissiveIntensity: 1.6, roughness: 0.15 }),
+      );
+      star.scale.set(0.36, 0.56, 0.36);
+      beacon.add(star);
+      const beam = new THREE.Mesh(
+        this._getGeo('cylinder'),
+        this._getMat({ color: '#fbbf24', emissive: '#fbbf24', emissiveIntensity: 1.1, opacity: 0.22, roughness: 0.2 }),
+      );
+      beam.scale.set(0.22, 6.0, 0.22);
+      beam.position.y = 3.0;
+      beacon.add(beam);
+      this.scene.add(beacon);
+      this.storyBeacon = beacon;
+    }
+  }
+
+  markIntentVisited(npcId) {
+    const npc = this.getIntentNpc(npcId);
+    if (!npc) return this.getStoryProgress();
+    this.visitedIntents.add(npcId);
+    if (npc.ring) {
+      const goldMat = this._getMat({ color: '#fbbf24', emissive: '#fbbf24', emissiveIntensity: 1.25, opacity: 0.78, roughness: 0.2 });
+      if (goldMat && this.THREE?.DoubleSide !== undefined) goldMat.side = this.THREE.DoubleSide;
+      npc.ring.material = goldMat;
+    }
+    // Advance story waypoint to the next unvisited chapter in the village story link
+    const storyNpcs = this.intentNpcs.filter((n) => Number.isFinite(n.spec.storyStep));
+    const preferred = npc.spec.nextNpcId ? this.getIntentNpc(npc.spec.nextNpcId) : null;
+    if (preferred && !this.visitedIntents.has(preferred.spec.id)) {
+      this.storyTargetNpcId = preferred.spec.id;
+    } else {
+      const nextUnvisited = storyNpcs
+        .sort((a, b) => a.spec.storyStep - b.spec.storyStep)
+        .find((n) => !this.visitedIntents.has(n.spec.id));
+      this.storyTargetNpcId = nextUnvisited ? nextUnvisited.spec.id : (preferred?.spec.id || null);
+    }
+    return this.getStoryProgress();
+  }
+
+  getStoryProgress() {
+    const storyNpcs = this.intentNpcs.filter((n) => Number.isFinite(n.spec.storyStep));
+    const completed = storyNpcs.filter((n) => this.visitedIntents.has(n.spec.id)).length;
+    const current = this.storyTargetNpcId ? this.getIntentNpc(this.storyTargetNpcId) : null;
+    return {
+      completed,
+      total: storyNpcs.length || 16,
+      currentNpc: current ? current.spec : null,
+      visited: [...this.visitedIntents],
+    };
   }
 
   openIntentNpcDialog(npcId) {
@@ -2564,6 +2682,14 @@ export class SharedCubeWorld {
             const step = Math.min(dist, stepSpeed * dt);
             npc.x += dx * step;
             npc.z += dz * step;
+            // Keep villagers outside the central village fountain at (0, -2.2)
+            const fdx = npc.x;
+            const fdz = npc.z + 2.2;
+            const fDist = Math.hypot(fdx, fdz);
+            if (fDist > 0.001 && fDist < 1.65) {
+              npc.x = (fdx / fDist) * 1.65;
+              npc.z = -2.2 + (fdz / fDist) * 1.65;
+            }
             const targetYaw = Math.atan2(-dx, -dz);
             const diff = targetYaw - npc.yaw;
             npc.yaw += Math.atan2(Math.sin(diff), Math.cos(diff)) * Math.min(1, dt * 7);
@@ -2583,6 +2709,13 @@ export class SharedCubeWorld {
       npc.node.position.set(npc.x, npc.y + bounceY, npc.z);
       npc.node.rotation.y = npc.yaw;
       if (npc.poseFn) npc.poseFn(dt, poseSpeed, headPitch, false);
+      if (npc.badge) npc.badge.visible = dPlayer < 26 || npc.spec.id === this.storyTargetNpcId;
+
+      if (this.storyBeacon && npc.spec.id === this.storyTargetNpcId) {
+        this.storyBeacon.visible = true;
+        this.storyBeacon.position.set(npc.x, npc.y + 3.25 + Math.sin(t * 3.8) * 0.24, npc.z);
+        this.storyBeacon.rotation.y = t * 2.2;
+      }
 
       // Keep ground halo grounded while NPC hops & orbit the floating toy orb
       if (npc.ring) {
@@ -3072,6 +3205,8 @@ export class SharedCubeWorld {
       intentNpcs: this.intentNpcs.map((n) => ({
         id: n.spec.id,
         tier: n.spec.tier || 3,
+        visited: this.visitedIntents.has(n.spec.id),
+        isStoryTarget: n.spec.id === this.storyTargetNpcId,
         name: n.spec.shortLabel,
         color: n.spec.color,
         x: n.x,
@@ -3433,6 +3568,11 @@ export class SharedCubeWorld {
       for (const fn of entry.anims) {
         try { fn(dt, this.elapsed); } catch {}
       }
+    }
+
+    if (this.storyVillage?.fountainCrystal) {
+      this.storyVillage.fountainCrystal.rotation.y = this.elapsed * 1.4;
+      this.storyVillage.fountainCrystal.position.y = 2.15 + Math.sin(this.elapsed * 2.6) * 0.14;
     }
 
     // Declarative interactive behaviors & living AI builder drones

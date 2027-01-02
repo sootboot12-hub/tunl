@@ -2236,6 +2236,15 @@ body.kb-open #world-view { display: none; }
   color: #fde68a;
   background: rgba(120, 53, 15, 0.32);
 }
+.world-dialog-story-next {
+  padding: 6px 10px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.12);
+}
 .world-minimap-wrap {
   pointer-events: auto;
   position: fixed;

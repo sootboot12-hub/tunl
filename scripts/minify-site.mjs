@@ -27,6 +27,7 @@ const targets = [
   'live/world-script-vm.js',
   'live/world-moderation.js',
   'live/world-intents.js',
+  'live/world-village.js',
   'live/dodo.js',
   'live/sculta-worker.js',
   'play/play.js',
