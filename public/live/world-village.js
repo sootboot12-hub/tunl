@@ -1,29 +1,78 @@
-// tunl.ac — Fast Instanced Storybook Intent Village & Lightweight Villager Rig
-// Builds an entire cozy storybook village (archway, cobblestone square, fountain,
-// cottages, portal grove, stepping-stone story paths, fences, lanterns & flowers)
-// in ~14 InstancedMesh draw calls for locked 60 FPS on mobile devices.
+// tunl.ac — Photorealistic Nano Banana Textured Storybook Intent Village & Villager Rig
+// Builds a photorealistic European alpine village (sky dome, cobblestone square & paths,
+// stucco cottages with terracotta tile roofs, oak arches & fences, pine canopy & fountain)
+// using Nano Banana seamless PBR textures batched into ~11 InstancedMesh draw calls for 60 FPS.
 
 const LIMIT = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
 
-// Lightweight 6-mesh stylized villager character rig (4.5x fewer draw calls than full 26-mesh scout rig!)
+const VILLAGE_TEX_BASE = new URL('../assets/village/', import.meta.url).href;
+const VILLAGE_TEX_VER = 'v=1';
+
+export function loadVillageTextures(THREE, renderer = null) {
+  if (!THREE?.TextureLoader) return null;
+  const loader = new THREE.TextureLoader();
+  const maxAniso = Math.min(4, renderer?.capabilities?.getMaxAnisotropy?.() || 1);
+  const all = [];
+
+  const loadTile = (file, repX = 1, repY = 1) => {
+    const tex = loader.load(`${VILLAGE_TEX_BASE}${file}?${VILLAGE_TEX_VER}`);
+    if (THREE.RepeatWrapping !== undefined) {
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+    }
+    if (tex.repeat?.set) tex.repeat.set(repX, repY);
+    if (THREE.SRGBColorSpace && 'colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = maxAniso;
+    all.push(tex);
+    return tex;
+  };
+
+  const sky = loader.load(`${VILLAGE_TEX_BASE}sky-equirect.jpg?${VILLAGE_TEX_VER}`);
+  if (THREE.EquirectangularReflectionMapping !== undefined) {
+    sky.mapping = THREE.EquirectangularReflectionMapping;
+  }
+  if (THREE.SRGBColorSpace && 'colorSpace' in sky) sky.colorSpace = THREE.SRGBColorSpace;
+  all.push(sky);
+
+  return {
+    sky,
+    grass: loadTile('grass-meadow.jpg', 42, 42),
+    plazaCobble: loadTile('cobblestone.jpg', 4.5, 4.5),
+    pathCobble: loadTile('cobblestone.jpg', 1.35, 1.35),
+    stucco: loadTile('stucco-wall.jpg', 1.4, 1.2),
+    roof: loadTile('terracotta-roof.jpg', 2.4, 2.2),
+    wood: loadTile('aged-wood.jpg', 1.2, 1.8),
+    foliage: loadTile('pine-foliage.jpg', 2.4, 2.4),
+    dispose: () => {
+      for (const t of all) {
+        try { t.dispose?.(); } catch {}
+      }
+    },
+  };
+}
+
+// Lightweight 8-mesh stylized villager character rig with satin PBR finish & grounded feel
 export function createVillagerRig(THREE, colorHex, assets = new Map()) {
   const asset = (key, create) => {
     if (!assets.has(key)) assets.set(key, create());
     return assets.get(key);
   };
   const mat = (key, opts) => asset(`vmat:${key}`, () => {
+    if (THREE.MeshStandardMaterial) {
+      return new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.14, ...opts });
+    }
     if (THREE.MeshLambertMaterial) return new THREE.MeshLambertMaterial(opts);
-    return new THREE.MeshStandardMaterial({ roughness: 0.7, metalness: 0.05, ...opts });
+    return new THREE.MeshStandardMaterial(opts);
   });
 
   const group = new THREE.Group();
   group.name = 'villager-rig';
 
-  const bodyMat = mat(`body:${colorHex}`, { color: colorHex });
-  const skinMat = mat('skin', { color: '#f8fafc' });
-  const visorMat = mat('visor', { color: '#0f172a' });
-  const bootMat = mat('boot', { color: '#1e293b' });
-  const glowMat = mat(`glow:${colorHex}`, { color: colorHex, emissive: colorHex, emissiveIntensity: 0.9 });
+  const bodyMat = mat(`body:${colorHex}`, { color: colorHex, roughness: 0.48, metalness: 0.08 });
+  const skinMat = mat('skin', { color: '#f8f5f0', roughness: 0.36, metalness: 0.06 });
+  const visorMat = mat('visor', { color: '#0b1322', roughness: 0.12, metalness: 0.78 });
+  const bootMat = mat('boot', { color: '#262b36', roughness: 0.55, metalness: 0.12 });
+  const glowMat = mat(`glow:${colorHex}`, { color: colorHex, emissive: colorHex, emissiveIntensity: 0.85, roughness: 0.25 });
 
   const bodyGeo = asset('vgeo:body', () => (THREE.CapsuleGeometry
     ? new THREE.CapsuleGeometry(0.28, 0.42, 4, 8)
@@ -130,26 +179,67 @@ function addInstanced(THREE, parent, geo, mat, items, { castShadow = false, rece
   return inst;
 }
 
-// Storybook Intent Village static geometry (all inside the flat y=0 Sanctuary Meadow)
-export function buildStoryVillage(THREE, { getGeo, getGroundY = () => 0, isMobile = false } = {}) {
+// Photorealistic Nano Banana Textured Intent Village (all inside flat y=0 Sanctuary Meadow)
+export function buildStoryVillage(THREE, { getGeo, getGroundY = () => 0, isMobile = false, textures = null } = {}) {
   const root = new THREE.Group();
   root.name = 'intent-story-village';
 
-  const lambert = (opts) => (THREE.MeshLambertMaterial
-    ? new THREE.MeshLambertMaterial(opts)
-    : new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.05, ...opts }));
-
   const disposables = [];
-  const trackMat = (opts) => { const m = lambert(opts); disposables.push(m); return m; };
+  const makeMat = (opts, { pbr = true } = {}) => {
+    const useStandard = pbr && THREE.MeshStandardMaterial && (!isMobile || opts.metalness > 0.1 || opts.bumpMap);
+    const m = useStandard
+      ? new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.04, ...opts })
+      : (THREE.MeshLambertMaterial
+          ? new THREE.MeshLambertMaterial({ color: opts.color, map: opts.map, emissive: opts.emissive, emissiveIntensity: opts.emissiveIntensity })
+          : new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0.04, ...opts }));
+    disposables.push(m);
+    return m;
+  };
 
-  const plasterMat = trackMat({ color: '#f5efe6' });
-  const roofMat = trackMat({ color: '#ffffff' }); // tinted per cottage via instanceColor
-  const woodMat = trackMat({ color: '#7c4f2b' });
-  const stoneMat = trackMat({ color: '#c4b8a5' });
-  const warmGlowMat = trackMat({ color: '#fde68a', emissive: '#f59e0b', emissiveIntensity: 0.9 });
-  const portalGlowMat = trackMat({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.0 });
-  const leafMat = trackMat({ color: '#2d7a47' });
-  const flowerMat = trackMat({ color: '#ffffff' });
+  const plasterMat = makeMat({
+    color: textures?.stucco ? '#fffdf8' : '#f5efe6',
+    map: textures?.stucco || null,
+    bumpMap: !isMobile && textures?.stucco ? textures.stucco : null,
+    bumpScale: 0.04,
+    roughness: 0.9,
+  });
+  const roofMat = makeMat({
+    color: '#ffffff',
+    map: textures?.roof || null,
+    bumpMap: !isMobile && textures?.roof ? textures.roof : null,
+    bumpScale: 0.07,
+    roughness: 0.78,
+  });
+  const woodMat = makeMat({
+    color: textures?.wood ? '#f3e7d8' : '#7c4f2b',
+    map: textures?.wood || null,
+    bumpMap: !isMobile && textures?.wood ? textures.wood : null,
+    bumpScale: 0.05,
+    roughness: 0.86,
+  });
+  const plazaStoneMat = makeMat({
+    color: textures?.plazaCobble ? '#faf5ed' : '#c4b8a5',
+    map: textures?.plazaCobble || null,
+    bumpMap: !isMobile && textures?.plazaCobble ? textures.plazaCobble : null,
+    bumpScale: 0.08,
+    roughness: 0.88,
+  });
+  const pathStoneMat = makeMat({
+    color: textures?.pathCobble ? '#f7f1e6' : '#c4b8a5',
+    map: textures?.pathCobble || null,
+    bumpMap: !isMobile && textures?.pathCobble ? textures.pathCobble : null,
+    bumpScale: 0.07,
+    roughness: 0.88,
+  });
+  const warmGlowMat = makeMat({ color: '#fff3c4', emissive: '#f59e0b', emissiveIntensity: 0.95, roughness: 0.2 }, { pbr: false });
+  const portalGlowMat = makeMat({ color: '#7dd3fc', emissive: '#38bdf8', emissiveIntensity: 0.95, roughness: 0.14, metalness: 0.35 });
+  const waterMat = makeMat({ color: '#2b8db3', roughness: 0.08, metalness: 0.28, opacity: 0.9, transparent: true });
+  const leafMat = makeMat({
+    color: textures?.foliage ? '#eef7ee' : '#2d7a47',
+    map: textures?.foliage || null,
+    roughness: 0.92,
+  });
+  const flowerMat = makeMat({ color: '#ffffff', roughness: 0.7 }, { pbr: false });
 
   const boxGeo = getGeo('box');
   const cylGeo = getGeo('cylinder');
@@ -160,14 +250,17 @@ export function buildStoryVillage(THREE, { getGeo, getGroundY = () => 0, isMobil
   if (roofGeo !== coneGeo) disposables.push(roofGeo);
   if (cobbleGeo !== cylGeo) disposables.push(cobbleGeo);
 
-  // 1) Central Cobblestone Town Square + Golden Stepping-Stone Story Paths
+  // 1) Central Photorealistic Cobblestone Town Square + Stepping-Stone Story Paths
+  const plazaSlabs = [
+    { pos: [0, 0.02, -2.2], scale: [10.8, 0.06, 10.8], rotY: Math.PI / 8, color: '#f3ede3' },
+    { pos: [0, 0.04, -2.2], scale: [7.6, 0.05, 7.6], rotY: 0, color: '#ffffff' },
+  ];
+  addInstanced(THREE, root, cobbleGeo, plazaStoneMat, plazaSlabs, { receiveShadow: true });
+
   const stones = [];
-  // Central octagonal plaza floor at [0, -2.5]
-  stones.push({ pos: [0, 0.02, -2.2], scale: [10.8, 0.06, 10.8], rotY: Math.PI / 8, color: '#cfc4b2' });
-  stones.push({ pos: [0, 0.04, -2.2], scale: [7.6, 0.05, 7.6], rotY: 0, color: '#ded4c3' });
 
   // Stepping-stone story paths linking Spawn [0, 7] -> Square -> Makers -> Portal Grove -> Outer Village
-  const addPath = (ax, az, bx, bz, step = 1.55, width = 1.45, color = '#d6cab6') => {
+  const addPath = (ax, az, bx, bz, step = 1.55, width = 1.45, color = '#ffffff') => {
     const dist = Math.hypot(bx - ax, bz - az);
     const n = Math.max(2, Math.round(dist / step));
     const ang = Math.atan2(bx - ax, bz - az);
@@ -186,27 +279,25 @@ export function buildStoryVillage(THREE, { getGeo, getGroundY = () => 0, isMobil
   };
 
   // Main story loop connecting every district smoothly
-  addPath(0, 6.2, 0, -14.5, 1.45, 1.65, '#dfd3be');          // Spine: Spawn -> Square -> Portal Grove
-  addPath(-9.5, -2.2, 9.5, -2.2, 1.5, 1.45, '#d8cbb5');      // Cross-street: Makers West <-> East
-  addPath(-7.5, -8.8, 7.5, -8.8, 1.55, 1.35, '#cfc5d8');     // Portal Grove arc
-  addPath(-11.5, -8.2, -18.5, -13.0, 1.8, 1.2, '#c8bfa8');   // West trail to Maps
-  addPath(11.5, -8.2, 18.5, -13.0, 1.8, 1.2, '#c8bfa8');     // East trail to Intent://
-  addPath(0, -14.5, 0, -23.5, 1.8, 1.25, '#c8bfa8');         // North trail to Calendar
-  addPath(-10.5, -2.2, -20.5, -3.0, 1.85, 1.15, '#c8bfa8');  // West road to Chat
-  addPath(10.5, -2.2, 20.5, -3.0, 1.85, 1.15, '#c8bfa8');    // East road to Phone
+  addPath(0, 6.2, 0, -14.5, 1.45, 1.65, '#ffffff');          // Spine: Spawn -> Square -> Portal Grove
+  addPath(-9.5, -2.2, 9.5, -2.2, 1.5, 1.45, '#f7f2e8');      // Cross-street: Makers West <-> East
+  addPath(-7.5, -8.8, 7.5, -8.8, 1.55, 1.35, '#ece8f2');     // Portal Grove arc
+  addPath(-11.5, -8.2, -18.5, -13.0, 1.8, 1.2, '#efeae0');   // West trail to Maps
+  addPath(11.5, -8.2, 18.5, -13.0, 1.8, 1.2, '#efeae0');     // East trail to Intent://
+  addPath(0, -14.5, 0, -23.5, 1.8, 1.25, '#efeae0');         // North trail to Calendar
+  addPath(-10.5, -2.2, -20.5, -3.0, 1.85, 1.15, '#efeae0');  // West road to Chat
+  addPath(10.5, -2.2, 20.5, -3.0, 1.85, 1.15, '#efeae0');    // East road to Phone
 
-  addInstanced(THREE, root, cobbleGeo, stoneMat, stones, { receiveShadow: !isMobile });
+  addInstanced(THREE, root, cobbleGeo, pathStoneMat, stones, { receiveShadow: !isMobile });
 
-  // 2) Cozy Storybook Cottages framing the village districts (non-blocking, outside NPC wander homes)
+  // 2) Photorealistic European Cottages with natural terracotta / slate roof tones
   const cottages = [
-    // Makers' Courtyard cottages (Camera/Files/Contacts/Passkey/Clipboard/GPS)
-    { x: -11.6, z: 3.4, rotY: 0.48, w: 4.2, h: 2.7, d: 3.4, roof: '#e06d53' },  // Camera & Studio Cottage
-    { x: 11.6, z: 3.4, rotY: -0.48, w: 4.2, h: 2.7, d: 3.4, roof: '#3b82f6' },  // Archive & Passkey House
-    { x: -13.8, z: -4.8, rotY: 1.25, w: 3.8, h: 2.5, d: 3.2, roof: '#10b981' }, // Tinker Workshop
-    { x: 13.8, z: -4.8, rotY: -1.25, w: 3.8, h: 2.5, d: 3.2, roof: '#a855f7' }, // Bell & Media Hall
-    // Portal Grove cottages (Share Inbox / Protocols / File Open / WebMCP)
-    { x: -10.8, z: -15.4, rotY: 0.35, w: 4.0, h: 2.6, d: 3.2, roof: '#0ea5e9' },
-    { x: 10.8, z: -15.4, rotY: -0.35, w: 4.0, h: 2.6, d: 3.2, roof: '#f59e0b' },
+    { x: -11.6, z: 3.4, rotY: 0.48, w: 4.2, h: 2.7, d: 3.4, roof: '#ffffff' },  // Classic Tuscan Terracotta
+    { x: 11.6, z: 3.4, rotY: -0.48, w: 4.2, h: 2.7, d: 3.4, roof: '#e8d4c8' },  // Warm Limestone Clay
+    { x: -13.8, z: -4.8, rotY: 1.25, w: 3.8, h: 2.5, d: 3.2, roof: '#d6dfd4' }, // Weathered Sage Clay
+    { x: 13.8, z: -4.8, rotY: -1.25, w: 3.8, h: 2.5, d: 3.2, roof: '#cfd8e3' }, // Alpine Slate Tile
+    { x: -10.8, z: -15.4, rotY: 0.35, w: 4.0, h: 2.6, d: 3.2, roof: '#f7dec8' },
+    { x: 10.8, z: -15.4, rotY: -0.35, w: 4.0, h: 2.6, d: 3.2, roof: '#f0cbb8' },
   ];
 
   const walls = [];
@@ -258,13 +349,16 @@ export function buildStoryVillage(THREE, { getGeo, getGroundY = () => 0, isMobil
   portalGlows.push({ pos: [-2.3, 2.0, -11.4], scale: [0.16, 3.1, 0.58] });
   portalGlows.push({ pos: [2.3, 2.0, -11.4], scale: [0.16, 3.1, 0.58] });
 
-  // 4) Central Story Fountain at [0, -2.2]
+  // 4) Central Story Fountain at [0, -2.2] with reflective water basin
   const fountainRings = [
-    { pos: [0, 0.32, -2.2], scale: [2.3, 0.58, 2.3], color: '#d6cdc0' },
-    { pos: [0, 0.95, -2.2], scale: [0.62, 1.25, 0.62], color: '#e5dfd5' },
+    { pos: [0, 0.32, -2.2], scale: [2.3, 0.58, 2.3], color: '#f5efe6' },
+    { pos: [0, 0.95, -2.2], scale: [0.62, 1.25, 0.62], color: '#ffffff' },
   ];
-  addInstanced(THREE, root, cylGeo, stoneMat, fountainRings, { castShadow: !isMobile, receiveShadow: !isMobile });
-  portalGlows.push({ pos: [0, 0.58, -2.2], scale: [1.85, 0.14, 1.85] });
+  addInstanced(THREE, root, cylGeo, pathStoneMat, fountainRings, { castShadow: !isMobile, receiveShadow: !isMobile });
+  const fountainWater = new THREE.Mesh(cylGeo, waterMat);
+  fountainWater.scale.set(1.88, 0.14, 1.88);
+  fountainWater.position.set(0, 0.58, -2.2);
+  root.add(fountainWater);
 
   // Spinning fountain crystal (returned so engine can animate it cheaply!)
   const fountainCrystal = new THREE.Mesh(

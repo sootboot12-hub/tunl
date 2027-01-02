@@ -11,7 +11,7 @@ const APP_SHELL = [
   './icons/icon-512.png',
 ];
 
-const IMMUTABLE_EXT_RE = /\.(?:js|mjs|css|wasm|png|svg|ico)$/i;
+const IMMUTABLE_EXT_RE = /\.(?:js|mjs|css|wasm|png|jpe?g|webp|svg|ico)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

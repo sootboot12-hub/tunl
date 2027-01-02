@@ -14,7 +14,7 @@ import {
 import { WorldPhysicsManager, stepVehicleDrive } from './world-physics.js';
 import { runSandboxedScript } from './world-script-vm.js';
 import { WEB_INTENT_NPCS } from './world-intents.js';
-import { buildStoryVillage, createVillagerRig } from './world-village.js';
+import { buildStoryVillage, createVillagerRig, loadVillageTextures } from './world-village.js';
 const PLOT_STRIDE = 38;
 const CHUNK_PLOTS = 4;
 const FULL_RADIUS = 2;
@@ -192,9 +192,10 @@ export class SharedCubeWorld {
     this.waterPlane = null;
     this.floraGroup = null;
 
-    // Living atmosphere (bright sunny storybook village afternoon default)
+    // Living atmosphere (golden-hour sunlit alpine afternoon matching Nano Banana sky panorama)
     this.timeMode = 'auto'; // 'auto' | 'day' | 'sunset' | 'night' | 'fixed'
-    this.timeOfDay = 14.2;
+    this.timeOfDay = 15.8;
+    this.villageTextures = null;
     this.hemiLight = null;
     this.rimLight = null;
     this.starField = null;
@@ -278,8 +279,14 @@ export class SharedCubeWorld {
     this.container.innerHTML = '';
     this.container.appendChild(renderer.domElement);
 
-    // Skip expensive PMREM RoomEnvironment pass on mobile (saves ~350ms startup & per-pixel IBL cost)
-    if (!isMobile && THREE.RoomEnvironment && THREE.PMREMGenerator) {
+    // Load Nano Banana photorealistic seamless PBR textures & 360° golden-hour alpine sky dome
+    this.villageTextures = loadVillageTextures(THREE, renderer);
+    if (this.villageTextures?.sky) {
+      scene.background = this.villageTextures.sky;
+      scene.environment = this.villageTextures.sky;
+      scene.environmentIntensity = isMobile ? 0.55 : 0.72;
+      if ('backgroundIntensity' in scene) scene.backgroundIntensity = 1.04;
+    } else if (!isMobile && THREE.RoomEnvironment && THREE.PMREMGenerator) {
       const pmrem = new THREE.PMREMGenerator(renderer);
       scene.environment = pmrem.fromScene(new THREE.RoomEnvironment(), 0.04).texture;
       scene.environmentIntensity = 0.72;
@@ -333,15 +340,16 @@ export class SharedCubeWorld {
       this.starField = stars;
     }
 
-    // Procedural terrain mesh + shimmering water + subtle sanctuary reference grid
+    // Reflective photorealistic water plane catching the Nano Banana sky panorama
     const water = new THREE.Mesh(
       new THREE.PlaneGeometry(420, 420),
       new THREE.MeshStandardMaterial({
-        color: 0x16637c,
-        roughness: 0.16,
-        metalness: 0.35,
+        color: 0x1c6e8c,
+        roughness: 0.09,
+        metalness: 0.32,
+        envMapIntensity: 1.35,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.86,
       }),
     );
     water.rotation.x = -Math.PI / 2;
@@ -349,15 +357,6 @@ export class SharedCubeWorld {
     water.receiveShadow = true;
     scene.add(water);
     this.waterPlane = water;
-
-    const grid = new THREE.GridHelper(68, 17, 0x3b4d42, 0x24332a);
-    grid.position.y = 0.008;
-    if (grid.material) {
-      grid.material.transparent = true;
-      grid.material.opacity = 0.24;
-    }
-    scene.add(grid);
-    this.worldGrid = grid;
 
     this.floraGroup = new THREE.Group();
     this.floraGroup.name = 'wild-flora';
@@ -370,6 +369,7 @@ export class SharedCubeWorld {
       getGeo: (type) => this._getGeo(type),
       getGroundY: (gx, gz) => terrainWalkHeight(gx, gz, this.terrainStamps),
       isMobile,
+      textures: this.villageTextures,
     });
     if (this.storyVillage?.group) scene.add(this.storyVillage.group);
 
@@ -531,9 +531,19 @@ export class SharedCubeWorld {
       else target.value = rgbToHex(rgb[0], rgb[1], rgb[2]);
     };
 
-    if (this.scene.background) setCol(this.scene.background, p.sky);
+    if (this.villageTextures?.sky && this.scene.background === this.villageTextures.sky) {
+      // Modulate photorealistic sky dome brightness smoothly from sunlit day to starry night
+      if ('backgroundIntensity' in this.scene) {
+        this.scene.backgroundIntensity = lerpNum(1.06, 0.14, p.stars);
+      }
+      if ('environmentIntensity' in this.scene) {
+        this.scene.environmentIntensity = lerpNum(this._isMobile ? 0.58 : 0.76, 0.16, p.stars);
+      }
+    } else if (this.scene.background) {
+      setCol(this.scene.background, p.sky);
+    }
     if (this.scene.fog?.color) setCol(this.scene.fog.color, p.fog);
-    if (this.scene.fog) this.scene.fog.density = lerpNum(0.0028, 0.0052, p.stars);
+    if (this.scene.fog) this.scene.fog.density = lerpNum(0.0022, 0.0046, p.stars);
 
     if (this.hemiLight) {
       setCol(this.hemiLight.color, p.hemiSky);
@@ -580,6 +590,17 @@ export class SharedCubeWorld {
     );
     this._terrainCenterKey = centerKey;
 
+    const terrainVertexTint = (s) => {
+      if (!this.villageTextures?.grass) return s.color;
+      // Preserve true photographic grass-meadow.jpg colors while softly tinting sand, stone & alpine snow
+      if (s.biome === 'snow') return [1.22, 1.25, 1.3];
+      if (s.biome === 'stone') return [0.76, 0.78, 0.82];
+      if (s.biome === 'sand') return [1.14, 1.03, 0.84];
+      if (s.biome === 'water') return [0.52, 0.66, 0.76];
+      if (s.biome === 'forest') return [0.84, 0.9, 0.82];
+      return [0.96, 1.0, 0.94];
+    };
+
     if (canPatch) {
       const geo = this.terrainMesh.geometry;
       const posAttr = geo.attributes.position;
@@ -602,10 +623,11 @@ export class SharedCubeWorld {
         }
         if (!hit) continue;
         const s = sampleTerrain(wx, wz, this.terrainStamps);
+        const tint = terrainVertexTint(s);
         posAttr.setY(i, s.height);
-        colors[i * 3] = s.color[0];
-        colors[i * 3 + 1] = s.color[1];
-        colors[i * 3 + 2] = s.color[2];
+        colors[i * 3] = tint[0];
+        colors[i * 3 + 1] = tint[1];
+        colors[i * 3 + 2] = tint[2];
         updated = true;
       }
       if (updated) {
@@ -637,10 +659,11 @@ export class SharedCubeWorld {
         const vx = posAttr.getX(i);
         const vz = posAttr.getZ(i);
         const s = sampleTerrain(fx + vx, fz + vz, this.terrainStamps);
+        const tint = terrainVertexTint(s);
         posAttr.setY(i, s.height);
-        colors[i * 3] = s.color[0];
-        colors[i * 3 + 1] = s.color[1];
-        colors[i * 3 + 2] = s.color[2];
+        colors[i * 3] = tint[0];
+        colors[i * 3 + 1] = tint[1];
+        colors[i * 3 + 2] = tint[2];
       }
       posAttr.needsUpdate = true;
       geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -648,16 +671,21 @@ export class SharedCubeWorld {
       useVertexColors = true;
     }
 
+    const grassMap = this.villageTextures?.grass || null;
     const mat = this._isMobile && THREE.MeshLambertMaterial
       ? new THREE.MeshLambertMaterial({
-          ...(useVertexColors ? { vertexColors: true } : { color: 0x264b2a }),
-          flatShading: true,
+          ...(useVertexColors ? { vertexColors: true } : { color: grassMap ? 0xffffff : 0x264b2a }),
+          map: grassMap,
+          flatShading: !grassMap,
         })
       : new THREE.MeshStandardMaterial({
-          ...(useVertexColors ? { vertexColors: true } : { color: 0x264b2a }),
-          roughness: 0.9,
-          metalness: 0.04,
-          flatShading: true,
+          ...(useVertexColors ? { vertexColors: true } : { color: grassMap ? 0xffffff : 0x264b2a }),
+          map: grassMap,
+          bumpMap: grassMap,
+          bumpScale: 0.08,
+          roughness: 0.94,
+          metalness: 0.02,
+          flatShading: !grassMap,
         });
     const mesh = new THREE.Mesh(geo, mat);
     if (!useVertexColors) mesh.rotation.x = -Math.PI / 2;
@@ -683,11 +711,18 @@ export class SharedCubeWorld {
     const chunkSz = 76;
     const cx0 = Math.floor(fx / chunkSz);
     const cz0 = Math.floor(fz / chunkSz);
-    const lambert = (color) => this._getMat({ color, roughness: 0.9, metalness: 0.02 });
-    const trunkMat = lambert('#5c4033');
-    const leafMatA = lambert('#1f5a32');
-    const leafMatB = lambert('#2b6f3e');
-    const rockMat = lambert('#5b636b');
+    const trunkMat = this.villageTextures?.wood && THREE.MeshLambertMaterial
+      ? (this._floraTrunkMat ||= new THREE.MeshLambertMaterial({ color: '#e6d7c3', map: this.villageTextures.wood }))
+      : this._getMat({ color: '#5c4033', roughness: 0.92, metalness: 0.02 });
+    const leafMatA = this.villageTextures?.foliage && THREE.MeshLambertMaterial
+      ? (this._floraLeafMatA ||= new THREE.MeshLambertMaterial({ color: '#dcebd9', map: this.villageTextures.foliage }))
+      : this._getMat({ color: '#1f5a32', roughness: 0.85, metalness: 0.02 });
+    const leafMatB = this.villageTextures?.foliage && THREE.MeshLambertMaterial
+      ? (this._floraLeafMatB ||= new THREE.MeshLambertMaterial({ color: '#edf7eb', map: this.villageTextures.foliage }))
+      : this._getMat({ color: '#2b6f3e', roughness: 0.85, metalness: 0.02 });
+    const rockMat = this.villageTextures?.stucco && THREE.MeshLambertMaterial
+      ? (this._floraRockMat ||= new THREE.MeshLambertMaterial({ color: '#9aa0a6', map: this.villageTextures.stucco }))
+      : this._getMat({ color: '#5b636b', roughness: 0.9, metalness: 0.08 });
 
     const pines = [];
     const rocks = [];
@@ -843,6 +878,10 @@ export class SharedCubeWorld {
     for (const pr of this.intentProps) { try { pr.cleanup?.(); } catch {} }
     this.intentProps = [];
     this.storyVillage?.dispose?.();
+    this.villageTextures?.dispose?.();
+    for (const m of [this._floraTrunkMat, this._floraLeafMatA, this._floraLeafMatB, this._floraRockMat]) {
+      try { m?.dispose?.(); } catch {}
+    }
     for (const resource of this.rigAssets.values()) resource.dispose();
     for (const resource of [...this.geoCache.values(), ...this.matCache.values()]) resource.dispose();
     this.renderer?.dispose();
