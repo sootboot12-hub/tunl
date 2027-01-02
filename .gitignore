@@ -10,4 +10,5 @@ relay/target/
 .tunl-a2a/
 .tunl-a2a-relay.json
 public/vendor/
+scripts/.video-sync-state.json
 

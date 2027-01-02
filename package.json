@@ -17,7 +17,8 @@
     "sync:hackathon": "node scripts/sync-hackathon.mjs",
     "test:playgama": "node --test scripts/playgama.test.mjs",
     "build:play": "node scripts/build-play.mjs",
-    "build:blog": "node scripts/build-blog.mjs"
+    "build:blog": "node scripts/build-blog.mjs",
+    "sync:video": "node scripts/sync-corner-video.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",

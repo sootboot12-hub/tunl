@@ -79,6 +79,7 @@
     const ic = document.getElementById('mute-ic');
     const MUTED_SVG = '<path d="M11 5L6 9H2v6h4l5 4V5Z"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>';
     const SOUND_SVG = '<path d="M11 5L6 9H2v6h4l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>';
+    let currentVersion = '';
 
     const ensurePlay = () => {
       if (!v) return;
@@ -86,10 +87,31 @@
       if (p && typeof p.catch === 'function') p.catch(() => {});
     };
 
+    const pollLatestVideo = async () => {
+      try {
+        const res = await fetch(`../assets/video/meta.json?cb=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const meta = await res.json();
+        if (!meta || !meta.version || meta.version === currentVersion) return;
+        const firstLoad = !currentVersion;
+        currentVersion = meta.version;
+        const qs = `?v=${encodeURIComponent(meta.version)}`;
+        v.poster = `../assets/video/tunl-corner-poster.jpg${qs}`;
+        if (!firstLoad || !v.currentSrc) {
+          v.src = `../assets/video/tunl-corner-loop.mp4${qs}`;
+          v.load();
+          ensurePlay();
+        }
+        if (meta.title) document.title = `${meta.title} — tunl.ac`;
+      } catch {}
+    };
+
     v.addEventListener('canplay', ensurePlay);
     v.addEventListener('ended', () => { v.currentTime = 0; ensurePlay(); });
     document.addEventListener('visibilitychange', () => { if (!document.hidden) ensurePlay(); });
     ensurePlay();
+    pollLatestVideo();
+    setInterval(pollLatestVideo, 60000);
 
     const syncMuteUi = () => {
       if (!btn || !ic) return;
