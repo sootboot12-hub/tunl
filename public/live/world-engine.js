@@ -2160,15 +2160,34 @@ export class SharedCubeWorld {
     return true;
   }
 
+  getNearestIntentNpc() {
+    if (!this.intentNpcs?.length) return null;
+    const p = this.player?.position || { x: 0, z: 7 };
+    let best = null;
+    let bestDist = Infinity;
+    for (const npc of this.intentNpcs) {
+      const d = Math.hypot(p.x - npc.x, p.z - npc.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = npc;
+      }
+    }
+    return best ? { npc: best, dist: bestDist } : null;
+  }
+
   triggerActiveInteraction() {
     if (this.activeVehicle) return this.exitVehicle();
-    if (!this.activeInteract) return false;
-    const a = this.activeInteract;
-    if (a.kind === 'intent_npc' && a.npc) return this.openIntentNpcDialog(a.npc.spec.id);
-    if (a.kind === 'vehicle') return this.enterVehicle(a.buildId, a.vehicleId);
-    if (a.kind === 'script') return Boolean(this._executeScript(a.entry, a.srt, this.elapsed));
-    if (a.kind === 'npc' && a.behaviorId) return this.triggerBehavior(a.buildId, a.behaviorId);
-    return this._executeBehavior(a.entry, a.rt, this.elapsed);
+    if (this.activeInteract) {
+      const a = this.activeInteract;
+      if (a.kind === 'intent_npc' && a.npc) return this.openIntentNpcDialog(a.npc.spec.id);
+      if (a.kind === 'vehicle') return this.enterVehicle(a.buildId, a.vehicleId);
+      if (a.kind === 'script') return Boolean(this._executeScript(a.entry, a.srt, this.elapsed));
+      if (a.kind === 'npc' && a.behaviorId) return this.triggerBehavior(a.buildId, a.behaviorId);
+      return this._executeBehavior(a.entry, a.rt, this.elapsed);
+    }
+    const near = this.getNearestIntentNpc();
+    if (near?.npc) return this.openIntentNpcDialog(near.npc.spec.id);
+    return false;
   }
 
   _initIntentNpcs() {
@@ -3252,25 +3271,40 @@ export class SharedCubeWorld {
 
     if (this._solidsDirty) this._refreshSolids();
 
+    const fallbackNear = !nearest && !this.activeVehicle ? this.getNearestIntentNpc() : null;
     const nextKey = this.activeVehicle
       ? `vehicle:exit:${this.activeVehicle.rt.id}`
       : nearest
-        ? `${nearest.kind || 'beh'}:${nearest.buildId}:${nearest.behaviorId || nearest.vehicleId}:${nearest.label}`
-        : '';
+        ? `hot:${nearest.kind || 'beh'}:${nearest.buildId}:${nearest.behaviorId || nearest.vehicleId}:${nearest.label}`
+        : fallbackNear?.npc
+          ? `idle:${fallbackNear.npc.spec.id}`
+          : '';
     this.activeInteract = nearest;
     if (nextKey !== this._lastInteractKey) {
       this._lastInteractKey = nextKey;
       if (this.activeVehicle) {
-        this.onInteractPrompt({ buildId: this.activeVehicle.rt.build.id, icon: 'car', color: '#38bdf8', label: `Exit ${this.activeVehicle.rt.label}` });
-      } else {
-        this.onInteractPrompt(nearest ? {
+        this.onInteractPrompt({ buildId: this.activeVehicle.rt.build.id, icon: 'car', color: '#ef4444', label: `Exit ${this.activeVehicle.rt.label}`, inRange: true });
+      } else if (nearest) {
+        this.onInteractPrompt({
           buildId: nearest.buildId,
           behaviorId: nearest.behaviorId || nearest.vehicleId,
-          icon: nearest.icon || (nearest.kind === 'vehicle' ? 'car' : 'chat'),
-          color: nearest.color || '#38bdf8',
+          icon: nearest.icon || (nearest.kind === 'vehicle' ? 'car' : 'bolt'),
+          color: nearest.color || '#ef4444',
           label: nearest.label,
           title: nearest.title,
-        } : null);
+          inRange: true,
+        });
+      } else if (fallbackNear?.npc) {
+        const sp = fallbackNear.npc.spec;
+        this.onInteractPrompt({
+          buildId: sp.id,
+          icon: sp.icon || 'bolt',
+          color: sp.color || '#ef4444',
+          label: sp.name || 'Run intent',
+          inRange: false,
+        });
+      } else {
+        this.onInteractPrompt(null);
       }
     }
   }

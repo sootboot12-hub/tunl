@@ -39,6 +39,7 @@ import {
   streamProviderText,
 } from './live/providers.js';
 import {
+  COORD_ANON_KEY,
   createCoordRoom,
   fetchCoordState,
   createCoordTask,
@@ -4693,24 +4694,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const invObj = worldState ? worldState.inventory : Object.fromEntries(cubeWorld.inventory);
       const items = Object.entries(invObj).map(([k, v]) => (v > 1 ? `${k} ×${v}` : k));
       scorePill.replaceChildren();
-      if (cubeWorld.getStoryProgress) {
-        const prog = cubeWorld.getStoryProgress();
-        const storySpan = document.createElement('span');
-        storySpan.className = 'score-story-chip';
-        storySpan.title = `Village Story ${prog.completed}/${prog.total}`;
-        storySpan.innerHTML = iconSvgMarkup('crown', { size: 14 });
-        const countEl = document.createElement('span');
-        countEl.textContent = `${prog.completed}/${prog.total}`;
-        storySpan.appendChild(countEl);
-        if (prog.currentNpc) {
-          const nextEl = document.createElement('span');
-          nextEl.className = 'score-next-ic';
-          nextEl.style.color = prog.currentNpc.color;
-          nextEl.innerHTML = iconSvgMarkup(prog.currentNpc.icon || 'sparkle', { size: 14 });
-          storySpan.appendChild(nextEl);
-        }
-        scorePill.appendChild(storySpan);
-      }
       if (sc > 0) {
         const s = document.createElement('span');
         s.textContent = `★ ${sc}`;
@@ -4762,6 +4745,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     };
     const closeWorldDialog = () => {
       dialogEl?.classList.add('hidden');
+      dialogEl?.classList.remove('intent-minimal');
       syncAutoPause();
     };
     $('world-dialog-close')?.addEventListener('click', closeWorldDialog);
@@ -4816,6 +4800,9 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const choices = pool.filter((g) => g.slug !== activeSubFrameSlug);
       const pick = choices[Math.floor(Math.random() * choices.length)] || pool[0];
       if (pick) openPlaygamaSubFrame({ slug: pick.slug, title: pick.title || pick.name });
+      if (!cachedPlaygamaCatalog) {
+        loadPlaygamaGames().then((games) => { cachedPlaygamaCatalog = games; }).catch(() => {});
+      }
     };
 
     $('world-subframe-close')?.addEventListener('click', closePlaygamaSubFrame);
@@ -4825,80 +4812,6 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       const expanded = subFrameEl.classList.toggle('expanded');
       subFrameExpandBtn.innerHTML = expanded ? SHRINK_SVG : EXPAND_SVG;
     });
-
-    const openPlaygamaHubDialogUI = (npc) => {
-      if (!dialogEl) return;
-      $('world-dialog-speaker').textContent = `${npc.name} · ${npc.shortLabel}`;
-      $('world-dialog-text').textContent = npc.greeting || '';
-      const box = $('world-dialog-choices');
-      box.replaceChildren();
-
-      const searchEl = document.createElement('input');
-      searchEl.type = 'text';
-      searchEl.className = 'world-dialog-input';
-      searchEl.placeholder = 'Search 3,300+ Playgama games (e.g. racer, parkour, merge)...';
-      searchEl.maxLength = 60;
-      box.appendChild(searchEl);
-
-      const listEl = document.createElement('div');
-      listEl.className = 'pg-hub-list';
-      box.appendChild(listEl);
-
-      const renderGames = (q = '') => {
-        const needle = q.trim().toLowerCase();
-        const source = Array.isArray(cachedPlaygamaCatalog) && cachedPlaygamaCatalog.length > 0
-          ? cachedPlaygamaCatalog
-          : PLAYGAMA_ARCADE_GAMES.map((g) => ({ slug: g.slug, title: g.name, tags: [] }));
-        const matches = needle
-          ? source.filter((g) => `${g.title} ${g.slug} ${(g.tags || []).join(' ')}`.toLowerCase().includes(needle)).slice(0, 12)
-          : source.slice(0, 8);
-        listEl.replaceChildren();
-        if (!matches.length) {
-          const empty = document.createElement('div');
-          empty.className = 'world-dialog-api';
-          empty.textContent = 'No matching Playgama games found.';
-          listEl.appendChild(empty);
-          return;
-        }
-        for (const g of matches) {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'world-dialog-choice intent-action';
-          btn.style.borderColor = `${npc.color}80`;
-          btn.textContent = `🎮 ${g.title || g.slug}`;
-          btn.onclick = () => openPlaygamaSubFrame({ slug: g.slug, title: g.title || g.slug });
-          listEl.appendChild(btn);
-        }
-      };
-
-      searchEl.addEventListener('input', () => renderGames(searchEl.value));
-      renderGames('');
-
-      if (!cachedPlaygamaCatalog) {
-        loadPlaygamaGames()
-          .then((games) => {
-            cachedPlaygamaCatalog = games;
-            if (!dialogEl.classList.contains('hidden')) renderGames(searchEl.value);
-          })
-          .catch(() => {});
-      }
-
-      const shufBtn = document.createElement('button');
-      shufBtn.type = 'button';
-      shufBtn.className = 'world-dialog-choice';
-      shufBtn.textContent = '🎲 Shuffle Random Playgama Game';
-      shufBtn.onclick = () => shufflePlaygamaSubFrame();
-
-      const doneBtn = document.createElement('button');
-      doneBtn.type = 'button';
-      doneBtn.className = 'world-dialog-choice';
-      doneBtn.textContent = 'Back to Village';
-      doneBtn.onclick = closeWorldDialog;
-      box.append(shufBtn, doneBtn);
-
-      dialogEl.classList.remove('hidden');
-      syncAutoPause();
-    };
 
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
@@ -4935,6 +4848,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
 
     const openWorldDialog = ({ speaker, text, choices = [], onChoice }) => {
       if (!dialogEl) return;
+      dialogEl.classList.remove('intent-minimal');
       $('world-dialog-speaker').textContent = speaker || 'Guide';
       $('world-dialog-text').textContent = text || '';
       const box = $('world-dialog-choices');
@@ -4971,118 +4885,89 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     };
 
     const updateStoryHud = () => updateScoreBadge();
+    let lastTriggeredIntentId = '';
 
+    const fireIntentNpcDirect = (npc, opts = {}) => {
+      if (!npc) return;
+      lastTriggeredIntentId = npc.id || '';
+      if (npc.isPlaygama && npc.playgamaSlug) {
+        openPlaygamaSubFrame({ slug: npc.playgamaSlug, title: npc.name });
+        return;
+      }
+      if (npc.isPlaygamaHub) {
+        shufflePlaygamaSubFrame();
+        return;
+      }
+      const actionId = opts.actionId || npc.actions?.[0]?.id;
+      if (!actionId) return;
+      const inputVal = opts.prefillInput !== undefined && opts.prefillInput !== null
+        ? String(opts.prefillInput)
+        : (npc.input?.defaultValue || '');
+      executeWebIntent(actionId, {
+        inputValue: inputVal,
+        getPlayerPos: () => (cubeWorld?.player ? cubeWorld.player.position.toArray() : [0, 0, 7]),
+        getWorldCanvas: () => cubeWorld?.renderer?.domElement || null,
+        getInboundState: () => inboundIntentState,
+        setInboundShare: (sh) => { inboundIntentState.hasShare = true; inboundIntentState.share = sh; },
+        spawnIntentProp: (prop) => cubeWorld?.spawnIntentProp(prop),
+        sendAiToPhantom: (amt) => {
+          closeWorldDialog();
+          cubeWorld?.sendAiToIntent('intent-phantom', { amountSol: amt, autoLaunch: true });
+          showToast(`My AI → Phantom (${amt} SOL)`);
+        },
+        openConnectAi: () => $('btn-connect-ai')?.click(),
+        showToast,
+        triggerPwaInstall: async () => {
+          if (!deferredPwaPrompt) return null;
+          const p = deferredPwaPrompt;
+          deferredPwaPrompt = null;
+          p.prompt();
+          const choice = await p.userChoice.catch(() => ({ outcome: 'dismissed' }));
+          return choice?.outcome === 'accepted' ? 'Installed tunl.ac PWA!' : 'Install dismissed.';
+        },
+      }).then((res) => {
+        cubeWorld?.markIntentVisited?.(npc.id);
+        updateStoryHud();
+        if (res?.message) showToast(res.message, !res.ok);
+      });
+    };
+
+    // Minimal one-red-button fallback (no complex greeting, badges, API strings, inputs, or multi-action menus)
     const openIntentNpcDialogUI = (npc, opts = {}) => {
-      if (!dialogEl || !npc) return;
+      if (!npc) return;
+      if (opts.autoActionId) {
+        fireIntentNpcDirect(npc, { actionId: opts.autoActionId, prefillInput: opts.prefillInput });
+      }
+      if (!dialogEl) return;
+      dialogEl.classList.add('intent-minimal');
       const speakerEl = $('world-dialog-speaker');
       if (speakerEl) {
         speakerEl.replaceChildren();
-        const ic = document.createElement('span');
-        ic.className = 'dialog-speaker-ic';
-        ic.style.color = npc.color;
-        ic.innerHTML = iconSvgMarkup(npc.icon || 'sparkle', { size: 17 });
         const nm = document.createElement('span');
-        nm.textContent = npc.name || '';
-        speakerEl.append(ic, nm);
+        nm.textContent = npc.name || 'Intent';
+        speakerEl.append(nm);
       }
-      $('world-dialog-text').textContent = opts.introNote || npc.greeting || '';
+      $('world-dialog-text').textContent = '';
       const box = $('world-dialog-choices');
       box.replaceChildren();
 
-      const meta = document.createElement('div');
-      meta.className = 'world-dialog-meta';
-      const cat = document.createElement('span');
-      cat.className = 'world-dialog-badge';
-      cat.style.borderColor = npc.color;
-      cat.style.color = npc.color;
-      cat.textContent = npc.category || 'WEB INTENT';
-      const api = document.createElement('span');
-      api.className = 'world-dialog-api mono';
-      api.textContent = npc.api || '';
-      meta.append(cat, api);
-      box.appendChild(meta);
-
-      let inputEl = null;
-      if (npc.input) {
-        inputEl = document.createElement('input');
-        inputEl.type = 'text';
-        inputEl.className = 'world-dialog-input';
-        inputEl.placeholder = npc.input.placeholder || '';
-        inputEl.value = opts.prefillInput !== undefined && opts.prefillInput !== null
-          ? String(opts.prefillInput)
-          : (npc.input.defaultValue || '');
-        inputEl.maxLength = 240;
-        box.appendChild(inputEl);
-      }
-
-      const resultEl = document.createElement('div');
-      resultEl.className = 'world-dialog-result hidden';
-      const nextHintEl = document.createElement('div');
-      nextHintEl.className = 'world-dialog-story-next hidden';
-
-      const runAction = (actionId) => {
-        const promise = executeWebIntent(actionId, {
-          inputValue: inputEl ? inputEl.value : '',
-          getPlayerPos: () => (cubeWorld?.player ? cubeWorld.player.position.toArray() : [0, 0, 7]),
-          getWorldCanvas: () => cubeWorld?.renderer?.domElement || null,
-          getInboundState: () => inboundIntentState,
-          setInboundShare: (sh) => { inboundIntentState.hasShare = true; inboundIntentState.share = sh; },
-          spawnIntentProp: (prop) => cubeWorld?.spawnIntentProp(prop),
-          sendAiToPhantom: (amt) => {
-            closeWorldDialog();
-            cubeWorld?.sendAiToIntent('intent-phantom', { amountSol: amt, autoLaunch: true });
-            showToast(`My AI is walking to Phantom for ${amt} SOL...`);
-          },
-          openConnectAi: () => $('btn-connect-ai')?.click(),
-          showToast,
-          triggerPwaInstall: async () => {
-            if (!deferredPwaPrompt) return null;
-            const p = deferredPwaPrompt;
-            deferredPwaPrompt = null;
-            p.prompt();
-            const choice = await p.userChoice.catch(() => ({ outcome: 'dismissed' }));
-            return choice?.outcome === 'accepted' ? 'Installed tunl.ac PWA with App Shortcuts!' : 'Install prompt dismissed.';
-          },
-        });
-        promise.then((res) => {
-          if (!res) return;
-          resultEl.textContent = res.message || '';
-          resultEl.classList.remove('hidden', 'ok', 'warn');
-          resultEl.classList.add(res.ok ? 'ok' : 'warn');
-          const prog = cubeWorld?.markIntentVisited?.(npc.id);
-          updateStoryHud();
-          if (prog?.currentNpc) {
-            nextHintEl.textContent = `★ Follow the golden beacon to ${prog.currentNpc.name} (${prog.currentNpc.shortLabel}) · ${prog.completed}/${prog.total}`;
-            nextHintEl.classList.remove('hidden');
-          }
-        });
+      const redBtn = document.createElement('button');
+      redBtn.type = 'button';
+      redBtn.className = 'world-red-btn hot';
+      redBtn.setAttribute('aria-label', npc.name || 'Run intent');
+      redBtn.title = npc.name || 'Run intent';
+      const ic = document.createElement('span');
+      ic.className = 'interact-ic';
+      ic.innerHTML = iconSvgMarkup(npc.icon || 'bolt', { size: 24 });
+      redBtn.appendChild(ic);
+      redBtn.onclick = () => {
+        closeWorldDialog();
+        fireIntentNpcDirect(npc, { actionId: opts.autoActionId || npc.actions?.[0]?.id, prefillInput: opts.prefillInput });
       };
-
-      for (const act of npc.actions || []) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'world-dialog-choice intent-action';
-        btn.style.borderColor = `${npc.color}80`;
-        btn.textContent = `↗ ${act.label}`;
-        btn.onclick = () => runAction(act.id);
-        box.appendChild(btn);
-      }
-
-      box.append(resultEl, nextHintEl);
-
-      const doneBtn = document.createElement('button');
-      doneBtn.type = 'button';
-      doneBtn.className = 'world-dialog-choice';
-      doneBtn.textContent = 'Continue Along Village Path';
-      doneBtn.onclick = closeWorldDialog;
-      box.appendChild(doneBtn);
+      box.appendChild(redBtn);
 
       dialogEl.classList.remove('hidden');
       syncAutoPause();
-
-      if (opts.autoActionId) {
-        runAction(opts.autoActionId);
-      }
     };
 
     const autoPilotBtn = $('world-autopilot');
@@ -5108,8 +4993,104 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       });
     }
 
+    const actionDockEl = $('world-action-dock');
     const interactBtn = $('world-interact');
+    const interactIconEl = $('world-interact-icon');
+    if (interactIconEl) {
+      interactIconEl.innerHTML = iconSvgMarkup('bolt', { size: 24 });
+    }
+    actionDockEl?.classList.remove('hidden');
     interactBtn?.addEventListener('click', () => cubeWorld?.triggerActiveInteraction());
+
+    // Dedicated One-Tap Supabase Sync Button (persists live player/world snapshot to Supabase)
+    const supabaseBtn = $('world-supabase');
+    const supabaseCountEl = $('world-supabase-count');
+    let supabaseSending = false;
+    const renderSupabaseCount = (n) => {
+      if (!supabaseCountEl) return;
+      const num = Number(n || 0);
+      if (num > 0) {
+        supabaseCountEl.textContent = num > 999 ? '999+' : String(num);
+        supabaseCountEl.classList.remove('hidden');
+      } else {
+        supabaseCountEl.classList.add('hidden');
+      }
+    };
+    const sendDataToSupabase = async () => {
+      if (supabaseSending || !cubeWorld) return;
+      supabaseSending = true;
+      supabaseBtn?.classList.add('sending');
+      supabaseBtn?.classList.remove('ok');
+      try {
+        const pos = cubeWorld.player?.position;
+        const near = cubeWorld.getNearestIntentNpc?.()?.npc?.spec || null;
+        const playerId = String(cubeWorld.playerId || 'explorer').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'explorer';
+        const playerName = ($('chat-name')?.value?.trim() || cubeWorld.playerName || 'Explorer').slice(0, 32);
+        const payload = {
+          x: pos ? Number(pos.x.toFixed(2)) : 0,
+          y: pos ? Number(pos.y.toFixed(2)) : 0,
+          z: pos ? Number(pos.z.toFixed(2)) : 7,
+          yaw: cubeWorld.player ? Number((cubeWorld.player.yaw || 0).toFixed(2)) : 0,
+          intent: lastTriggeredIntentId || near?.id || 'village',
+          visited: cubeWorld.visitedIntents ? cubeWorld.visitedIntents.size : 0,
+          autoDrive: Boolean(cubeWorld.autoDrive),
+          ts: Date.now(),
+        };
+        const ops = [
+          { op: 'inc_world', key: 'supabase_button_pings', value: 1 },
+          { op: 'set_world', key: 'last_supabase_push', value: payload },
+          { op: 'set_flag', key: 'last_supabase_sync', value: payload },
+          { op: 'add_score', value: 10 },
+        ];
+        const res = await fetch(`${DEFAULT_COORD_API_BASE.replace(/\/+$/, '')}/v1/world/state`, {
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Content-Type': 'application/json',
+            apikey: COORD_ANON_KEY,
+            Authorization: `Bearer ${COORD_ANON_KEY}`,
+          },
+          body: JSON.stringify({ playerId, playerName, ops }),
+          cache: 'no-store',
+          signal: AbortSignal.timeout(6000),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) {
+          throw new Error(data?.error || `Supabase HTTP ${res.status}`);
+        }
+        if (worldState) {
+          if (data.player) {
+            worldState.score = Number(data.player.score || worldState.score);
+            worldState.coins = Number(data.player.coins || worldState.coins);
+            worldState.flags = { ...(data.player.flags || worldState.flags) };
+          }
+          if (data.world && typeof data.world === 'object') {
+            worldState.world = { ...worldState.world, ...data.world };
+          }
+          if (Array.isArray(data.leaderboard)) worldState.leaderboard = data.leaderboard;
+          worldState._saveLocal?.();
+          worldState.onChange?.(worldState.snapshot());
+          worldState.transport?.send?.({
+            kind: 'world_state_sync',
+            world: {
+              supabase_button_pings: data.world?.supabase_button_pings,
+              last_supabase_push: data.world?.last_supabase_push || payload,
+            },
+          });
+        }
+        const count = Number(data.world?.supabase_button_pings || 1);
+        renderSupabaseCount(count);
+        supabaseBtn?.classList.add('ok');
+        setTimeout(() => supabaseBtn?.classList.remove('ok'), 900);
+        showToast(`Sent to Supabase (#${count})`);
+      } catch (err) {
+        showToast(`Supabase sync failed: ${err?.message || 'offline'}`, true);
+      } finally {
+        supabaseSending = false;
+        supabaseBtn?.classList.remove('sending');
+      }
+    };
+    supabaseBtn?.addEventListener('click', sendDataToSupabase);
 
     const timeBtn = $('world-time');
     const timeLabel = $('world-time-label');
@@ -5145,18 +5126,18 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       },
       onInteractPrompt(prompt) {
         if (!interactBtn) return;
+        const icWrap = $('world-interact-icon');
         if (!prompt) {
-          interactBtn.classList.add('hidden');
+          if (icWrap) icWrap.innerHTML = iconSvgMarkup('bolt', { size: 24 });
+          interactBtn.classList.remove('hot');
+          interactBtn.setAttribute('aria-label', 'Run intent');
+          interactBtn.title = 'Run intent (E)';
         } else {
-          const icWrap = $('world-interact-icon');
-          if (icWrap) {
-            icWrap.style.color = prompt.color || '#38bdf8';
-            icWrap.innerHTML = iconSvgMarkup(prompt.icon || 'chat', { size: 18 });
-          }
-          $('world-interact-label').textContent = prompt.label || 'Interact';
-          interactBtn.setAttribute('aria-label', prompt.label || 'Talk');
-          interactBtn.title = prompt.label || 'Talk';
-          interactBtn.classList.remove('hidden');
+          if (icWrap) icWrap.innerHTML = iconSvgMarkup(prompt.icon || 'bolt', { size: 24 });
+          $('world-interact-label').textContent = prompt.label || 'Run intent';
+          interactBtn.setAttribute('aria-label', prompt.label || 'Run intent');
+          interactBtn.title = prompt.label || 'Run intent';
+          interactBtn.classList.toggle('hot', Boolean(prompt.inRange));
         }
       },
       onBehaviorEvent(ev) {
@@ -5168,27 +5149,16 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
             return;
           }
           if (ev.npc?.isPlaygamaHub) {
-            openPlaygamaHubDialogUI(ev.npc);
+            shufflePlaygamaSubFrame();
             return;
           }
           const isPh = ev.npc?.id === 'intent-phantom';
           openIntentNpcDialogUI(ev.npc, {
             prefillInput: isPh ? (ev.amountSol ?? 0.1) : undefined,
-            introNote: isPh
-              ? `My AI walked up to Phantom! Launching Phantom for ${ev.amountSol ?? 0.1} SOL → 4q2b…x9w3 (or tap below if your browser prompts).`
-              : `My AI walked up to ${ev.npc?.name || 'the villager'}! Choose an intent action below.`,
             autoActionId: isPh && ev.autoLaunch ? 'phantom_send_custom' : null,
           });
         } else if (ev.kind === 'intent_dialog') {
-          if (ev.npc?.isPlaygama && ev.npc?.playgamaSlug) {
-            openPlaygamaSubFrame({ slug: ev.npc.playgamaSlug, title: ev.npc.name });
-            return;
-          }
-          if (ev.npc?.isPlaygamaHub) {
-            openPlaygamaHubDialogUI(ev.npc);
-            return;
-          }
-          openIntentNpcDialogUI(ev.npc);
+          fireIntentNpcDirect(ev.npc);
         } else if (ev.kind === 'dialog') {
           openWorldDialog(ev);
         } else if (ev.kind === 'dialog_reply') {
@@ -5237,10 +5207,16 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     worldState = new WorldStateStore({
       playerId: cubeWorld.playerId,
       playerName: $('chat-name')?.value?.trim() || 'Builder',
-      onChange() {
+      onChange(snap) {
         updateScoreBadge();
+        if (snap?.world?.supabase_button_pings) {
+          renderSupabaseCount(snap.world.supabase_button_pings);
+        }
       },
     });
+    if (worldState.world?.supabase_button_pings) {
+      renderSupabaseCount(worldState.world.supabase_button_pings);
+    }
     cubeWorld.stateStore = worldState;
     if (project) {
       project.onWorldStateSync = (msg) => worldState.receiveBroadcast(msg);
