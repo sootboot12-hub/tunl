@@ -185,6 +185,20 @@
         </div>
         <div id="world-subframe-stage" class="world-subframe-stage"></div>
       </section>
+      <aside id="world-corner-video-wrap" class="world-corner-video-wrap" aria-label="Continuous corner video">
+        <iframe id="world-corner-video" src="./video-embed/" title="tunl.ac live video loop" allow="autoplay; fullscreen" loading="eager"></iframe>
+        <div class="world-corner-video-controls">
+          <button type="button" id="world-corner-video-expand" class="corner-vid-btn" aria-label="Expand video" title="Expand / shrink">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+          </button>
+          <button type="button" id="world-corner-video-min" class="corner-vid-btn" aria-label="Hide video" title="Hide video">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </aside>
+      <button type="button" id="world-corner-video-reopen" class="hud-pill world-corner-video-reopen hidden" aria-label="Show corner video" title="Show live video">
+        <svg class="ic" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><polygon points="7,4 20,12 7,20"/></svg>
+      </button>
       <div id="world-minimap-wrap" class="world-minimap-wrap hidden" title="Click minimap to teleport · Press M to toggle">
         <canvas id="world-minimap" width="136" height="136"></canvas>
         <div id="world-coords" class="world-coords mono">0, 0</div>

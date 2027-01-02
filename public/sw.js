@@ -42,6 +42,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (
+    req.headers.has('range') ||
+    /\.(?:mp4|webm|m4v|mov)$/i.test(url.pathname) ||
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/mp/') ||
     url.pathname.startsWith('/a2a/') ||
@@ -73,7 +75,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res && res.ok && res.type === 'basic') {
+        if (res && res.status === 200 && res.type === 'basic') {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy));
         }

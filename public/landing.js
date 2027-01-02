@@ -4813,6 +4813,25 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       subFrameExpandBtn.innerHTML = expanded ? SHRINK_SVG : EXPAND_SVG;
     });
 
+    // Right-Corner Continuous Video Iframe Controls (expand/shrink + hide/reopen)
+    const cornerVidWrap = $('world-corner-video-wrap');
+    const cornerVidExpandBtn = $('world-corner-video-expand');
+    const cornerVidMinBtn = $('world-corner-video-min');
+    const cornerVidReopenBtn = $('world-corner-video-reopen');
+    cornerVidExpandBtn?.addEventListener('click', () => {
+      if (!cornerVidWrap) return;
+      const expanded = cornerVidWrap.classList.toggle('expanded');
+      cornerVidExpandBtn.innerHTML = expanded ? SHRINK_SVG : EXPAND_SVG;
+    });
+    cornerVidMinBtn?.addEventListener('click', () => {
+      cornerVidWrap?.classList.add('hidden');
+      cornerVidReopenBtn?.classList.remove('hidden');
+    });
+    cornerVidReopenBtn?.addEventListener('click', () => {
+      cornerVidReopenBtn?.classList.add('hidden');
+      cornerVidWrap?.classList.remove('hidden');
+    });
+
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
         if (subFrameEl && !subFrameEl.classList.contains('hidden')) {
