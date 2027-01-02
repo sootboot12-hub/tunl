@@ -77,7 +77,9 @@ export async function createCoordTask({
   hostSecret,
   apiBase = '',
   title,
+  prompt = '',
   description = '',
+  clientRequestId = '',
   assignee = null,
   priority = 'high',
   ownedPaths = [],
@@ -86,14 +88,26 @@ export async function createCoordTask({
   autoAssign = false,
 } = {}) {
   if (!coordCode || !hostSecret) return null;
+  const rawTitle = String(title || '').trim();
+  const rawPrompt = String(prompt || '').trim();
+  const fullPrompt = rawPrompt || (rawTitle.length > 160 ? rawTitle : '');
+  const shortTitle = rawTitle.slice(0, 160);
+  const baseDesc = String(description || '').trim();
+  let finalDesc = baseDesc;
+  if (fullPrompt && fullPrompt.length > 160 && !baseDesc.includes(fullPrompt)) {
+    finalDesc = baseDesc ? `${baseDesc}\n\n[Prompt]\n${fullPrompt}` : `[Prompt]\n${fullPrompt}`;
+  }
+  const reqId = String(clientRequestId || '').trim().slice(0, 128);
   const data = await coordFetch(`/v1/rooms/${encodeURIComponent(coordCode)}/tasks`, {
     method: 'POST',
     hostSecret,
     apiBase,
     body: {
-      title: String(title || '').trim().slice(0, 160),
-      description: String(description || '').trim().slice(0, 4000),
+      title: shortTitle,
+      description: finalDesc.slice(0, 4000),
       priority,
+      ...(fullPrompt ? { prompt: fullPrompt.slice(0, 4000) } : {}),
+      ...(reqId ? { client_request_id: reqId } : {}),
       ...(assignee ? { assignee } : {}),
       ...(ownedPaths.length ? { owned_paths: ownedPaths } : {}),
       ...(dependsOn.length ? { depends_on: dependsOn } : {}),

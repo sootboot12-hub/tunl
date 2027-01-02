@@ -1059,6 +1059,8 @@ export class WorldStateStore {
     this.world = {};
     this.leaderboard = [];
     this.transport = null;
+    this._mutationSeq = 0;
+    this._appliedMutationSeq = 0;
     this._loadLocal();
   }
 
@@ -1151,20 +1153,31 @@ export class WorldStateStore {
     this._saveLocal();
     this.onChange(this.snapshot());
 
+    const reqSeq = ++this._mutationSeq;
     const res = await this.api({ playerId: this.playerId, playerName: this.playerName, ops });
     if (res?.ok) {
-      if (res.player) {
-        this.score = Number(res.player.score || 0);
-        this.coins = Number(res.player.coins || 0);
-        this.inventory = { ...(res.player.inventory || {}) };
-        this.flags = { ...(res.player.flags || {}) };
+      const isFreshReply = reqSeq >= this._appliedMutationSeq;
+      if (isFreshReply) {
+        this._appliedMutationSeq = reqSeq;
+        if (res.player) {
+          this.score = Number(res.player.score || 0);
+          this.coins = Number(res.player.coins || 0);
+          this.inventory = { ...(res.player.inventory || {}) };
+          this.flags = { ...(res.player.flags || {}) };
+        }
+        if (res.world && typeof res.world === 'object') this.world = { ...res.world };
+        if (Array.isArray(res.leaderboard)) this.leaderboard = res.leaderboard;
+        this._saveLocal();
+        this.onChange(this.snapshot());
       }
-      if (res.world && typeof res.world === 'object') this.world = { ...res.world };
-      if (Array.isArray(res.leaderboard)) this.leaderboard = res.leaderboard;
-      this._saveLocal();
-      this.onChange(this.snapshot());
       if (Object.keys(sharedDelta).length > 0) {
-        this.transport?.send({ kind: 'world_state_sync', world: this.world });
+        const deltaPayload = {};
+        for (const k of Object.keys(sharedDelta)) {
+          deltaPayload[k] = (res.world && Object.prototype.hasOwnProperty.call(res.world, k))
+            ? res.world[k]
+            : sharedDelta[k];
+        }
+        this.transport?.send({ kind: 'world_state_sync', world: deltaPayload });
       }
     }
     return { ...this.snapshot(), persisted: Boolean(res?.persisted) };
@@ -1192,6 +1205,8 @@ export class WorldProject {
     onChange = () => {},
     onStatus = () => {},
     onSummaryChange = () => {},
+    onBatchStart = () => {},
+    onBatchEnd = () => {},
     store = worldStore,
     storage = globalThis.localStorage,
     initialFocus = [0, 0],
@@ -1200,6 +1215,8 @@ export class WorldProject {
     this.identity = identity;
     this.onChange = onChange;
     this.onSummaryChange = onSummaryChange;
+    this.onBatchStart = onBatchStart;
+    this.onBatchEnd = onBatchEnd;
     this.storage = storage;
     this.store = store;
     this.records = new Map();
@@ -1212,12 +1229,16 @@ export class WorldProject {
     this.online = false;
     this.closed = false;
     this.cursor = 0;
+    this.summaryCursor = 0;
     this.focus = {
       x: Number.isFinite(initialFocus?.[0]) ? initialFocus[0] : 0,
       z: Number.isFinite(initialFocus?.[1]) ? initialFocus[1] : 0,
     };
     this.radius = radius;
     this.loadedAreas = new Set();
+    this.areaCursors = new Map();
+    this.staleAreas = new Set();
+    this._lastSyncedArea = null;
     this.loading = null;
     this.queuedRefresh = null;
     this.reconcileTimer = null;
@@ -1236,8 +1257,10 @@ export class WorldProject {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return;
     this.focus = { x, z };
     const area = this._areaKey(x, z);
-    if (!this.loadedAreas.has(area)) {
+    if (!this.areaCursors.has(area)) {
       this.refresh({ x, z, fullRegion: true });
+    } else if (area !== this._lastSyncedArea || this.staleAreas.has(area)) {
+      this.refresh({ x, z, fullRegion: false });
     }
   }
 
@@ -1245,17 +1268,17 @@ export class WorldProject {
     const fx = Number.isFinite(x) ? x : this.focus.x;
     const fz = Number.isFinite(z) ? z : this.focus.z;
     const area = this._areaKey(fx, fz);
-    if (!this.loadedAreas.has(area)) {
-      await this.refresh({ x: fx, z: fz, fullRegion: true });
-    } else {
-      await this.refresh({ x: fx, z: fz, fullRegion: false });
-    }
+    const hasAreaCursor = this.areaCursors.has(area);
+    await this.refresh({ x: fx, z: fz, fullRegion: !hasAreaCursor });
   }
 
   handleEndpointChange() {
     if (this.closed) return;
     this.cursor = 0;
+    this.summaryCursor = 0;
     this.loadedAreas.clear();
+    this.areaCursors.clear();
+    this.staleAreas.clear();
     this.connect();
     this.refresh({ x: this.focus.x, z: this.focus.z, fullRegion: true, includeSummaries: true });
   }
@@ -1302,10 +1325,13 @@ export class WorldProject {
     const run = async (opts) => {
       const targetX = Number.isFinite(opts.x) ? opts.x : this.focus.x;
       const targetZ = Number.isFinite(opts.z) ? opts.z : this.focus.z;
-      let after = opts.fullRegion ? 0 : this.cursor;
+      const area = this._areaKey(targetX, targetZ);
+      const areaCursor = this.areaCursors.get(area) ?? 0;
+      let after = opts.fullRegion ? 0 : areaCursor;
       let pages = 0;
       let syncedCleanly = false;
-      const pendingKeysToFetch = [];
+      let areaLatestSeq = after;
+      const pendingLocalMovedKeys = [];
 
       while (!this.closed && pages < 25) {
         pages++;
@@ -1321,18 +1347,37 @@ export class WorldProject {
         syncedCleanly = true;
 
         let maxPageSeq = after;
-        for (const item of page.items) {
-          const itemSeq = Number.isSafeInteger(item?.seq) ? item.seq : 0;
-          if (itemSeq > maxPageSeq) maxPageSeq = itemSeq;
-          await this.accept(item, { authoritative: true, seq: itemSeq });
+        this.onBatchStart();
+        try {
+          for (const item of page.items) {
+            const itemSeq = Number.isSafeInteger(item?.seq) ? item.seq : 0;
+            if (itemSeq > maxPageSeq) maxPageSeq = itemSeq;
+            await this.accept(item, { authoritative: true, seq: itemSeq });
+          }
+        } finally {
+          this.onBatchEnd();
         }
 
         if (Array.isArray(page.otherChanged)) {
           for (const ch of page.otherChanged) {
             if (!ch?.pk || !ch?.builder || !ch?.id) continue;
             const k = keyOf(ch.pk, { builder: ch.builder, id: ch.id });
-            if (this.records.has(k)) {
-              pendingKeysToFetch.push({ pk: ch.pk, builder: ch.builder, id: ch.id });
+            const existing = this.records.get(k);
+            if (!existing) continue;
+            const inCurrentRadius =
+              Math.abs(existing.build.at[0] - targetX) <= this.radius &&
+              Math.abs(existing.build.at[1] - targetZ) <= this.radius;
+            const remoteArea = this._areaKey(existing.build.at[0], existing.build.at[1]);
+            if (inCurrentRadius || remoteArea === area) {
+              // Build was loaded in the current area and moved multiple hops away — reconcile immediately.
+              pendingLocalMovedKeys.push({ pk: ch.pk, builder: ch.builder, id: ch.id });
+              continue;
+            }
+            this.staleAreas.add(remoteArea);
+            const chSeq = Number.isSafeInteger(ch.seq) ? ch.seq : 0;
+            if (chSeq > 0 && this.areaCursors.has(remoteArea)) {
+              const cur = this.areaCursors.get(remoteArea);
+              if (cur >= chSeq) this.areaCursors.set(remoteArea, chSeq - 1);
             }
           }
         }
@@ -1344,26 +1389,37 @@ export class WorldProject {
             : Number.isSafeInteger(page.cursor)
               ? page.cursor
               : maxPageSeq;
+          if (latest > areaLatestSeq) areaLatestSeq = latest;
           if (latest > this.cursor) this.cursor = latest;
           break;
         }
         after = page.next;
+        areaLatestSeq = Math.max(areaLatestSeq, after);
         if (!opts.fullRegion && after > this.cursor) this.cursor = after;
       }
 
-      if (syncedCleanly && pendingKeysToFetch.length > 0 && !this.closed) {
-        for (const target of pendingKeysToFetch.slice(0, 32)) {
-          const single = await this.store(null, 0, target);
-          if (Array.isArray(single?.items)) {
-            for (const item of single.items) {
-              await this.accept(item, { authoritative: true, seq: item?.seq || 0 });
+      if (syncedCleanly && pendingLocalMovedKeys.length > 0 && !this.closed) {
+        this.onBatchStart();
+        try {
+          for (const target of pendingLocalMovedKeys.slice(0, 32)) {
+            const single = await this.store(null, 0, target);
+            if (Array.isArray(single?.items)) {
+              for (const item of single.items) {
+                await this.accept(item, { authoritative: true, seq: item?.seq || 0 });
+              }
             }
           }
+        } finally {
+          this.onBatchEnd();
         }
       }
 
       if (syncedCleanly && !this.closed) {
-        this.loadedAreas.add(this._areaKey(targetX, targetZ));
+        this.loadedAreas.add(area);
+        this.staleAreas.delete(area);
+        this._lastSyncedArea = area;
+        const prevCursor = this.areaCursors.get(area) ?? 0;
+        if (areaLatestSeq >= prevCursor) this.areaCursors.set(area, areaLatestSeq);
       }
 
       if (opts.includeSummaries && !this.closed) {
@@ -1388,24 +1444,45 @@ export class WorldProject {
   async refreshSummaries() {
     if (this.closed) return;
     try {
-      const page = await this.store(null, 0, { summary: true, limit: 100 });
-      if (this.closed || !page?.summary || !Array.isArray(page.items)) return;
+      let after = this.summaryCursor;
+      let pages = 0;
       let changed = false;
-      for (const s of page.items) {
-        if (!s?.pk || !s?.builder || !s?.id) continue;
-        const k = keyOf(s.pk, s);
-        const prev = this.summaries.get(k);
-        if (!prev || prev.revision < s.revision) {
-          this.summaries.set(k, {
-            pk: s.pk,
-            builder: s.builder,
-            id: s.id,
-            title: s.title || s.id,
-            at: Array.isArray(s.at) ? s.at : [0, 0],
-            revision: s.revision,
-            removed: s.removed === true,
-          });
-          changed = true;
+      while (!this.closed && pages < 25) {
+        pages++;
+        const page = await this.store(null, after, { summary: true, limit: 100 });
+        if (this.closed || !page?.summary || !Array.isArray(page.items)) break;
+        let maxPageSeq = after;
+        for (const s of page.items) {
+          const sSeq = Number.isSafeInteger(s?.seq) ? s.seq : 0;
+          if (sSeq > maxPageSeq) maxPageSeq = sSeq;
+          if (!s?.pk || !s?.builder || !s?.id) continue;
+          const k = keyOf(s.pk, s);
+          const prev = this.summaries.get(k);
+          if (!prev || prev.revision < s.revision) {
+            this.summaries.set(k, {
+              pk: s.pk,
+              builder: s.builder,
+              id: s.id,
+              title: s.title || s.id,
+              at: Array.isArray(s.at) ? s.at : [0, 0],
+              revision: s.revision,
+              removed: s.removed === true,
+            });
+            changed = true;
+          }
+        }
+        const hasNext = Number.isSafeInteger(page.next) && page.next > after;
+        if (hasNext) {
+          after = page.next;
+          this.summaryCursor = Math.max(this.summaryCursor, after);
+        } else {
+          const latest = Number.isSafeInteger(page.latestSeq)
+            ? page.latestSeq
+            : Number.isSafeInteger(page.cursor)
+              ? page.cursor
+              : maxPageSeq;
+          this.summaryCursor = Math.max(this.summaryCursor, latest);
+          break;
         }
       }
       if (changed) this.onSummaryChange();
@@ -1421,6 +1498,8 @@ export class WorldProject {
   }
 
   save() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
     try {
       const packets = [];
       let total = 0;
@@ -1711,41 +1790,82 @@ export class WorldProject {
     return { cleared };
   }
 
-  snapshot(builder, { x = 0, z = 0, detail = false, offset = 0 } = {}) {
+  _getCachedBounds(build) {
+    if (!this._boundsCache) this._boundsCache = new WeakMap();
+    if (!this._boundsCache.has(build)) {
+      this._boundsCache.set(build, computeBuildBounds(build));
+    }
+    return this._boundsCache.get(build);
+  }
+
+  _rankedRecords(builder, x = 0, z = 0) {
     const all = [];
     for (const rec of this.records.values()) {
       const { build, packet } = rec;
       const mine = packet.pk === this.identity.publicKeyB64 && builder === build.builder;
       if (build.removed && !mine) continue;
-      const { objects, groups, prefabs, terrain, behaviors, vehicles, npcs, scripts, opId, ...meta } = build;
-      all.push({
-        ...meta,
-        owner: packet.pk,
-        mine,
-        count: objects.length,
-        expandedPrimitives: countExpandedPrimitives(build),
-        ...(terrain?.length ? { terrainCount: terrain.length } : {}),
-        ...(behaviors?.length ? { behaviorsCount: behaviors.length } : {}),
-        ...(vehicles?.length ? { vehiclesCount: vehicles.length } : {}),
-        ...(npcs?.length ? { npcsCount: npcs.length } : {}),
-        ...(scripts?.length ? { scriptsCount: scripts.length } : {}),
-        bounds: computeBuildBounds(build),
-        ...(detail ? {
-          objects,
-          ...(groups ? { groups } : {}),
-          ...(prefabs ? { prefabs } : {}),
-          ...(terrain ? { terrain } : {}),
-          ...(behaviors ? { behaviors } : {}),
-          ...(vehicles ? { vehicles } : {}),
-          ...(npcs ? { npcs } : {}),
-          ...(scripts ? { scripts } : {}),
-        } : {}),
-      });
+      const d = Math.hypot(build.at[0] - x, build.at[1] - z);
+      all.push({ rec, build, pk: packet.pk, mine, dist: d, sortKey: keyOf(packet.pk, build) });
     }
-    const dist = (b) => Math.hypot(b.at[0] - x, b.at[1] - z);
-    all.sort((a, b) => dist(a) - dist(b) || keyOf(a.owner, a).localeCompare(keyOf(b.owner, b)));
+    all.sort((a, b) => a.dist - b.dist || a.sortKey.localeCompare(b.sortKey));
+    return all;
+  }
+
+  _formatSnapshotEntry(entry, { detail = false, ownerAlias = null } = {}) {
+    const { build, pk, mine } = entry;
+    const { objects, groups, prefabs, terrain, behaviors, vehicles, npcs, scripts, opId, ...meta } = build;
+    return {
+      ...meta,
+      ...(ownerAlias !== null ? (ownerAlias ? { ownerAlias } : {}) : { owner: pk }),
+      mine,
+      count: objects.length,
+      expandedPrimitives: countExpandedPrimitives(build),
+      ...(terrain?.length ? { terrainCount: terrain.length } : {}),
+      ...(behaviors?.length ? { behaviorsCount: behaviors.length } : {}),
+      ...(vehicles?.length ? { vehiclesCount: vehicles.length } : {}),
+      ...(npcs?.length ? { npcsCount: npcs.length } : {}),
+      ...(scripts?.length ? { scriptsCount: scripts.length } : {}),
+      bounds: this._getCachedBounds(build),
+      ...(detail ? {
+        objects,
+        ...(groups ? { groups } : {}),
+        ...(prefabs ? { prefabs } : {}),
+        ...(terrain ? { terrain } : {}),
+        ...(behaviors ? { behaviors } : {}),
+        ...(vehicles ? { vehicles } : {}),
+        ...(npcs ? { npcs } : {}),
+        ...(scripts ? { scripts } : {}),
+      } : {}),
+    };
+  }
+
+  contextSnapshot(builder, { x = 0, z = 0, detailLimit = 6, summaryLimit = 24 } = {}) {
+    const ranked = this._rankedRecords(builder, x, z);
+    const aliases = new Map();
+    let nextAlias = 1;
+    const aliasFor = (entry) => {
+      if (entry.mine) return '';
+      let a = aliases.get(entry.pk);
+      if (!a) {
+        a = 'o' + nextAlias++;
+        aliases.set(entry.pk, a);
+      }
+      return a;
+    };
+    const nearbyDetailed = ranked.slice(0, detailLimit).map((e) =>
+      this._formatSnapshotEntry(e, { detail: true, ownerAlias: aliasFor(e) }),
+    );
+    const nearbySummaries = ranked.slice(detailLimit, detailLimit + summaryLimit).map((e) =>
+      this._formatSnapshotEntry(e, { detail: false, ownerAlias: aliasFor(e) }),
+    );
+    return { nearbyDetailed, nearbySummaries, total: ranked.length };
+  }
+
+  snapshot(builder, { x = 0, z = 0, detail = false, offset = 0 } = {}) {
+    const ranked = this._rankedRecords(builder, x, z);
     const start = Math.max(0, Math.trunc(Number(offset) || 0));
-    const builds = all.slice(start, start + (detail ? 6 : 100));
+    const slice = ranked.slice(start, start + (detail ? 6 : 100));
+    const builds = slice.map((e) => this._formatSnapshotEntry(e, { detail }));
 
     const unsavedDrafts = [];
     for (const draft of this.drafts.values()) {
@@ -1778,8 +1898,8 @@ export class WorldProject {
       world: WORLD,
       online: this.online,
       builds,
-      total: all.length,
-      next: start + builds.length < all.length ? start + builds.length : null,
+      total: ranked.length,
+      next: start + builds.length < ranked.length ? start + builds.length : null,
       ...(unsavedDrafts.length ? { unsavedDrafts } : {}),
       ...(activePreviews.length ? { previews: activePreviews } : {}),
     };

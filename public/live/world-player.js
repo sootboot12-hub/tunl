@@ -5,16 +5,28 @@ const limit = (n,lo,hi) => Math.max(lo,Math.min(hi,n));
 const palette = ['#22d3ee','#fbbf24','#a78bfa','#34d399','#f472b6','#fb7185','#60a5fa'];
 
 export function playerProfile() {
-  let id, view;
+  let id, sessionId, view;
   try {
-    id = sessionStorage.getItem('tunl_player_v1');
+    id = localStorage.getItem('tunl_player_profile_v1');
+    if (!/^[0-9a-f]{24}$/.test(id || '')) {
+      const legacy = sessionStorage.getItem('tunl_player_v1');
+      if (/^[0-9a-f]{24}$/.test(legacy || '')) {
+        id = legacy;
+        localStorage.setItem('tunl_player_profile_v1', id);
+      }
+    }
+    sessionId = sessionStorage.getItem('tunl_player_session_v1');
     view = localStorage.getItem('tunl_camera_v1');
   } catch {}
   if (!/^[0-9a-f]{24}$/.test(id || '')) {
     id = Array.from(crypto.getRandomValues(new Uint8Array(12)), b=>b.toString(16).padStart(2,'0')).join('');
-    try { sessionStorage.setItem('tunl_player_v1',id); } catch {}
+    try { localStorage.setItem('tunl_player_profile_v1', id); } catch {}
   }
-  return {id, color:palette[parseInt(id.slice(0,4),16) % palette.length], first:view === 'first'};
+  if (!/^[0-9a-f]{24}$/.test(sessionId || '')) {
+    sessionId = Array.from(crypto.getRandomValues(new Uint8Array(12)), b=>b.toString(16).padStart(2,'0')).join('');
+    try { sessionStorage.setItem('tunl_player_session_v1', sessionId); } catch {}
+  }
+  return {id, sessionId, color:palette[parseInt(id.slice(0,4),16) % palette.length], first:view === 'first'};
 }
 
 // Shared geometry and materials for all nearby players. Mesh transforms and joints
