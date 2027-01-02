@@ -1090,49 +1090,11 @@ body.onboarding-mode #btn-float-chat {
   transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* Reserve the bottom rows for games so the entire map above them stays playable. */
-body {
-  --home-tile: clamp(44px, calc((100vw - 48px) / 6), 68px);
-  --home-rows: calc(2 * var(--home-tile) + 6px);
-  --home-height: calc(var(--home-rows) + 15px + env(safe-area-inset-bottom));
-}
-@media (max-height: 500px) {
-  body { --home-tile: 46px; --home-rows: var(--home-tile); }
-}
-body.onboarding-mode .game-stage { height: calc(100% - var(--home-height)); }
-body.onboarding-mode :is(.world-dialog-card, .world-interact-pill, .world-action-dock) { bottom: calc(var(--home-height) + 10px); }
-body.onboarding-mode .world-vehicle-pill { bottom: calc(var(--home-height) + 56px); }
-.onboard-gate {
-  position: fixed;
-  inset: auto 0 0;
-  height: var(--home-height);
-  padding: 7px max(8px, env(safe-area-inset-right)) calc(7px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
-  border-top: 1px solid #ffffff1c;
-  background: #0d0c14;
-  pointer-events: auto;
-  transition: opacity 220ms ease, transform 220ms ease;
-}
-.onboard-gate.is-exiting {
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(12px);
-}
-.more-games {
-  --tile: var(--home-tile);
-  display: grid;
-  grid-template-columns: repeat(auto-fit, var(--tile));
-  grid-auto-rows: var(--tile);
-  justify-content: center;
-  gap: 6px;
-  height: var(--home-rows);
-  overflow: hidden auto;
-  overscroll-behavior: contain;
-  scroll-snap-type: y proximity;
-  scrollbar-width: none;
-}
-.more-games::-webkit-scrollbar { display: none; }
-.more-games .pg-tile { position: relative; width: var(--tile); }
-.more-games .pg-tile > .t-badge { --diameter: clamp(16px, calc(var(--tile) * .32), 21px); }
+/* Fullscreen 3D world — no bottom game bar; all games & intents open in-app or as an iframe from the red button. */
+body.onboarding-mode .game-stage { height: 100%; }
+body.onboarding-mode :is(.world-dialog-card, .world-interact-pill, .world-action-dock) { bottom: max(24px, calc(env(safe-area-inset-bottom, 12px) + 16px)); }
+body.onboarding-mode .world-vehicle-pill { bottom: max(92px, calc(env(safe-area-inset-bottom, 12px) + 84px)); }
+.onboard-gate { display: none !important; }
 .onboard-cta {
   display: none;
   cursor: pointer;
@@ -2501,6 +2463,59 @@ body.kb-open .world-autopilot-pill { display: none; }
 .subframe-btn:hover {
   background: rgba(171, 159, 242, 0.25);
   border-color: rgba(171, 159, 242, 0.6);
+}
+.world-subframe-drawer {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(11, 14, 24, 0.98);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  max-height: 196px;
+  overflow-y: auto;
+}
+.world-subframe-drawer.hidden { display: none; }
+.world-subframe-search {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(0, 0, 0, 0.45);
+  color: #f8fafc;
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+.world-subframe-search:focus { border-color: #ef4444; }
+.world-subframe-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 6px;
+}
+.world-subframe-game-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.world-subframe-game-btn:hover {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.65);
 }
 .world-subframe-stage {
   position: relative;

@@ -82,7 +82,7 @@ export function iconSvgMarkup(iconKey, { size = 16, cls = 'ic' } = {}) {
 }
 
 export const PLAYGAMA_ARCADE_GAMES = Object.freeze([
-  { id: 'pg-sniper-arena', slug: 'sniper-arena', icon: 'crosshair', name: 'Sniper Arena', shortLabel: 'Sniper', color: '#f97316', playStyle: 'dash', home: [-4.8, 4.4], desc: 'Sharpshooter arena — talk to me to pop Sniper Arena open in a sub-frame!' },
+  { id: 'pg-sniper-arena', slug: 'sniper-arena', icon: 'crosshair', name: 'Sniper Arena', shortLabel: 'Sniper', color: '#f97316', playStyle: 'dash', home: [-3.4, 3.2], desc: 'Sharpshooter arena — tap the red button to play in an iframe!' },
   { id: 'pg-mr-racer', slug: 'mr-racer-car-racing', icon: 'car', name: 'MR RACER', shortLabel: 'Racer', color: '#ef4444', playStyle: 'dash', home: [-7.6, 6.8], desc: 'High-speed street racing right inside a live sub-frame!' },
   { id: 'pg-mine-3d', slug: 'mine-survival-creative', icon: 'cube', name: 'Mine 3D', shortLabel: 'Mine 3D', color: '#22c55e', playStyle: 'hop', home: [7.6, 6.8], desc: 'Survival & creative block crafting — talk to play in-world!' },
   { id: 'pg-barry-parkour', slug: 'barry-prison-parkour-escape', icon: 'gamepad', name: 'Barry Parkour', shortLabel: 'Parkour', color: '#ec4899', playStyle: 'hop', home: [-5.2, 11.2], desc: 'Obby parkour escape — jump right into the sub-frame!' },
@@ -890,20 +890,20 @@ export async function executeWebIntent(actionId, ctx = {}) {
         return { ok: true, message: 'File sharing unsupported on this browser — downloaded tunl-open-world.png!' };
       }
 
-      case 'maps_geo': {
-        const q = inputVal || '35.6762,139.6503';
-        const isCoords = /^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(q);
-        const geoUri = isCoords
-          ? `geo:${q.replace(/\s+/g, '')}?q=${encodeURIComponent(q.replace(/\s+/g, ''))}(Tunl%20Pin)`
-          : `geo:0,0?q=${encodeURIComponent(q)}`;
+      case 'maps_geo':
+      case 'maps_google': {
+        const q = (inputVal || '35.6762,139.6503').trim();
+        const m = q.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
+        const lat = m ? Math.max(-85, Math.min(85, Number(m[1]))) : 35.6762;
+        const lon = m ? Math.max(-180, Math.min(180, Number(m[2]))) : 139.6503;
+        const d = 0.04;
+        const embedUrl = `https://www.openstreetmap.org/export/embed.html?bbox=${(lon - d).toFixed(4)}%2C${(lat - d).toFixed(4)}%2C${(lon + d).toFixed(4)}%2C${(lat + d).toFixed(4)}&layer=mapnik&marker=${lat.toFixed(4)}%2C${lon.toFixed(4)}`;
+        if (ctx.openInAppEmbed?.({ url: embedUrl, title: `Map · ${lat.toFixed(3)}, ${lon.toFixed(3)}` })) {
+          return { ok: true, message: 'Opened live Map iframe inside tunl.ac!' };
+        }
+        const geoUri = `geo:${lat},${lon}?q=${lat},${lon}(Tunl%20Pin)`;
         triggerHiddenAnchor(geoUri);
         return { ok: true, message: `Fired ${geoUri}` };
-      }
-
-      case 'maps_google': {
-        const q = encodeURIComponent(inputVal || '35.6762,139.6503');
-        window.open(`https://maps.google.com/?q=${q}`, '_blank', 'noopener,noreferrer');
-        return { ok: true, message: 'Opened Google Maps navigation link.' };
       }
 
       case 'maps_apple': {

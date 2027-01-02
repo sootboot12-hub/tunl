@@ -220,10 +220,11 @@ export class SharedCubeWorld {
     this.autoTapTargetId = null;
     this._autoStuckTime = 0;
     this.autoTourRoute = [
-      'intent-camera', 'intent-share', 'intent-phantom', 'intent-files',
-      'pg-sniper-arena', 'intent-contacts', 'intent-clipboard', 'intent-gps-wake',
-      'intent-passkey', 'intent-media', 'intent-share-target', 'intent-shortcuts',
-      'intent-webmcp', 'pg-mine-3d', 'pg-arcade-hub', 'pg-mr-racer',
+      'pg-sniper-arena', 'intent-camera', 'intent-phantom', 'pg-mr-racer',
+      'intent-share', 'pg-mine-3d', 'intent-files', 'pg-barry-parkour',
+      'intent-contacts', 'pg-steal-egg', 'intent-clipboard', 'pg-arcade-hub',
+      'intent-gps-wake', 'pg-popping-candies', 'intent-maps', 'pg-block-blast',
+      'intent-passkey', 'pg-cube-ragdoll',
     ];
     this.visitedIntents = new Set();
     this.storyTargetNpcId = 'intent-camera';

@@ -104,13 +104,16 @@ for (const game of hostedGames) {
           </a>`);
 }
 
-function updateSection(file, indent, content) {
+function updateSection(file, indent, content, { optional = false } = {}) {
   const source = read(file);
   const start = indent + '<!-- hosted-games:start -->';
   const end = indent + '<!-- hosted-games:end -->';
   const a = source.indexOf(start);
   const b = source.indexOf(end);
-  if (a < 0 || b <= a) throw new Error(`Missing catalog markers in ${file}`);
+  if (a < 0 || b <= a) {
+    if (optional) return;
+    throw new Error(`Missing catalog markers in ${file}`);
+  }
   writeFileSync(file, [source.slice(0, a + start.length), ...content, source.slice(b)].join('\n'));
 }
 
@@ -119,7 +122,7 @@ for (const [slug, html] of pages) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(`${dir}/index.html`, html);
 }
-updateSection('public/index.html', '          ', links);
+updateSection('public/index.html', '          ', links, { optional: true });
 if (sniperMeta) {
   const home = read('public/index.html');
   const next = home.replace(

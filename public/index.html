@@ -172,6 +172,9 @@
             <strong id="world-subframe-title">Playgama</strong>
           </div>
           <div class="world-subframe-actions">
+            <button type="button" id="world-subframe-browse" class="icon-btn sm" aria-label="Browse all games" title="All games">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            </button>
             <button type="button" id="world-subframe-shuffle" class="icon-btn sm" aria-label="Shuffle game" title="Shuffle game">
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
             </button>
@@ -182,6 +185,10 @@
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </button>
           </div>
+        </div>
+        <div id="world-subframe-drawer" class="world-subframe-drawer hidden">
+          <input type="search" id="world-subframe-search" class="world-subframe-search" placeholder="Search 3,300+ games..." maxlength="60" />
+          <div id="world-subframe-grid" class="world-subframe-grid"></div>
         </div>
         <div id="world-subframe-stage" class="world-subframe-stage"></div>
       </section>
@@ -231,26 +238,6 @@
             <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </a>
         </div>
-      </div>
-
-      <!-- Show games immediately on the map. The first links work while the library loads. -->
-      <div id="onboarding-gate" class="onboard-gate hidden">
-        <nav class="more-games" data-game-row="fixed" aria-label="Play games">
-          <!-- hosted-games:start -->
-          <a class="pg-tile" data-game="sniper-arena" data-embed="https://playgama.com/export/game/sniper-arena" data-external="https://playgama.com/game/sniper-arena" data-title="Sniper Arena" data-icon="https://static.playgama.com/p-img/pg/sniper-arena/icon/8c773ce78aec4da79ff840800b7bc55e?width=448" data-screen="https://static.playgama.com/p-img/pg/sniper-arena/screenshot/0a149dd07b590e4434e5a234462f4fb1?width=448" href="./play/sniper-arena/" aria-label="Play Sniper Arena">
-            <img src="https://static.playgama.com/p-img/pg/sniper-arena/icon/8c773ce78aec4da79ff840800b7bc55e?width=448" alt="" width="56" height="56" decoding="async" />
-          </a>
-          <a class="pg-tile" data-game="one-shot-sniper-arena" data-embed="https://playgama.com/export/game/one-shot-sniper-arena" data-external="https://playgama.com/game/one-shot-sniper-arena" data-title="One Shot: Sniper Arena" data-icon="https://static.playgama.com/p-img/pg/one-shot-sniper-arena/icon/df0bff3fbd5a4815bc2589eb112e2c3e?width=448" data-screen="https://static.playgama.com/p-img/pg/one-shot-sniper-arena/screenshot/00321bc03ffd40d8aaf8f4723af58669?width=448" href="./play/one-shot-sniper-arena/" aria-label="Play One Shot: Sniper Arena">
-            <img src="https://static.playgama.com/p-img/pg/one-shot-sniper-arena/icon/df0bff3fbd5a4815bc2589eb112e2c3e?width=448" alt="" width="56" height="56" decoding="async" />
-          </a>
-          <a class="pg-tile" data-game="popping-candies" data-embed="https://playgama.com/export/game/popping-candies" data-external="https://playgama.com/game/popping-candies" data-title="Popping Candies" data-icon="https://static.playgama.com/p-img/pg/backfill/game-20/screenshots/0000/d7a80ae99710075d1299dfa23bf04d53016d1ab1f270694e80744387fa48b03d?width=448" data-screen="https://static.playgama.com/p-img/pg/backfill/game-20/screenshots/0000/d7a80ae99710075d1299dfa23bf04d53016d1ab1f270694e80744387fa48b03d?width=448" href="./play/popping-candies/" aria-label="Play Popping Candies">
-            <img src="https://static.playgama.com/p-img/pg/backfill/game-20/screenshots/0000/d7a80ae99710075d1299dfa23bf04d53016d1ab1f270694e80744387fa48b03d?width=448" alt="" width="56" height="56" decoding="async" />
-          </a>
-          <a class="pg-tile" data-game="tank-stars" data-embed="https://playgama.com/export/game/tank-stars" data-external="https://playgama.com/game/tank-stars" data-title="Tank Stars" data-icon="https://static.playgama.com/p-img/pg/tank-stars/icon/3fe406b34a2d4831b812adf5cc64fd4d?width=448" data-screen="https://static.playgama.com/p-img/pg/tank-stars/screenshot/f94a893b99544b24886671539ac4d0a3?width=448" href="./play/tank-stars/" aria-label="Play Tank Stars">
-            <img src="https://static.playgama.com/p-img/pg/tank-stars/icon/3fe406b34a2d4831b812adf5cc64fd4d?width=448" alt="" width="56" height="56" decoding="async" />
-          </a>
-          <!-- hosted-games:end -->
-        </nav>
       </div>
 
       <!-- Bottom-Left Floating Chat & Panel Overlay -->

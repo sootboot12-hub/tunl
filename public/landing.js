@@ -2140,10 +2140,6 @@ async function bootHostMode() {
     }
     onboardingActive = true;
     document.body.classList.add('onboarding-mode');
-    const gate = $('onboarding-gate');
-    if (gate) {
-      gate.classList.remove('hidden', 'is-exiting');
-    }
   }
 
   function exitOnboardingMode({ connectedName = '', silent = false } = {}) {
@@ -2151,13 +2147,6 @@ async function bootHostMode() {
     if (!onboardingActive) return;
     onboardingActive = false;
     document.body.classList.remove('onboarding-mode');
-    const gate = $('onboarding-gate');
-    if (gate && !gate.classList.contains('hidden')) {
-      gate.classList.add('is-exiting');
-      setTimeout(() => {
-        if (!onboardingActive) gate.classList.add('hidden');
-      }, 220);
-    }
     if (connectedName && !silent) {
       showToast(`${connectedName} connected — Studio unlocked!`);
     }
@@ -4750,10 +4739,13 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
     };
     $('world-dialog-close')?.addEventListener('click', closeWorldDialog);
 
-    // Embedded Playgama Sub-Frame Controller (sandboxed iframe right inside our 3D village app)
+    // Embedded Playgama & In-App Sub-Frame Controller (sandboxed iframe opened from the red button)
     const subFrameStage = $('world-subframe-stage');
     const subFrameTitle = $('world-subframe-title');
     const subFrameExpandBtn = $('world-subframe-expand');
+    const subFrameDrawer = $('world-subframe-drawer');
+    const subFrameSearch = $('world-subframe-search');
+    const subFrameGrid = $('world-subframe-grid');
     let cachedPlaygamaCatalog = null;
     let activeSubFrameSlug = '';
 
@@ -4765,6 +4757,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       subFrameStage?.querySelector('iframe')?.remove();
       subFrameEl.classList.add('hidden');
       subFrameEl.classList.remove('expanded');
+      subFrameDrawer?.classList.add('hidden');
       if (subFrameExpandBtn) subFrameExpandBtn.innerHTML = EXPAND_SVG;
       activeSubFrameSlug = '';
       syncAutoPause();
@@ -4778,6 +4771,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         return false;
       }
       closeWorldDialog();
+      subFrameDrawer?.classList.add('hidden');
       activeSubFrameSlug = slug;
       if (subFrameTitle) subFrameTitle.textContent = title || slug;
       const frame = document.createElement('iframe');
@@ -4792,6 +4786,67 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
       syncAutoPause();
       return true;
     };
+
+    const openInAppEmbed = ({ url, title }) => {
+      if (!subFrameEl || !subFrameStage || typeof url !== 'string') return false;
+      let parsed;
+      try { parsed = new URL(url); } catch { return false; }
+      const allowedHost = parsed.protocol === 'https:' && (
+        parsed.hostname === 'www.openstreetmap.org' ||
+        parsed.hostname === 'openstreetmap.org' ||
+        url.startsWith('https://playgama.com/export/game/') ||
+        isPartnerExport(url)
+      );
+      if (!allowedHost) return false;
+      closeWorldDialog();
+      subFrameDrawer?.classList.add('hidden');
+      activeSubFrameSlug = '';
+      if (subFrameTitle) subFrameTitle.textContent = title || 'In-App View';
+      const frame = document.createElement('iframe');
+      frame.title = title || 'In-App View';
+      frame.referrerPolicy = 'no-referrer';
+      frame.setAttribute('sandbox', GAME_SANDBOX);
+      frame.src = parsed.href;
+      subFrameStage.replaceChildren(frame);
+      subFrameEl.classList.remove('hidden');
+      syncAutoPause();
+      return true;
+    };
+
+    const renderSubFrameGames = (q = '') => {
+      if (!subFrameGrid) return;
+      const needle = q.trim().toLowerCase();
+      const source = Array.isArray(cachedPlaygamaCatalog) && cachedPlaygamaCatalog.length > 0
+        ? cachedPlaygamaCatalog
+        : PLAYGAMA_ARCADE_GAMES.map((g) => ({ slug: g.slug, title: g.name, tags: [] }));
+      const matches = needle
+        ? source.filter((g) => `${g.title} ${g.slug} ${(g.tags || []).join(' ')}`.toLowerCase().includes(needle)).slice(0, 24)
+        : source.slice(0, 18);
+      subFrameGrid.replaceChildren();
+      for (const g of matches) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'world-subframe-game-btn';
+        b.textContent = g.title || g.slug;
+        b.onclick = () => openPlaygamaSubFrame({ slug: g.slug, title: g.title || g.slug });
+        subFrameGrid.appendChild(b);
+      }
+    };
+
+    $('world-subframe-browse')?.addEventListener('click', () => {
+      if (!subFrameDrawer) return;
+      const opening = subFrameDrawer.classList.toggle('hidden') === false;
+      if (opening) {
+        renderSubFrameGames(subFrameSearch?.value || '');
+        if (!cachedPlaygamaCatalog) {
+          loadPlaygamaGames().then((games) => {
+            cachedPlaygamaCatalog = games;
+            if (!subFrameDrawer.classList.contains('hidden')) renderSubFrameGames(subFrameSearch?.value || '');
+          }).catch(() => {});
+        }
+      }
+    });
+    subFrameSearch?.addEventListener('input', () => renderSubFrameGames(subFrameSearch.value));
 
     const shufflePlaygamaSubFrame = () => {
       const pool = Array.isArray(cachedPlaygamaCatalog) && cachedPlaygamaCatalog.length > 0
@@ -4929,6 +4984,7 @@ for(const fn of updates.values()){try{fn(dt,t);}catch(_){}}renderer.render(scene
         getInboundState: () => inboundIntentState,
         setInboundShare: (sh) => { inboundIntentState.hasShare = true; inboundIntentState.share = sh; },
         spawnIntentProp: (prop) => cubeWorld?.spawnIntentProp(prop),
+        openInAppEmbed: (opts) => openInAppEmbed(opts),
         sendAiToPhantom: (amt) => {
           closeWorldDialog();
           cubeWorld?.sendAiToIntent('intent-phantom', { amountSol: amt, autoLaunch: true });
